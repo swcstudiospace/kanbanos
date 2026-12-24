@@ -85,15 +85,9 @@ function isRealmLikeBulkToken(token: string): boolean {
 // lower-case keys into a prototype chain, even though a plain own
 // assignment would only shadow.
 const PROTOTYPE_MUTATOR_ENV_KEYS = new Set(
-  [
-    "__proto__",
-    "__defineGetter__",
-    "__defineSetter__",
-    "__lookupGetter__",
-    "__lookupSetter__",
-    "constructor",
-    "prototype",
-  ].map((key) => key.toLowerCase()),
+  ["__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"].map(
+    (key) => key.toLowerCase(),
+  ),
 );
 
 export function stripPrototypeMutatorEnvKeys(result: Record<string, string | undefined>): void {
@@ -643,7 +637,7 @@ export function applyRealmEnvOverlay(
   // caller `read_only` for every omitted-options caller (unset plan
   // deletes it, routed-on yields `on`, honoured dev-off yields `off`),
   // contradicting the documented narrowing-wins contract above.
-  if (callerNarrowedToReadOnly && options?.hasStartupRealmPlugin !== true) {
+  if (callerNarrowedToReadOnly && options?.hasStartupRealmPlugin === false) {
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
     // F-5: pin production fail-closed when there is no plan (never leave
     // unset, which non-normalizeRuntimeEnv readers could read differently).
@@ -698,9 +692,9 @@ export interface RealmDisableAttemptSink {
  * callback error never masquerades as a sink failure.
  */
 export function recordRealmDisableAttempts(
-  attempts: readonly { readonly id: string; readonly source: string }[],
+  attempts: readonly { readonly id: string; readonly source: string; readonly auditOnly?: boolean }[],
   sink: RealmDisableAttemptSink,
-  options?: { readonly onRecorded?: (source: string) => void },
+  options?: { readonly onRecorded?: (source: string, id: string) => void },
 ): string[] {
   const recorded: string[] = [];
   // No dedup by source: every collected Realm attempt is recorded, even
@@ -712,11 +706,12 @@ export function recordRealmDisableAttempts(
   for (const attempt of attempts) {
     // F-8: audit normalisation (edge-strip + lower-case) lives here, not
     // in the collector, so verbatim toggle ids cannot escape the audit.
+    if (attempt.auditOnly === true) continue;
     if (normalizeConnectorDisableAttemptId(attempt.id) !== "realm") continue;
     sink.record(attempt.source);
     recorded.push(attempt.source);
     try {
-      options?.onRecorded?.(attempt.source);
+      options?.onRecorded?.(attempt.source, attempt.id);
     } catch {
       // Notification only (F-3): sink already recorded this source; do not
       // abort the loop or treat the callback throw as a recording failure.

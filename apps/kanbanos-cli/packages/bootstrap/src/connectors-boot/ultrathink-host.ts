@@ -63,7 +63,9 @@ export function resolveUltrathinkHostEnv(
   // overlay itself honours that off, and a raw env reaching this helper
   // without the overlay (mis-ordered/bypassed pipeline) cannot resurrect
   // an unhonoured off. Already-overlaid envs are idempotent here.
-  const overlay = applyRealmEnvOverlay(env, resolveRealmEnvOverlay(env));
+  const overlay = applyRealmEnvOverlay(env, resolveRealmEnvOverlay(env), {
+    hasStartupRealmPlugin: false,
+  });
   for (const key of Object.keys(result)) {
     const lower = key.toLowerCase();
     if (lower !== "kanbanos_realm" && lower !== "kanbanos_runtime_env") continue;

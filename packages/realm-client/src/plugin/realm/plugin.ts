@@ -127,10 +127,10 @@ export class RealmPlugin {
         ...(options.realmCliPath === undefined ? {} : { realmCliPath: options.realmCliPath }),
         ...(options.realmCommand === undefined ? {} : { realmCommand: options.realmCommand }),
         ...(options.nodeCommand === undefined ? {} : { nodeCommand: options.nodeCommand }),
-        // F-9/F-6: snapshot (`#realmEnv`) is for mode() only; explicit env
-        // spawns from the caller's live record so in-place mutation (e.g.
-        // token rotation) reaches children. Omitted env defaults likewise.
-        ...(options.env === undefined ? {} : { env: options.env }),
+        // F-9: single source of truth — spawns use the same creation-time
+        // snapshot as mode(), so a later caller-env mutation cannot split
+        // plugin mode from child env.
+        env: this.#realmEnv as NodeJS.ProcessEnv,
         ...(options.settleTimeoutMs === undefined
           ? {}
           : { settleTimeoutMs: options.settleTimeoutMs }),

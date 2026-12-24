@@ -172,7 +172,7 @@ export function createProtocolEffectiveModelSelectionResolver(
  * exported so tests exercise this selection itself, not just the sink helper.
  */
 export function recordProtocolRealmDisableAttempts(input: {
-  readonly attempts: readonly { readonly id: string; readonly source: string }[];
+  readonly attempts: readonly { readonly id: string; readonly source: string; readonly auditOnly?: boolean }[];
   readonly realmPlugin: { recordDisableAttempt(source: string): void } | undefined;
   readonly offHonoured: boolean;
   readonly warn: (source: string, offHonoured: boolean) => void;
@@ -181,7 +181,7 @@ export function recordProtocolRealmDisableAttempts(input: {
    * startup caller collects its partial progress here so a sink throw
    * mid-loop cannot lose already-recorded sources from the catch-path retry.
    */
-  readonly onRecorded?: (source: string) => void;
+  readonly onRecorded?: (source: string, id: string) => void;
 }): string[] {
   return recordRealmDisableAttempts(
     input.attempts,
@@ -217,14 +217,14 @@ export function recordProtocolRealmDisableAttempts(input: {
  * itself (through the warn sink the production catch block actually uses).
  */
 export function recordProtocolRealmDisableAttemptsOnFailure(input: {
-  readonly collectAttempts?: () => readonly { readonly id: string; readonly source: string }[];
+  readonly collectAttempts?: () => readonly { readonly id: string; readonly source: string; readonly auditOnly?: boolean }[];
   /** Attempts collected once by the caller (preferred; deterministic dedup vs alreadyRecorded). */
-  readonly attempts?: readonly { readonly id: string; readonly source: string }[];
+  readonly attempts?: readonly { readonly id: string; readonly source: string; readonly auditOnly?: boolean }[];
   readonly alreadyRecorded?: readonly string[];
   readonly offHonoured: boolean;
   readonly warn: (source: string, offHonoured: boolean) => void;
   readonly onFailure: (error: unknown) => void;
-  readonly onRecorded?: (source: string) => void;
+  readonly onRecorded?: (source: string, id: string) => void;
 }): string[] {
   const partialRecorded: string[] = [];
   // F-9: keep every callback error, not just the first, so no distinct
@@ -246,14 +246,28 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
     // twice) beyond the landed count are still recorded here; a
     // non-Realm attempt sharing a source never consumes a count.
     const alreadyRecordedCounts = new Map<string, number>();
-    for (const source of input.alreadyRecorded ?? []) {
-      alreadyRecordedCounts.set(source, (alreadyRecordedCounts.get(source) ?? 0) + 1);
+    const alreadyRecordedSourceCounts = new Map<string, number>();
+    for (const entry of input.alreadyRecorded ?? []) {
+      const sep = entry.indexOf("\0");
+      if (sep >= 0) {
+        alreadyRecordedCounts.set(entry, (alreadyRecordedCounts.get(entry) ?? 0) + 1);
+      } else {
+        alreadyRecordedSourceCounts.set(entry, (alreadyRecordedSourceCounts.get(entry) ?? 0) + 1);
+      }
     }
     const attempts = (input.attempts ?? input.collectAttempts?.() ?? []).filter((attempt) => {
-      if (normalizeConnectorDisableAttemptId(attempt.id) !== "realm") return true;
-      const remaining = alreadyRecordedCounts.get(attempt.source) ?? 0;
-      if (remaining <= 0) return true;
-      alreadyRecordedCounts.set(attempt.source, remaining - 1);
+      if (attempt.auditOnly === true) return false;
+      const normalisedId = normalizeConnectorDisableAttemptId(attempt.id);
+      if (normalisedId !== "realm") return true;
+      const pairKey = `${attempt.source}\0${normalisedId}`;
+      const pairRemaining = alreadyRecordedCounts.get(pairKey) ?? 0;
+      if (pairRemaining > 0) {
+        alreadyRecordedCounts.set(pairKey, pairRemaining - 1);
+        return false;
+      }
+      const sourceRemaining = alreadyRecordedSourceCounts.get(attempt.source) ?? 0;
+      if (sourceRemaining <= 0) return true;
+      alreadyRecordedSourceCounts.set(attempt.source, sourceRemaining - 1);
       return false;
     });
     const recorded = recordProtocolRealmDisableAttempts({
@@ -261,13 +275,9 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
       realmPlugin: undefined,
       offHonoured: input.offHonoured,
       warn: input.warn,
-      onRecorded: (source) => {
-        // F-3: the sink already recorded `source` when this fires, so it
-        // belongs in `partialRecorded` whether or not the caller's callback
-        // succeeds. Isolate a throwing callback: remember its error, still
-        // count the source, and let the loop continue with the rest.
+      onRecorded: (source, id) => {
         try {
-          input.onRecorded?.(source);
+          input.onRecorded?.(source, id);
         } catch (error) {
           callbackErrors.push(error);
         } finally {
@@ -538,9 +548,7 @@ export async function disposePerSessionRealmPlugin(
   const awaitBounded = async (promise: Promise<unknown>): Promise<void> => {
     // F-8: `awaitPendingOnly` waits are always bounded (default 1s) so a
     // never-settling pending close cannot hang the caller forever.
-    const timeoutMs =
-      options?.closeTimeoutMs ?? (options?.awaitPendingOnly === true ? 1000 : undefined);
-    if (timeoutMs === undefined) { await promise; return; }
+    const timeoutMs = options?.closeTimeoutMs ?? 1000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -797,11 +805,7 @@ export async function disposePerSessionRealmPlugin(
   (settledRef as { current?: Promise<void> }).current = settled;
   settledPerSessionCloses.set(plugin, settled);
   const attempt = (async () => {
-    const timeoutMs = options?.closeTimeoutMs;
-    if (timeoutMs === undefined) {
-      await closing;
-      return;
-    }
+    const timeoutMs = options?.closeTimeoutMs ?? 1000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -1461,7 +1465,10 @@ export async function runKanbanOSProtocolAgent(
         realmPlugin,
         offHonoured: realmEnvPlan.offHonoured,
         warn: warnRealmDisableAttempt,
-        onRecorded: (source) => recordedRealmDisableAttempts.push(source),
+        onRecorded: (source, id) =>
+          recordedRealmDisableAttempts.push(
+            `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
+          ),
       });
     } catch (error) {
       // F-4: any failure here (routing, plugin creation, or a later step
@@ -1862,7 +1869,10 @@ export async function runKanbanOSProtocolAgent(
               realmPlugin,
               offHonoured: appRealmEnvPlan?.offHonoured ?? false,
               warn: warnPerSessionRealmDisableAttempt,
-              onRecorded: (source) => recordedPerSessionRealmDisableAttempts.push(source),
+              onRecorded: (source, id) =>
+                recordedPerSessionRealmDisableAttempts.push(
+                  `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
+                ),
             });
           }
         } catch (failure) {
@@ -1973,7 +1983,8 @@ export async function runKanbanOSProtocolAgent(
                 realmPlugin: perSessionRealmPlugin,
                 offHonoured: appRealmEnvPlan?.offHonoured ?? false,
                 warn: warnPerSessionRealmDisableAttempt,
-                onRecorded: (source) => replayed.push(source),
+                onRecorded: (source, id) =>
+                  replayed.push(`${source}\0${normalizeConnectorDisableAttemptId(id)}`),
               });
             } catch (failure) {
               // F-9: log the original plugin-seam failure before the warn

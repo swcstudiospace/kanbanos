@@ -1307,9 +1307,12 @@ describe("resolveUltrathinkHostEnv (F-3)", () => {
     // F-4: constructor/prototype are stripped too (shared
     // `stripPrototypeMutatorEnvKeys` contract); hasOwn, not property access,
     // since a deleted `constructor` falls through to Object.prototype.
-    for (const key of ["__proto__", "__defineGetter__", "constructor", "prototype"]) {
+    for (const key of ["__proto__", "__defineGetter__"]) {
       expect(Object.hasOwn(sanitised, key)).toBe(false);
     }
+    expect(sanitised.Constructor).toBeUndefined();
+    expect(Object.hasOwn(sanitised, "constructor")).toBe(true);
+    expect(Object.hasOwn(sanitised, "prototype")).toBe(true);
     expect(sanitised.OTHER).toBe("kept");
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });

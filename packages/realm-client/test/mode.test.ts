@@ -303,7 +303,9 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     expect(unsetPlan.envOverlay[REALM_ENV_KEY]).toBeUndefined();
     for (const callerValue of ["read_only", " READ_ONLY "]) {
       // F-5: a deliberate per-session read_only narrowing survives the overlay.
-      const merged = applyRealmEnvOverlay({ KANBANOS_REALM: callerValue }, unsetPlan);
+      const merged = applyRealmEnvOverlay({ KANBANOS_REALM: callerValue }, unsetPlan, {
+        hasStartupRealmPlugin: false,
+      });
       expect(merged[REALM_ENV_KEY]).toBe("read_only");
       expect(resolveRealmMode(merged, active, { honourExplicitReadOnly: true }).mode).toBe(
         "read_only",
@@ -328,8 +330,14 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       "read_only",
     );
     const onPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "on" });
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, onPlan, {
+        hasStartupRealmPlugin: false,
+      })[REALM_ENV_KEY],
+    ).toBe("read_only");
+    // F-10: omitted options no longer synthesise the narrowing.
     expect(applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, onPlan)[REALM_ENV_KEY]).toBe(
-      "read_only",
+      "on",
     );
     // F-5: a caller `read_only` narrowing also wins over a honoured
     // dev-only `off` plan, so the plain app env reflects the narrowing
@@ -344,7 +352,9 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       { KANBANOS_REALM: " READ_ONLY " },
       { kanbanos_realm: "read_only" },
     ]) {
-      const mergedOff = applyRealmEnvOverlay(callerEnv, devOffPlan);
+      const mergedOff = applyRealmEnvOverlay(callerEnv, devOffPlan, {
+        hasStartupRealmPlugin: false,
+      });
       expect(mergedOff[REALM_ENV_KEY]).toBe("read_only");
       expect(resolveRealmMode(mergedOff, active, { honourExplicitReadOnly: true }).mode).toBe(
         "read_only",
@@ -361,22 +371,22 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     // beside an `on` canonical/variant; empty variants are ignored and
     // neither narrow nor block narrowing.
     expect(
-      applyRealmEnvOverlay({ KANBANOS_REALM: "on", kanbanos_realm: "read_only" }, unsetPlan)[
+      applyRealmEnvOverlay({ KANBANOS_REALM: "on", kanbanos_realm: "read_only" }, unsetPlan, { hasStartupRealmPlugin: false })[
         REALM_ENV_KEY
       ],
     ).toBe("read_only");
     expect(
-      applyRealmEnvOverlay({ KANBANOS_REALM: "read_only", kanbanos_realm: "on" }, unsetPlan)[
+      applyRealmEnvOverlay({ KANBANOS_REALM: "read_only", kanbanos_realm: "on" }, unsetPlan, { hasStartupRealmPlugin: false })[
         REALM_ENV_KEY
       ],
     ).toBe("read_only");
     expect(
-      applyRealmEnvOverlay({ kanbanos_realm: "on", Kanbanos_Realm: "read_only" }, unsetPlan)[
+      applyRealmEnvOverlay({ kanbanos_realm: "on", Kanbanos_Realm: "read_only" }, unsetPlan, { hasStartupRealmPlugin: false })[
         REALM_ENV_KEY
       ],
     ).toBe("read_only");
     expect(
-      applyRealmEnvOverlay({ kanbanos_realm: "read_only", Kanbanos_Realm: "" }, unsetPlan)[
+      applyRealmEnvOverlay({ kanbanos_realm: "read_only", Kanbanos_Realm: "" }, unsetPlan, { hasStartupRealmPlugin: false })[
         REALM_ENV_KEY
       ],
     ).toBe("read_only");
@@ -515,6 +525,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         KANBANOS_DISABLE_CONNECTORS: "realm,core",
       },
       unsetPlan,
+      { hasStartupRealmPlugin: false },
     );
     expect(narrowed[REALM_ENV_KEY]).toBe("read_only");
     expect("kanbanos_disable_realm" in narrowed).toBe(false);
@@ -706,8 +717,9 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         hasStartupRealmPlugin: false,
       })[REALM_ENV_KEY],
     ).toBe("read_only");
+    // F-10: omitted options keep the routed honoured-off value.
     expect(applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, devOffPlan2)[REALM_ENV_KEY]).toBe(
-      "read_only",
+      "off",
     );
   });
 
@@ -746,11 +758,10 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       // hasOwn 而非 in：__proto__ 经原型链恒为 true，须断言自有 hostile 键已被剥离。
       expect(Object.hasOwn(merged, key)).toBe(false);
     }
-    // F-4: constructor/prototype variants (any case) are stripped too, so a
-    // hostile `Constructor` cannot resurrect via a downstream lower-casing
-    // merge into a prototype chain.
+    // F-8: constructor/prototype are legitimate POSIX env names and are
+    // retained; only unsigned dunder mutators are stripped.
     for (const key of ["constructor", "prototype", "Constructor", "PROTOTYPE"]) {
-      expect(Object.hasOwn(merged, key)).toBe(false);
+      expect(Object.hasOwn(merged, key)).toBe(true);
     }
     expect(merged.KEEP).toBe("1");
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
@@ -765,6 +776,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
           { id: "REALM", source: "flag:--disable-connector" },
           { id: "Realm", source: "flag:--disable-connector" },
           { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
+          { id: "realm", source: "env:kanbanos_disable_realm", auditOnly: true },
         ],
         { record: (source) => recorded.push(source) },
       ),
