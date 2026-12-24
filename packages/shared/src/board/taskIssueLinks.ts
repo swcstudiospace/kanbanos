@@ -411,12 +411,15 @@ export interface LinearWorkflowState {
 /** 在线性团队的 workflow states 里按名字（不区分大小写）找目标状态 id；找不到返回 null。
  * Matching is trim+case-insensitive only (no NFC): a Linear state stored
  * in a different Unicode normalization form is a distinct state and must
- * not be widened into a match for a visually identical target. */
+ * not be widened into a match for a visually identical target. Lowercasing
+ * is locale-independent toLowerCase (same key family as conflict
+ * detection): toLocaleLowerCase in tr-TR maps "In Progress" to
+ * "ın progress", which would never match a "in progress" target. */
 export function pickLinearStateId(
   states: readonly LinearWorkflowState[],
   targetName: string,
 ): string | null {
-  const key = (value: string): string => value.trim().toLocaleLowerCase();
+  const key = (value: string): string => value.trim().toLowerCase();
   const wanted = key(targetName);
   const match = states.find((state) => key(state.name) === wanted);
   return match ? match.id : null;

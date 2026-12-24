@@ -73,6 +73,10 @@ export const BoardMainView = memo(function BoardMainView({
     (task: KanbanOSTaskMeta, column: BoardColumnId) => {
       if (onMoveTask === undefined) return;
       if (moveInFlightRef.current !== null) {
+        // Bump generation so the in-flight move's settle cannot overwrite/
+        // clear this inFlight feedback (its finally still frees the slot
+        // because moveInFlightRef still holds its generation).
+        moveGenerationRef.current += 1;
         setMoveFeedback({ ok: false, messageId: "board.move.inFlight" });
         return;
       }

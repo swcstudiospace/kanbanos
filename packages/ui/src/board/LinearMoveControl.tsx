@@ -54,7 +54,10 @@ export function LinearMoveControl({
   task: KanbanOSTaskMeta;
   onMoved: () => void;
   columnStateOverrides?: LinearColumnStateOverrides;
-  invalidColumnStateOverrides?: LinearColumnStateOverrides;
+  // Raw persisted JSON values (unknown): invalid seeds may be non-strings
+  // (42, objects) retained only for invalidity/column-name checks — never
+  // display them as strings.
+  invalidColumnStateOverrides?: Readonly<Record<string, unknown>>;
   onSaveColumnStateOverrides?: (overrides: LinearColumnStateOverrides) => boolean;
 }) {
   const { intl } = useKanbanOSIntl();
@@ -72,7 +75,7 @@ export function LinearMoveControl({
   const serializedProp = serializeLinearColumnStateOverrides(columnStateOverrides);
   // 单一渲染期 adjustment 同时处理换 scope 与外部 prop 变化（F-9）：不再有
   // useEffect+ref 双通道同步，saveMapping 也不预写 ref 压制父组件回声。
-  // 落盘值挂载即采信为 trusted（F-6）：重开窗口目标展示与 move() 一致用已保存映射。
+  // 落盘值挂载不采信为 trusted：仅展示为未信任种子，须本会话编辑+保存后才执行。
   const [dirty, setDirty] = useState(false);
   // Synchronous dirty mirror for the render-phase adjustment: event
   // handlers update it before the state batch flushes, so a same-commit
@@ -192,6 +195,11 @@ export function LinearMoveControl({
     setTrustedOverrides(initialTrustedOverrides(columnStateOverrides));
     setPersistedSeedOverrides(seededPersistedOverrides(columnStateOverrides));
     setEditedColumns(new Set());
+    // Sync the dirty mirror in the scope branch itself: the layout-effect
+    // re-sync only runs after commit, so a same-batch external change in
+    // the next render would otherwise read stale dirty=true and wrongly
+    // preserve old trust / skip draft reseeding.
+    dirtyRef.current = false;
     setDirty(false);
     setMappingDraft({ ...normalizeLinearColumnStateOverrides(columnStateOverrides ?? {}) });
     setMappingSaved(false);

@@ -29,16 +29,17 @@ export function isInvalidOverrideValue(value: unknown): boolean {
   return trimmed.length > 100 || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed);
 }
 
-/** F-34/F-35: movable columns whose externally seeded value is invalid (for visibility). */
+/** F-34/F-35: movable columns whose externally seeded value is invalid (for visibility).
+ * Seed values are raw persisted JSON (unknown on purpose): consumers must
+ * only test invalidity / column names, never display the value as a string. */
 export function invalidUneditedSeedColumns(
-  seed: LinearColumnStateOverrides | undefined,
+  seed: Readonly<Record<string, unknown>> | undefined,
   editedColumns: Iterable<string> | undefined,
 ): string[] {
   if (!seed) return [];
   const edited = new Set(editedColumns ?? []);
   return MOVABLE_LINEAR_COLUMNS.filter(
-    (column) =>
-      !edited.has(column) && isInvalidOverrideValue((seed as Record<string, unknown>)[column]),
+    (column) => !edited.has(column) && isInvalidOverrideValue(seed[column]),
   );
 }
 
@@ -97,14 +98,14 @@ export function hasInvalidDraftOverrides(draft: Readonly<Record<string, unknown>
  * what gets validated/saved).
  */
 export function hasInvalidUneditedSeedOverrides(
-  seed: LinearColumnStateOverrides | undefined,
+  seed: Readonly<Record<string, unknown>> | undefined,
   editedColumns: Iterable<string> | undefined,
 ): boolean {
   if (!seed) return false;
   const edited = new Set(editedColumns ?? []);
   for (const column of MOVABLE_LINEAR_COLUMNS) {
     if (edited.has(column)) continue;
-    if (isInvalidOverrideValue((seed as Record<string, unknown>)[column])) return true;
+    if (isInvalidOverrideValue(seed[column])) return true;
   }
   return false;
 }
@@ -122,17 +123,19 @@ export function overridesFromDraft(
 }
 
 /**
- * Mount trusts persisted overrides (F-6): reopening shows the saved name in
- * the mapping inputs, so the target display and move must use that same
- * saved mapping instead of falling back to the column default.
+ * Mount never trusts persisted overrides: localStorage can be shared by a
+ * colliding workspace entry or tampered while offline, so adopting it as
+ * execution trust on mount would execute an attacker-chosen state name
+ * with the user's token without any in-session confirmation. Persisted
+ * values are displayed as an (untrusted) seed instead; trust is only
+ * established by an explicit edit+Save in this session (the seed warning
+ * names the untrusted default fallback). The parameter is kept for
+ * call-site compatibility and ignored.
  */
 export function initialTrustedOverrides(
-  persisted?: LinearColumnStateOverrides,
+  _persisted?: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
-  // Persisted mapping is what the inputs display on mount, so it is also
-  // the executed target — otherwise the label would show the saved name
-  // while Move silently used the column default until re-edited.
-  return normalizeLinearColumnStateOverrides(persisted ?? {});
+  return {};
 }
 
 /** Persisted seed for draft display/save-retention only (never execution trust, F-27). */
@@ -143,12 +146,15 @@ export function seededPersistedOverrides(
 }
 
 /**
- * External/scope prop change (F-3/F-17/F-22): a scope change or a clean
- * draft adopts the persisted map the inputs are reseeded from, so the
- * target display matches the inputs and a later no-edit Save retains it.
- * A dirty draft keeps in-session trust established by an earlier save in
- * this session; external unedited columns are not adopted under the
- * user's edits (F-9/F-17).
+ * External/scope prop change: external persisted values never become
+ * execution trust wholesale — a colliding or offline-tampered
+ * localStorage entry (same paired identity+path) must not silently move
+ * issues to an attacker-chosen state name. A scope change clears trust
+ * (prior trust belonged to the old scope); otherwise in-session trust
+ * established by an earlier explicit Save in this session is kept, and
+ * the external map only reseeds the displayed (untrusted) draft/seed.
+ * Trust in an externally persisted column is (re-)established only by
+ * editing that column and saving in this session.
  */
 export function trustedOverridesAfterExternalChange(params: {
   scopeChanged: boolean;
@@ -156,14 +162,8 @@ export function trustedOverridesAfterExternalChange(params: {
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  // Adopt the external/persisted map as execution trust (scope change
-  // or clean draft) so the executed target matches the displayed
-  // inputs; a dirty draft keeps in-session trust so the target label
-  // does not flip under the user's edits.
-  const persisted = normalizeLinearColumnStateOverrides(params.persisted ?? {});
-  if (params.scopeChanged) return persisted;
-  if (params.dirty) return normalizeLinearColumnStateOverrides(params.currentTrusted);
-  return persisted;
+  if (params.scopeChanged) return {};
+  return normalizeLinearColumnStateOverrides(params.currentTrusted);
 }
 
 /**
@@ -189,9 +189,10 @@ export function untrustedSeededOverride(
  * set or an empty edited set, only the prior trusted base is trusted. With a
  * non-empty edited set, edited columns take draft values (cleared = removed);
  * unedited columns keep only prior trusted — a draft seed is never adopted
- * wholesale by this low-level helper. Persisted seeds enter trusted only
- * via initialTrustedOverrides / trustedOverridesAfterExternalChange (the
- * trusted base passed here); persistedOverridesAfterSave is edited-only.
+ * wholesale by this low-level helper. Persisted seeds never enter trusted
+ * via mount/external adoption; they become trusted only when their column
+ * is edited and saved here in-session. persistedOverridesAfterSave is
+ * edited-only.
  */
 export function trustedOverridesAfterSave(
   saved: LinearColumnStateOverrides,

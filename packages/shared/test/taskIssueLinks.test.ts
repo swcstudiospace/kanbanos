@@ -588,6 +588,9 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       { id: "s2", name: " in progress " },
     ];
     expect(pickLinearStateId(states, "In Progress")).toBe("s2");
+    // Locale-independent: ASCII "in progress" matches regardless of runtime
+    // locale (tr-TR toLocaleLowerCase would produce "ın progress").
+    expect(pickLinearStateId([{ id: "s2", name: "In Progress" }], "in progress")).toBe("s2");
     expect(pickLinearStateId(states, "Done")).toBeNull();
   });
 

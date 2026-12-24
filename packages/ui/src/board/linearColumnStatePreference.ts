@@ -11,25 +11,30 @@ const STORAGE_KEY = "kanbanos-board-linear-column-states";
 
 function parseAllDetailed(raw: string | null): {
   all: Record<string, LinearColumnStateOverrides>;
-  invalidAll: Record<string, LinearColumnStateOverrides>;
+  // Raw persisted values kept verbatim (may be non-strings/objects): typed
+  // unknown so no consumer can display/log them as strings by accident;
+  // only invalidity/column-name checks may read this map.
+  invalidAll: Record<string, Readonly<Record<string, unknown>>>;
 } {
   // Null-prototype record: a workspace key of "__proto__" (attacker-influenced
   // remote identity) must be an own property, not trigger the prototype setter.
-  const empty = (): Record<string, LinearColumnStateOverrides> =>
+  const emptyAll = (): Record<string, LinearColumnStateOverrides> =>
     Object.create(null) as Record<string, LinearColumnStateOverrides>;
-  if (!raw) return { all: empty(), invalidAll: empty() };
+  const emptyInvalid = (): Record<string, Readonly<Record<string, unknown>>> =>
+    Object.create(null) as Record<string, Readonly<Record<string, unknown>>>;
+  if (!raw) return { all: emptyAll(), invalidAll: emptyInvalid() };
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-      return { all: empty(), invalidAll: empty() };
-    const result = empty();
-    const invalidResult = empty();
+      return { all: emptyAll(), invalidAll: emptyInvalid() };
+    const result = emptyAll();
+    const invalidResult = emptyInvalid();
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
       result[key] = Object.freeze(normalizeLinearColumnStateOverrides(value));
       // F-22: retain invalid-but-intended persisted values (normalized away
       // above) per scope so the real TaskWindow path can fail a later Save
       // visibly instead of silently discarding them.
-      const invalid: Record<string, string> = {};
+      const invalid: Record<string, unknown> = {};
       if (typeof value === "object" && value !== null && !Array.isArray(value)) {
         for (const column of MOVABLE_LINEAR_COLUMNS) {
           const v = (value as Record<string, unknown>)[column];
@@ -37,14 +42,14 @@ function parseAllDetailed(raw: string | null): {
           // isInvalidOverrideValue/shared); runtime value is kept verbatim
           // so save validation fails closed instead of silently dropping it.
           // Consumers only test invalidity / column names, never display it.
-          if (v !== undefined && isInvalidOverrideValue(v)) invalid[column] = v as string;
+          if (v !== undefined && isInvalidOverrideValue(v)) invalid[column] = v;
         }
       }
       invalidResult[key] = Object.freeze(invalid);
     }
     return { all: result, invalidAll: invalidResult };
   } catch {
-    return { all: empty(), invalidAll: empty() };
+    return { all: emptyAll(), invalidAll: emptyInvalid() };
   }
 }
 
@@ -95,6 +100,7 @@ function readRawAll(): Record<string, unknown> {
 // snapshotFor, readLinearColumnStateOverrides and the server snapshot; a
 // mutation must never corrupt it.
 const EMPTY_OVERRIDES: LinearColumnStateOverrides = Object.freeze({});
+const EMPTY_INVALID: Readonly<Record<string, unknown>> = Object.freeze({});
 
 export function readLinearColumnStateOverrides(
   workspacePath: string,
@@ -108,7 +114,7 @@ export function readLinearColumnStateOverrides(
 export function readInvalidLinearColumnStateOverrides(
   workspacePath: string,
   workspaceIdentity?: string,
-): LinearColumnStateOverrides {
+): Readonly<Record<string, unknown>> {
   return snapshotInvalidFor(workspacePath, workspaceIdentity);
 }
 
@@ -147,7 +153,7 @@ export function writeLinearColumnStateOverrides(
 const listeners = new Map<() => void, number>();
 let cachedRaw: string | null | undefined;
 let cachedAll: Record<string, LinearColumnStateOverrides> | undefined;
-let cachedInvalidAll: Record<string, LinearColumnStateOverrides> | undefined;
+let cachedInvalidAll: Record<string, Readonly<Record<string, unknown>>> | undefined;
 function ensureParsed(raw: string | null): void {
   if (raw !== cachedRaw || cachedAll === undefined || cachedInvalidAll === undefined) {
     cachedRaw = raw;
@@ -222,9 +228,9 @@ function snapshotFor(
 function snapshotInvalidFor(
   workspacePath: string,
   workspaceIdentity?: string,
-): LinearColumnStateOverrides {
+): Readonly<Record<string, unknown>> {
   ensureCurrentSnapshot();
-  return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
+  return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_INVALID;
 }
 // Hook snapshots must NOT re-read storage: getSnapshot has to return a
 // stable reference until a subscription notification (writer/storage
@@ -246,9 +252,9 @@ function hookSnapshotFor(
 function hookSnapshotInvalidFor(
   workspacePath: string,
   workspaceIdentity?: string,
-): LinearColumnStateOverrides {
+): Readonly<Record<string, unknown>> {
   ensureHookSnapshotInitialized();
-  return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
+  return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_INVALID;
 }
 export function useLinearColumnStateOverrides(
   workspacePath: string,
@@ -263,10 +269,10 @@ export function useLinearColumnStateOverrides(
 export function useInvalidLinearColumnStateOverrides(
   workspacePath: string,
   workspaceIdentity?: string,
-): LinearColumnStateOverrides {
+): Readonly<Record<string, unknown>> {
   return useSyncExternalStore(
     subscribeLinearColumnStateOverrides,
     () => hookSnapshotInvalidFor(workspacePath, workspaceIdentity),
-    () => EMPTY_OVERRIDES,
+    () => EMPTY_INVALID,
   );
 }

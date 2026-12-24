@@ -245,14 +245,15 @@ describe("LinearMoveControl wiring (F-8)", () => {
         </KanbanOSIntlProvider>,
       );
     });
-    // Persisted mapping shows in inputs and IS the executed target on
-    // mount, so display and execution agree across reloads.
+    // Persisted mapping shows in inputs but is NOT executed on mount: the
+    // target is the column default until this column is edited+saved here.
     expect(
       container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
     ).toBe("Shipped");
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
-    ).toContain("Shipped");
+    ).toContain("Done");
+    expect(container.textContent).toContain("not trusted for moves yet");
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>('[data-testid="board-linear-mapping-save"]')
@@ -261,8 +262,8 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(onSave).toHaveBeenCalledWith({ done: "Shipped", running: "Shipping" });
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
-    ).toContain("Shipped");
-    expect(container.textContent).not.toContain("not trusted for moves yet");
+    ).toContain("Done");
+    expect(container.textContent).toContain("not trusted for moves yet");
     // Editing the done column itself and saving establishes trust.
     const doneInputF6 = container.querySelector<HTMLInputElement>(
       '[data-testid="board-linear-mapping-done"]',
@@ -327,15 +328,28 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(
       container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')?.value,
     ).toBe("Shipped");
-    // External persisted value is adopted as the executed target.
+    // External persisted value reseeds the draft but is NOT the executed
+    // target until this column is edited+saved in this session.
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
-    ).toContain("Shipped");
+    ).toContain("Done");
+    expect(container.textContent).toContain("not trusted for moves yet");
     const saveButton = container.querySelector<HTMLButtonElement>(
       '[data-testid="board-linear-mapping-save"]',
     );
     await act(async () => saveButton?.click());
     expect(onSave).toHaveBeenCalledWith({ done: "Shipped" });
+    expect(
+      container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
+    ).toContain("Done");
+    expect(container.textContent).toContain("not trusted for moves yet");
+    await act(async () =>
+      setInputValue(
+        container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')!,
+        "Shipped",
+      ),
+    );
+    await act(async () => saveButton?.click());
     expect(
       container.querySelector('[data-testid="board-linear-move-target"]')?.textContent,
     ).toContain("Shipped");
@@ -581,7 +595,7 @@ describe("LinearMoveControl wiring (F-8)", () => {
     ).toBe("Duplicate");
   });
 
-  it("F-22: dirty edit disables Move; mid-flight external trust change cancels before any write", async () => {
+  it("F-22: dirty edit disables Move; mid-flight external change does not alter in-session trust", async () => {
     const originalFetch = globalThis.fetch;
     let resolveState: (() => void) | undefined;
     globalThis.fetch = (async (_url: string, init?: { body?: string }) => {
@@ -674,10 +688,10 @@ describe("LinearMoveControl wiring (F-8)", () => {
         container.querySelector<HTMLSelectElement>('[data-testid="board-linear-move-column"]')
           ?.disabled,
       ).toBe(true);
-      await render({}); // external clean change drops trusted Shipped mid-flight
+      await render({}); // external clean change must not hijack/drop in-session trust mid-flight
       await act(async () => resolveState?.());
-      expect(mutations).toEqual([]);
-      expect(onMoved).not.toHaveBeenCalled();
+      expect(mutations).toEqual(["s-shipped"]);
+      expect(onMoved).toHaveBeenCalled();
     } finally {
       globalThis.fetch = originalFetch;
     }
