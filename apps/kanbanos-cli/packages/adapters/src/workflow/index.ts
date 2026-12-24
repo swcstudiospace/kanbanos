@@ -136,8 +136,9 @@ export class NodeWorkflowStore implements WorkflowStorePort {
     throwIfAborted(options?.signal, "Workflow snapshot write cancelled");
     WorkflowRunSnapshotSchema.parse(next);
     const current = await this.readRun(next.runId, options);
-    // Full-value comparison: updatedAt alone ties within the same millisecond.
-    if (!current || JSON.stringify(current) !== JSON.stringify(expected)) return false;
+    // Canonical full-value comparison (key order / undefined-insensitive):
+    // updatedAt alone ties within the same millisecond.
+    if (!current || canonicalSnapshotStringify(current) !== canonicalSnapshotStringify(expected)) return false;
     await writeJsonFile(this.snapshotPath(next.runId), next, options?.signal);
     await this.upsertIndex(next, options?.signal);
     return true;
@@ -332,6 +333,17 @@ function validateDefinitionId(value: string): void {
   ) {
     throw new Error(`Workflow definition id must be a file-safe name: ${value}`);
   }
+}
+
+function canonicalSnapshotStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalSnapshotStringify).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalSnapshotStringify(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
 }
 
 function throwIfAborted(signal: AbortSignal | undefined, message: string): void {

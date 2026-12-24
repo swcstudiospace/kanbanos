@@ -205,10 +205,16 @@ function removePendingReopen(
   phase: string,
   applied: WorkflowCriticReopenProposal,
 ): ExpertWorkflowRunSnapshot {
-  const remaining = (snapshot.critics?.[phase]?.pendingReopens ?? []).filter(
-    (p) => !(p.nodeId === applied.nodeId && p.reason === applied.reason),
+  // Remove only the first matching proposal: the same node+reason may be
+  // proposed twice with different severity, and applying one must not
+  // strip the second intended reopen.
+  const pending = [...(snapshot.critics?.[phase]?.pendingReopens ?? [])];
+  let index = pending.findIndex(
+    (p) => p.nodeId === applied.nodeId && p.reason === applied.reason && p.severity === applied.severity,
   );
-  return withPendingReopens(snapshot, phase, remaining.length ? remaining : undefined);
+  if (index < 0) index = pending.findIndex((p) => p.nodeId === applied.nodeId && p.reason === applied.reason);
+  if (index >= 0) pending.splice(index, 1);
+  return withPendingReopens(snapshot, phase, pending.length ? pending : undefined);
 }
 
 /** Replays proposals persisted with a fail verdict whose reopens never landed
