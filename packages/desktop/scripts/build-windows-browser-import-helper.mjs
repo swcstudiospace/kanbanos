@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { arch, platform } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,7 +35,6 @@ const buildCommit = (
 // planted <drive>:\Windows\... tree on a writable non-system drive
 // (e.g. D:/Windows/...) can never take the opt-in below.
 const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
-import { realpathSync } from "node:fs";
 // F-13: pin the exact v4.0.30319 segment AND require realpath equality
 // with the canonical Framework[64] location — any other version-like
 // subdir, or a junction out of the trusted tree, is not trusted.

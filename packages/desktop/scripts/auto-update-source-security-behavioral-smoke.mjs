@@ -33,10 +33,10 @@ const variant =
       ? "appimage"
       : "default";
 // F-13 (this round): the default package gate (test:auto-update-source-
-// security-smoke) runs only this default leg + --appimage — it does NOT
-// chain --nsis-if-windows, so a default-gate run produces no NSIS
-// evidence on any platform. NSIS coverage comes only from the separate
-// :nsis script (--nsis, win32 only). With --nsis-if-windows on a
+// security-smoke) chains this default leg + --appimage + --nsis-if-windows
+// (F-16: NSIS leg chained so the named gate covers NSIS on win32; the
+// separate :nsis script remains for standalone --nsis, win32 only).
+// With --nsis-if-windows on a
 // non-win32 host this leg is an explicit SKIP (no NSIS evidence), never
 // a silent pass under the full-gate name. Standalone --nsis fails loud.
 if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") {
@@ -201,9 +201,9 @@ let packagedGitHubFeed = null;
 let packagedTokenCalls = null;
 let packagedVerifyIsOverride = false;
 let packagedVerifyCallOutcome = 'not-run';
+const origSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
 try {
   Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
-  const origSetFeedURL = autoUpdater.setFeedURL.bind(autoUpdater);
   let capturedFeed = null;
   autoUpdater.setFeedURL = (feed) => { capturedFeed = feed; };
   const packagedBefore = tokenCalls;
@@ -220,10 +220,14 @@ try {
   // F-11: execute the override, not only its source shape — when installed
   // it must resolve null for any path; a source-shaped but broken override fails.
   try { const vr = await autoUpdater.verifyUpdateCodeSignature(['CN=KanbanOS'], resolve(root, 'update.exe')); packagedVerifyCallOutcome = 'resolved:' + (vr === null ? 'null' : String(vr)).slice(0, 200); } catch (e) { packagedVerifyCallOutcome = 'rejected:' + String(e?.message ?? e).slice(0, 200); }
-  autoUpdater.setFeedURL = origSetFeedURL;
-  try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
 } catch (e) {
   packagedGitHubFeed = { error: String(e?.message ?? e).slice(0, 200) };
+} finally {
+  // F-13 (this round): always restore the capture stub (and the isPackaged
+  // mock) — on init/verify throw the catch above must not leave later
+  // same-process legs capturing instead of applying the feed.
+  autoUpdater.setFeedURL = origSetFeedURL;
+  try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
 }
 // F-13: runtime NSIS scenarios through the real IPC install entry
 // (quitAndInstallUpdate) with isPackaged mocked: unsigned fixture must

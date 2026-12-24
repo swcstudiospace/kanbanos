@@ -73,9 +73,13 @@ describe("Windows shell command quoting", () => {
     // F-17/F-20: ANY '%' or '!' fails closed in shell quoting — a solitary
     // '%' can pair with a later token on the joined cmd line, and paired
     // !VAR! must not assume delayed expansion is never enabled.
-    // F-13: solitary %/! are not expansions and pass (URLs, %20, ! paths).
-    for (const ok of ["100%", "a!b", "https://x/%20y", "C:\\dir!tools\\x", "a%20b%20c", "%PATH"]) {
+    // F-13: solitary %/! are not expansions and pass (! paths).
+    // F-12: %<digit> rejects even followed by a digit (%20 = %2 + "0").
+    for (const ok of ["100%", "a!b", "C:\\dir!tools\\x", "%PATH"]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
+    }
+    for (const bad of ["%20", "https://x/%20y", "a%20b%20c", "%1x", "%9"]) {
+      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     for (const bad of [
       "C:\\%PATHx\\pnpm.cmd",
@@ -1077,6 +1081,14 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/refusing/);
+    // F-11 (this round): without the opt-in a trailing-dot absolute .exe
+    // fails closed even though its normalized form is an absolute path;
+    // a bare trailing-dot generic name likewise never inherits the
+    // where-resolved direct spawn for a path the caller did not name.
+    expect(() => resolveWindowsShellSpawn("C:\\Tools\\tsc.exe.", { env: {} })).toThrow(
+      /refusing/,
+    );
+    expect(() => resolveWindowsShellSpawn("git.exe.", { env: {} })).toThrow(/refusing/);
   });
   it("F-15: caller-provided shell is preserved on POSIX", () => {
     if (process.platform === "win32") return;

@@ -53,11 +53,12 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // escape the closing quote); unquoted trailing-backslash paths pass through.
 const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f\u007f"`]/;
 // F-13: only paired expansion forms cmd.exe actually performs reject:
-// %% / %1..%9 (not followed by a digit, so %20 URL escapes stay literal) /
-// %* / %~ positional forms and paired %VAR% / %VAR:~n,m% (and !VAR!).
-// An unterminated %VAR (trailing bare fragment or mid-string with no closing
-// %) is not an expansion cmd.exe performs, and a generic %...% match over-
-// matched legitimate %-containing args (e.g. a%20b%20c); both now pass.
+// %% / %1..%9 / %* / %~ positional forms and paired %VAR% / %VAR:~n,m%
+// (and !VAR!). F-12: %<digit> rejects even when followed by a digit —
+// "%20" expands as %2 + literal "0" on the ComSpec path, it is not a
+// harmless URL escape there. An unterminated %VAR (trailing bare fragment
+// or mid-string with no closing %) is not an expansion cmd.exe performs
+// and passes.
 // F-11 (round-2): variable names may contain parentheses
 // (%ProgramFiles(x86)%) and substring/replacement tails after ':' may
 // contain spaces (%PATH: =%, !PATH: =!), all of which cmd.exe expands even
@@ -66,19 +67,18 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f\u007f"`]/;
 // F-37: env-block names may contain characters outside [A-Za-z0-9_.() -]
 // (%a!b%, %a/b%), and cmd.exe still expands those inside quotes. Reject any
 // paired %...% whose content cannot be proven non-expanding: a leading digit
-// is the %1-%9 positional form (already rejected unless followed by a digit,
-// e.g. %20 URL escapes), so %(?![0-9])[^%]+% covers every other paired form
-// regardless of name characters.
+// is the %1-%9 positional form, so %(?![0-9])[^%]+% covers every other
+// paired form regardless of name characters.
 // F-13 (this round): reject only expansion forms cmd.exe actually performs
 // in a token — paired %VAR%/%VAR:~n,m% (name may include (), -, ., / and a
 // ':' tail with spaces), paired !VAR! (delayed expansion), %% , %* / %~
-// forms, and %1-%9 not followed by a digit (%20 URL escapes stay literal).
-// A solitary '%' or '!' ("100%", "https://x/%20y", "a!b", "C:\dir!tools\x")
+// forms, and %1-%9 (F-12: also when followed by a digit, e.g. %20 = %2 + "0").
+// A solitary '%' or '!' ("100%", "a!b", "C:\dir!tools\x")
 // is not an expansion sequence; rejecting it broke previously-working
 // win32 callers passing URLs/encoded args. Trust-path matching
 // (normalizeWindowsAbsolutePath) remains stricter (any %/!).
 const windowsShellExpansionPattern =
-  /%%|%[*~]|%[1-9](?![0-9])|%(?![0-9])[^%\s][^%]*%|![^\s!][^!]*!/;
+  /%%|%[*~]|%[1-9]|%(?![0-9])[^%\s][^%]*%|![^\s!][^!]*!/;
 const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
@@ -752,12 +752,19 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       normalizedCommand,
       isToolStem ? { ...options, allowCallerNamedPath: false } : options,
     );
-    if (
-      !(isToolStem ? false : options.allowCallerNamedPath) &&
-      !resolved.shell &&
-      !resolved.direct &&
-      resolved.command === normalizedCommand
-    )
+    // F-11 (this round): shell/direct results are not exempt — a trailing
+    // dot/space spelling passes only when the gated branch produced a
+    // spawn whose target is exactly the normalized spelling (unquoted,
+    // slash/case-insensitive). A where-resolved bare target, a realpath
+    // target the caller never named, an extension-suffixed target, or the
+    // legacy fallthrough all fail closed, so future gated branches cannot
+    // bypass this check by returning shell/direct.
+    const resolvedTarget =
+      typeof resolved.command === "string" ? resolved.command.replace(/^"(.*)"$/, "$1") : "";
+    const matchesNormalized =
+      resolvedTarget.replace(/\//g, "\\").toLowerCase() ===
+      normalizedCommand.replace(/\//g, "\\").toLowerCase();
+    if (!(resolved.shell || resolved.direct) || !matchesNormalized)
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );

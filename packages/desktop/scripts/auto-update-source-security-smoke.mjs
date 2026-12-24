@@ -1,9 +1,10 @@
 // F-11: supplementary source-text invariants only. The behavioral gate is
 // auto-update-source-security-behavioral-smoke.mjs (package script
-// test:auto-update-source-security-smoke runs only the default leg and
-// --appimage — no NSIS leg, so its pass is never NSIS evidence; NSIS
-// coverage is the separate :nsis script, --nsis, win32 only, and
-// --nsis-if-windows SKIPs on non-win32 hosts with no NSIS evidence);
+// test:auto-update-source-security-smoke runs the default leg,
+// --appimage, and --nsis-if-windows (F-16: chained so the named gate
+// covers NSIS on win32; --nsis-if-windows SKIPs on non-win32 hosts
+// with no NSIS evidence, and standalone --nsis is the separate :nsis
+// script, win32 only);
 // this file must not be cited in its place. F-13 (round-2):
 // neither fixture proves the packaged win32 verifyUpdateCodeSignature
 // override is installed/performs verification at install time in the
