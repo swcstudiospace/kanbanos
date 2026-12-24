@@ -32,8 +32,12 @@ const URL_FIELDS = ["url", "serverUrl", "endpoint", "urlPath", "href"] as const;
 function connectionRecord(entry: Record<string, unknown>): Record<string, unknown> | undefined {
   try {
     const conn = entry["connection"];
-    return conn !== null && typeof conn === "object" && !Array.isArray(conn) ? (conn as Record<string, unknown>) : undefined;
-  } catch { return undefined; }
+    return conn !== null && typeof conn === "object" && !Array.isArray(conn)
+      ? (conn as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 export function entryUrls(entry: Record<string, unknown>): string[] {
   const urls: string[] = [];
@@ -52,15 +56,31 @@ export function entryUrls(entry: Record<string, unknown>): string[] {
 }
 export function entryTransport(entry: Record<string, unknown>): string | undefined {
   const conn = connectionRecord(entry);
-  for (const candidate of [entry["type"], entry["transport"], conn?.["type"], conn?.["transport"]]) {
-    if (typeof candidate === "string" && candidate.trim() !== "") return candidate.trim().toLowerCase();
+  for (const candidate of [
+    entry["type"],
+    entry["transport"],
+    conn?.["type"],
+    conn?.["transport"],
+  ]) {
+    if (typeof candidate === "string" && candidate.trim() !== "")
+      return candidate.trim().toLowerCase();
   }
   return undefined;
 }
 function hasCommand(entry: Record<string, unknown>): boolean {
   return typeof entry["command"] === "string" && entry["command"].trim() !== "";
 }
-const REMOTE_TRANSPORTS = new Set(["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"]);
+const REMOTE_TRANSPORTS = new Set([
+  "http",
+  "https",
+  "sse",
+  "ws",
+  "wss",
+  "websocket",
+  "streamable-http",
+  "streamable_http",
+  "streamablehttp",
+]);
 function hasExplicitRemoteTransport(entry: Record<string, unknown>): boolean {
   const t = entryTransport(entry);
   return t !== undefined && REMOTE_TRANSPORTS.has(t);
@@ -87,22 +107,36 @@ function tokenValueMatches(value: string, opts?: SubstrateTokenMatchOptions): bo
   }
   return false;
 }
-const CREDENTIAL_KEY_RE = /(?:bearer|auth|token|credential|secret|api[-_]?key|password|^env$|^headers$)/i;
-function isSubstrateBearer(entry: Record<string, unknown>, opts?: SubstrateTokenMatchOptions): boolean {
+const CREDENTIAL_KEY_RE =
+  /(?:bearer|auth|token|credential|secret|api[-_]?key|password|^env$|^headers$)/i;
+function isSubstrateBearer(
+  entry: Record<string, unknown>,
+  opts?: SubstrateTokenMatchOptions,
+): boolean {
   const bearer = entry["bearerTokenEnvVar"];
-  if (typeof bearer === "string" && bearer.trim().toUpperCase() === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
+  if (typeof bearer === "string" && bearer.trim().toUpperCase() === SUBSTRATE_TOKEN_ENV_VAR_NAME)
+    return true;
   // F-82: by value, not header name — any header referencing SUBSTRATE_TOKEN
   // (Authorization/Proxy-Authorization/X-Api-Key/...) counts, as does any
   // bearerTokenEnvVar referencing it (not only the exact name).
   const bearerRef = entry["bearerTokenEnvVar"];
-  if (typeof bearerRef === "string" && (/substrate_token/i.test(bearerRef) || tokenValueMatches(bearerRef, opts))) return true;
+  if (
+    typeof bearerRef === "string" &&
+    (/substrate_token/i.test(bearerRef) || tokenValueMatches(bearerRef, opts))
+  )
+    return true;
   // F-4: only credential-carrying subtrees count — a description/prose field
   // merely mentioning substrate_token or an alias word is not a bearer.
   // Literal token values still count in credential contexts (headers/env/bearer*).
   const visit = (value: unknown, seen: Set<object>, credential: boolean): boolean => {
     // Expansions/literal values count in any field (args/url/command included);
     // a bare substrate_token word counts only in a credential context.
-    if (typeof value === "string") return tokenValueMatches(value, opts) || /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(value) || (credential && /substrate_token/i.test(value));
+    if (typeof value === "string")
+      return (
+        tokenValueMatches(value, opts) ||
+        /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(value) ||
+        (credential && /substrate_token/i.test(value))
+      );
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
     if (seen.has(value)) return false;
     seen.add(value);
@@ -112,9 +146,18 @@ function isSubstrateBearer(entry: Record<string, unknown>, opts?: SubstrateToken
         return Reflect.ownKeys(value).some((k) => {
           if (k === "arguments" || k === "caller") return false;
           const cred = credential || (typeof k === "string" && CREDENTIAL_KEY_RE.test(k));
-          if (cred && typeof k === "string" && (/substrate_token/i.test(k) || tokenValueMatches(k, opts))) return true;
+          if (
+            cred &&
+            typeof k === "string" &&
+            (/substrate_token/i.test(k) || tokenValueMatches(k, opts))
+          )
+            return true;
           let val: unknown;
-          try { val = (value as unknown as Record<PropertyKey, unknown>)[k]; } catch { return true; }
+          try {
+            val = (value as unknown as Record<PropertyKey, unknown>)[k];
+          } catch {
+            return true;
+          }
           return visit(val, seen, cred);
         });
       }
@@ -123,13 +166,24 @@ function isSubstrateBearer(entry: Record<string, unknown>, opts?: SubstrateToken
       // Authorization headers bearing the token.
       for (const key of Reflect.ownKeys(value as Record<string, unknown>)) {
         const cred = credential || (typeof key === "string" && CREDENTIAL_KEY_RE.test(key));
-        if (cred && typeof key === "string" && (/substrate_token/i.test(key) || tokenValueMatches(key, opts))) return true;
+        if (
+          cred &&
+          typeof key === "string" &&
+          (/substrate_token/i.test(key) || tokenValueMatches(key, opts))
+        )
+          return true;
         let val: unknown;
-        try { val = (value as Record<PropertyKey, unknown>)[key]; } catch { return true; }
+        try {
+          val = (value as Record<PropertyKey, unknown>)[key];
+        } catch {
+          return true;
+        }
         if (visit(val, seen, cred)) return true;
       }
       return false;
-    } finally { seen.delete(value); }
+    } finally {
+      seen.delete(value);
+    }
   };
   return visit(entry, new Set(), false);
 }
@@ -145,9 +199,14 @@ function urlTargets7410(url: string): boolean {
     // or end) — `user7410:`, `user:7410@host:9999`, and `host:7410.evil`
     // do not prove it.
     const noQuery = url.split(/[?#]/, 1)[0]!;
-    const afterSlashes = noQuery.includes("//") ? noQuery.slice(noQuery.indexOf("//") + 2) : noQuery;
+    const afterSlashes = noQuery.includes("//")
+      ? noQuery.slice(noQuery.indexOf("//") + 2)
+      : noQuery;
     const authority = afterSlashes.split("/", 1)[0] ?? "";
-    return /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.-]+:7410)(?:$|[\s/?#])/.test(authority) || /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.-]+:7410)$/.test(authority);
+    return (
+      /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.-]+:7410)(?:$|[\s/?#])/.test(authority) ||
+      /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.-]+:7410)$/.test(authority)
+    );
   }
 }
 
@@ -163,9 +222,14 @@ function isLoopbackHost(rawHost: string): boolean {
   if (h.startsWith("[")) h = h.slice(1, h.endsWith("]") ? -1 : undefined);
   h = h.replace(/\.+$/, "");
   if (h === "localhost" || h.endsWith(".localhost")) return true;
-  if (/^127\.\d+\.\d+\.\d+$/.test(h) || h === "127.1" || h === "2130706433" || h === "0x7f000001") return true;
+  if (/^127\.\d+\.\d+\.\d+$/.test(h) || h === "127.1" || h === "2130706433" || h === "0x7f000001")
+    return true;
   if (h === "::1" || h === "0:0:0:0:0:0:0:1") return true;
-  if (/^(?:0*:){5}ffff:(?:127\.0\.0\.1|7f00:0*1)$/.test(h) || /^::ffff:(?:127\.\d+\.\d+\.\d+|7f00:0*1)$/.test(h)) return true;
+  if (
+    /^(?:0*:){5}ffff:(?:127\.0\.0\.1|7f00:0*1)$/.test(h) ||
+    /^::ffff:(?:127\.\d+\.\d+\.\d+|7f00:0*1)$/.test(h)
+  )
+    return true;
   return false;
 }
 /** Provably-live 7410: only a loopback host proves the built-in target; a
@@ -178,14 +242,21 @@ function urlTargetsLoopback7410(url: string): boolean {
   } catch {
     if (!urlTargets7410(url)) return false;
     const noQuery = url.split(/[?#]/, 1)[0]!;
-    const afterSlashes = noQuery.includes("//") ? noQuery.slice(noQuery.indexOf("//") + 2) : noQuery;
+    const afterSlashes = noQuery.includes("//")
+      ? noQuery.slice(noQuery.indexOf("//") + 2)
+      : noQuery;
     const authority = (afterSlashes.split("/", 1)[0] ?? "").split("@").pop() ?? "";
-    const host = authority.startsWith("[") ? authority.slice(0, authority.indexOf("]") + 1) : authority.split(":", 1)[0] ?? "";
+    const host = authority.startsWith("[")
+      ? authority.slice(0, authority.indexOf("]") + 1)
+      : (authority.split(":", 1)[0] ?? "");
     return isLoopbackHost(host);
   }
 }
 
-export function isBuiltInSubstrateMcpEntry(value: unknown, opts?: SubstrateTokenMatchOptions): boolean {
+export function isBuiltInSubstrateMcpEntry(
+  value: unknown,
+  opts?: SubstrateTokenMatchOptions,
+): boolean {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
   const entry = value as Record<string, unknown>;
   const transport = entryTransport(entry);
@@ -212,10 +283,14 @@ export function isBuiltInSubstrateMcpEntry(value: unknown, opts?: SubstrateToken
  * live substrate entry cannot be ruled out — 7410 loopback target, any
  * substrate bearer (even under a distinct URL), or a URL-less
  * connected/connecting projection over an explicit remote transport. */
-export function isProvablyLiveSubstrateMcpEntry(value: unknown, opts?: SubstrateTokenMatchOptions): boolean {
+export function isProvablyLiveSubstrateMcpEntry(
+  value: unknown,
+  opts?: SubstrateTokenMatchOptions,
+): boolean {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
   const entry = value as Record<string, unknown>;
-  const status = typeof entry["status"] === "string" ? entry["status"].trim().toLowerCase() : undefined;
+  const status =
+    typeof entry["status"] === "string" ? entry["status"].trim().toLowerCase() : undefined;
   const transport = entryTransport(entry);
   const urls = entryUrls(entry);
   // F-3: a terminal/stale projection status proves the entry unreachable, so
