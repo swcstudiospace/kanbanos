@@ -1,4 +1,0 @@
-{
-  "superseded": true,
-  "note": "Stale shadow review artifact removed: the previous contents carried a headSha that did not match the PR head, an unverifiable verdict signature/synthesisAt, and truncated incumbentOnly strings with no findings array. This file is not an authoritative verdict; delete it from the PR and re-run the review instead of committing generated review data."
-}
