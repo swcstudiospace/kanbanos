@@ -123,11 +123,9 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
       // and `% path%` all pass; batch positionals %1/%0/%*/%~ are rejected
       // by the regex above regardless of pairing. Overlapping pairs are
       // still scanned at every delimiter position (%20%PATH% -> %PATH%).
-      // F-21: a %-opener preceded by a digit whose paired inner spans a path
-      // separator/quote/space (C:\100%tools\pnpm.cmd + a later %arg) is a
-      // literal percent in a path, not a %VAR% opener — keeps per-arg and
-      // joined-line contracts identical for that legitimate spelling.
-      if (i > 0 && /[0-9]/.test(value[i - 1]) && /[\\\s"']/.test(inner)) continue;
+      // F-12 (review): a digit before the opener confers no exemption —
+      // `100%PATH: =%` / `100%PATH:\=%` are genuine expansions cmd.exe
+      // performs, so digit-prefixed pairs refuse like any other pair.
       if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
@@ -374,7 +372,7 @@ export function isTrustedWindowsCscCandidate(
   // localized WINNT etc.) instead of literal \windows\.
   const rootEsc = trustedWindowsRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const m =
-    new RegExp(`^([a-z]:)\\\\${rootEsc.slice(3)}\\\\microsoft\\.net\\\\framework(64)?\\\\v4\\.0\\.30319\\\\csc\\.exe$`).exec(resolved) ??
+    new RegExp(`^([a-z]:)${rootEsc.slice(2)}\\\\microsoft\\.net\\\\framework(64)?\\\\v4\\.0\\.30319\\\\csc\\.exe$`).exec(resolved) ??
     /^([a-z]:)\\windows\\microsoft\.net\\framework(64)?\\v4\.0\.30319\\csc\.exe$/.exec(resolved);
   if (!m) return null;
   if (trustedWindowsRoot) {

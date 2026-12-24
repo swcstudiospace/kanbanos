@@ -264,7 +264,7 @@ async function settle(predicate) {
     // of sequential settles into the outer 480s timer on loaded runners.
     else if (!held) predicateHeldSince = null;
     if (now - since >= WINDOW && held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW) break;
-    if (now > deadline) { try { app.exit(1); } catch {} throw new Error('settle timed out after 10s; state=' + last); }
+    if (now > deadline) { const msg = 'settle timed out after 10s; state=' + last; console.error(msg); try { app.exit(1); } catch {} throw new Error(msg); }
     await new Promise((d) => setTimeout(d, 50));
   }
 }
