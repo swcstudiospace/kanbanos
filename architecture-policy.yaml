@@ -2170,7 +2170,7 @@ modules:
     roots:
       - apps/kanbanos-cli/packages/bootstrap/src/connectors-boot
     managed: true
-    requires: [connectors, kanbanos-cli]
+    requires: [connectors, kanbanos-cli, realm-client]
     publicEntrypoints:
       - apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts
       - apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/contract.ts
