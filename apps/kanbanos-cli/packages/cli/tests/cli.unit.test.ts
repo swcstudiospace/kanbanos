@@ -1371,11 +1371,13 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // call through the cached stub records (once), so the counter does
       // not conflate a harmless probe with a mutating call. Unknown
       // members below still record on get.
-      // F-20 (review): read-only known optionals get the same recording stub
-      // as mutating ones — returning undefined made `app.getMode?.()` no-op
-      // silently, masking exactly the pre-login access this dummy catches.
-      // The stub records on call and returns undefined, so probes continue.
-      if (knownOptionalMembers.has(prop)) { return recordingStub(prop); }
+      // F-11 (review): only mutating known optionals get the recording
+      // stub (records on call); read-only known optionals (e.g. getMode)
+      // read as undefined like the real app lacking them, so a legitimate
+      // `app.getMode?.()` probe no-ops without recording.
+      if (knownOptionalMembers.has(prop)) {
+        return mutatingOptionalMembers.has(prop) ? recordingStub(prop) : undefined;
+      }
       recordAccess(prop);
       return recordingStub(prop);
     },
