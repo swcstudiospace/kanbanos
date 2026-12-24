@@ -818,6 +818,20 @@ describe("F-9/F-10/F-11 regression", () => {
         nodeExe,
       ),
     ).toBe(false);
+    // F-13 (review round): env coherence at a single-segment drive-root
+    // prefix (USERPROFILE included) still must not anchor trust.
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\evil\\AppData\\Local\\pnpm\\pnpm.cmd",
+        {
+          USERPROFILE: "C:\\evil",
+          LOCALAPPDATA: "C:\\evil\\AppData\\Local",
+          APPDATA: "C:\\evil\\AppData\\Roaming",
+          PNPM_HOME: "C:\\evil\\pnpm-home",
+        },
+        nodeExe,
+      ),
+    ).toBe(false);
     expect(
       isTrustedWindowsPnpmPath(
         "C:\\Users\\dev\\AppData\\Local\\pnpm\\pnpm.cmd",
@@ -862,10 +876,8 @@ describe("F-9/F-10/F-11 regression", () => {
 });
 
 describe("F-11/F-12: generic bare/absolute commands fail closed without a trusted candidate", () => {
-  it("F-15: bare generic .exe falls back to PATH; absolute generic .exe fails closed", () => {
-    // F-15: bare generic .exe with no trusted where.exe (no corroborated
-    // SystemRoot, minimal/CI env) preserves the previous PATH contract.
-    expect(resolveWindowsShellSpawn("node.exe", { env: {} })).toEqual({ command: "node.exe" });
+  it("F-11 (review round): bare generic .exe fails closed without a trusted candidate; absolute generic .exe fails closed", () => {
+    expect(() => resolveWindowsShellSpawn("node.exe", { env: {} })).toThrow(/refusing untrusted/);
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} })).toThrow(
       /refusing untrusted/,
     );
@@ -900,16 +912,13 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
       false,
     );
   });
-  it("F-15: bare generic .cmd fails closed; bare extensionless names fall back to PATH", () => {
-    // Bare .cmd/.bat shell spellings stay fail-closed without a trusted
-    // candidate; bare generic extensionless names (git/tar/node) preserve
-    // the previous PATH-resolved contract (direct, no shell).
+  it("F-11 (review round): bare generic .cmd and bare extensionless names fail closed without a trusted candidate", () => {
     expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(
       /refusing/,
     );
-    expect(resolveWindowsShellSpawn("git", { env: {} })).toEqual({ command: "git" });
-    expect(resolveWindowsShellSpawn("tar", { env: {} })).toEqual({ command: "tar" });
-    expect(resolveWindowsShellSpawn("node", { env: {} })).toEqual({ command: "node" });
+    for (const bare of ["git", "tar", "node"]) {
+      expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing untrusted/);
+    }
   });
   // F-11/F-13/F-14: absolute untrusted tool paths fail closed (never the
   // absolute fallback / directExe); absolute NON-tool .cmd is the caller's
@@ -1174,9 +1183,9 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\tsc.exe.", { env: {} })).toThrow(
       /refusing/,
     );
-    // F-15: bare generic trailing-dot resolves like its normalized bare
-    // spelling — the PATH fallback, not a throw.
-    expect(resolveWindowsShellSpawn("git.exe.", { env: {} }).command).toBe("git.exe");
+    // F-11 (review round): bare generic trailing-dot fails closed like
+    // its normalized bare spelling (no unchecked PATH fallback).
+    expect(() => resolveWindowsShellSpawn("git.exe.", { env: {} })).toThrow(/refusing/);
     // F-11 (this round): trailing dot/space in an INTERNAL segment fails
     // closed — Win32 would strip it and spawn a path the caller never
     // literally named, even under allowCallerNamedPath or on relative paths.
@@ -1215,9 +1224,9 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
 });
 
 describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", () => {
-  it("F-15: digit/plus/underscore-start bare names take the same PATH fallback as git/node without a trusted where.exe", () => {
+  it("F-11 (review round): digit/plus/underscore-start bare names fail closed without a trusted where.exe candidate", () => {
     for (const bare of ["7z", "7z.exe", "g++", "g++.exe", "_tool", "_tool.exe"]) {
-      expect(resolveWindowsShellSpawn(bare, { env: {} })).toEqual({ command: bare });
+      expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing/);
     }
     // A leading '-' still never reaches where.exe as a bare query.
     expect(() => resolveWindowsShellSpawn("-tool", { env: {} })).toThrow(/refusing/);
@@ -1261,10 +1270,13 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     ).toBe(cscD.toLowerCase());
     // No corroboration (absent or drive-mismatched SystemRoot) trusts nothing.
     expect(isTrustedWindowsCscCandidate(csc64, {}, id)).toBeNull();
-    // F-24: an explicitly env-named canonical csc is trusted without a root.
+    // F-12 (review round): an explicitly env-named canonical csc is NOT
+    // trusted without a corroborated root, opt-in or not (planted
+    // D:\Windows\...\csc.exe via KANBANOS_CSC_PATH must not run).
     expect(
       isTrustedWindowsCscCandidate(csc64, {}, id, { allowUncorroboratedCanonicalEnvNamed: true }),
-    ).toBe(csc64.toLowerCase());
+    ).toBeNull();
+    expect(isTrustedWindowsCscCandidate(csc64, {}, id)).toBeNull();
     expect(
       isTrustedWindowsCscCandidate(csc64, { SystemRoot: "C:\\Windows", SystemDrive: "D:" }, id),
     ).toBeNull();

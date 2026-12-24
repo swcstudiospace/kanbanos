@@ -203,7 +203,17 @@ describe("process provider registry runtime", () => {
           // this attempt itself issued to disk — never a fresh getSnapshot()/
           // disk re-read here, which could describe a different snapshot
           // than the one that timed out and misattribute the failure.
-          const mm = parseBuiltinRevision(polledSnapshotRevision);
+          // F-17 (review round): decide fatal shape regressions from the
+          // CURRENT snapshot, not the last poll (up to one interval stale):
+          // a publish/mismatch-clear between poll and catch must count as
+          // observed (or reach the catch-up window), never throw here.
+          // Polled values remain only as diagnostics for a stale retry.
+          const currentSnapshot = runtime.runtime.registryService.getSnapshot();
+          const currentRevision = currentSnapshot?.config.kanbanosBuiltinRevision;
+          const mm = parseBuiltinRevision(currentRevision);
+          polledSnapshotRevision = currentRevision;
+          polledAccountMismatch =
+            currentSnapshot?.account.basedOnKanbanOSBuiltinRevision !== currentRevision;
           lastStaleSnapshotRevision = polledSnapshotRevision;
           lastStaleDiskRevision = lastIssuedRevision;
           const expectedRev = initialRevision + attempts;

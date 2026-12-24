@@ -153,13 +153,13 @@ async function settleStartupCheck(predicate) {
     const current = signature();
     if (current !== last) { last = current; stableSince = now; }
     const held = ((!predicate || predicate()) && serverInFlight === 0);
-    if (predicate) {
-      if (held && predicateHeldSince === null) predicateHeldSince = now;
-      // F-19: a predicate drop resets BOTH clocks, so exit requires
-      // continuous predicate hold AND continuous stability for 1500ms.
-      else if (!held) { predicateHeldSince = null; stableSince = now; }
-    }
-    if (now - stableSince >= 1500 && (!predicate || (held && predicateHeldSince !== null && now - predicateHeldSince >= 1500))) break;
+    // F-16 (review round): track held unconditionally — no-predicate
+    // settles still require serverInFlight === 0 continuously.
+    if (held && predicateHeldSince === null) predicateHeldSince = now;
+    // F-19: a held drop resets BOTH clocks, so exit requires continuous
+    // hold AND continuous stability for 1500ms.
+    else if (!held) { predicateHeldSince = null; stableSince = now; }
+    if (now - stableSince >= 1500 && held && predicateHeldSince !== null && now - predicateHeldSince >= 1500) break;
     if (now > deadline) throw new Error('updater state never settled; last=' + last);
     await new Promise((done) => setTimeout(done, 50));
   }

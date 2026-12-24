@@ -316,15 +316,17 @@ export function isTrustedWindowsCscCandidate(
   candidate,
   env = process.env,
   resolveRealPath = realpathSync,
-  // F-24: an explicitly env-named (KANBANOS_CSC_PATH) candidate may be
-  // trusted on its canonical Framework shape alone when no corroborated
-  // SystemRoot exists (minimal CI envs) — the caller explicitly named it.
+  // F-12 (review round): no corroborated root trusts no candidate — an
+  // env-named canonical spelling on a writable non-system drive (e.g. a
+  // planted D:\Windows\...\csc.exe named via KANBANOS_CSC_PATH) is not
+  // provenance. The options bag is retained for call-site compatibility
+  // but no opt-in re-enables the uncorroborated path.
   options = {},
 ) {
   if (typeof candidate !== "string") return null;
   if (!resolveRealPath) return null;
   const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(env);
-  if (!trustedWindowsRoot && !options.allowUncorroboratedCanonicalEnvNamed) return null;
+  if (!trustedWindowsRoot) return null;
   // Never expand %VAR% from the (attacker-settable) process env — any %
   // spelling fails closed; pass the absolute canonical path instead.
   if (candidate.includes("%")) return null;
@@ -546,7 +548,12 @@ export function resolveTrustedWindowsPnpmPath(
       )
         return null;
       const profileSegs = segs.slice(0, segs.length - tail.length);
-      if (!profileSegs.length || sharedProfileLeaf(profileSegs)) return null;
+      // F-13 (review round): a drive-root child (C:\evil) is never a trust
+      // anchor even when USERPROFILE/LOCALAPPDATA/APPDATA all coherently
+      // point at it — env coherence alone cannot anchor trust at a
+      // single-segment planted prefix; a derived profile needs >= 2
+      // segments (canonical Users\<name> or a redirected Profiles\<name>).
+      if (profileSegs.length < 2 || sharedProfileLeaf(profileSegs)) return null;
       // F-12 (round-2): a profile under a known world-writable base (Temp/
       // Tmp at any depth, e.g. C:\Temp\evil\AppData\Local) is never a trust
       // anchor, however many env vars agree on it.
@@ -1166,13 +1173,13 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // PATH-spawning the bare spelling when no where candidate passes
         // the trusted-root check (a planted earlier-PATH .exe would run).
         if (!trustedExe) {
-          // F-15: preserve the pre-routing PATH contract for bare generic
-          // .exe tools (node.exe/git.exe in minimal/CI envs without a
-          // corroborated SystemRoot, or installs outside the enumerated
-          // roots): spawnSync PATH-resolves the bare name directly, no
-          // shell interprets it. Tool basenames and absolute paths above
-          // stay fail-closed; only the bare spelling falls back.
-          return { command };
+          // F-11 (review round): trust is not advisory — never PATH-spawn
+          // the bare spelling unchecked (a planted earlier-PATH binary
+          // would run). No trusted where.exe / no trusted candidate
+          // fails closed, exactly like the .cmd/.bat branches.
+          throw new Error(
+            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+          );
         }
         return directExe(trustedExe);
       }
@@ -1221,12 +1228,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // F-12 (this round): no trusted where.exe candidate (or where found
     // nothing) — never fall back to PATH-spawning the bare name unchecked.
     if (!genericCandidates.length) {
-      // F-15: no trusted where.exe (minimal/CI envs without a corroborated
-      // SystemRoot) — preserve the previous PATH-resolved contract for
-      // bare generic names (git/node/tar/7z): resolveSpawnRuntimeOptions
-      // returned {} and spawnSync PATH-resolved them. No shell is involved
-      // on this fallback (direct spawn of the bare name).
-      return { command };
+      // F-11 (review round): no trusted where.exe candidate — never fall
+      // back to unchecked PATH/cwd search for a bare name.
+      throw new Error(
+        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
     }
     // F-13 (this round): trust-check every where candidate in order (exe
     // preferred, see matchGenericBare) — an untrusted first shim/alias must
@@ -1253,12 +1259,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // The no-trusted-where.exe case likewise has no legacy bare-name
     // fallback: it collapsed to [] and already threw above.
     if (!trustedGenericHit) {
-      // F-15: where.exe ran but no candidate sits under a trusted root
-      // (ProgramData/custom tool dirs) — preserve the previous PATH
-      // contract for bare generic names instead of throwing: spawnSync
-      // PATH-resolves the bare name (direct, no shell). Bare .cmd/.bat
-      // shell spellings above remain fail-closed.
-      return { command };
+      // F-11 (review round): where.exe ran but no candidate passed the
+      // trusted-root check — never PATH-resolve the bare name unchecked.
+      throw new Error(
+        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
     }
     effective = trustedGenericHit;
   } else if (
@@ -1337,6 +1342,21 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   return { shell, command: quoteWindowsShellCommand(effective) };
 }
 
+// F-14 (review round): restore the previous runCommand contract for a
+// concrete caller-spelled path (absolute repo-local tool, e.g.
+// node_modules\.bin\tsc.exe): code that spells the full path named it, so
+// it keeps the caller-named contract without each caller needing the
+// opt-in. Bare names (no separator) get no opt-in and stay fail-closed
+// under F-11; pnpm/npm tool basenames are still excluded inside the
+// resolver. Direct resolveWindowsShellSpawn callers keep the strict
+// default and must pass allowCallerNamedPath explicitly.
+function resolveWindowsSpawnForRunCommand(command, options) {
+  return resolveWindowsShellSpawn(command, {
+    ...options,
+    allowCallerNamedPath: options.allowCallerNamedPath ?? /[\\/]/.test(command),
+  });
+}
+
 export function runCommand(command, args, options = {}) {
   // F-11/F-16: strip caller `shell`/`allowCallerNamedPath`/`allowWindowsEnvExpansion`
   // before spreading into spawnSync — the resolved shell (or its absence for a
@@ -1378,7 +1398,7 @@ export function runCommand(command, args, options = {}) {
   // (shell undefined) must receive raw args or Node re-escapes the quotes.
   let spawnArgs = args;
   if (windowsShell) {
-    const resolved = resolveWindowsShellSpawn(command, options);
+    const resolved = resolveWindowsSpawnForRunCommand(command, options);
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
@@ -1439,7 +1459,7 @@ export function runCommandAndReadStdout(command, args, options = {}) {
   // F-9: resolve first; cmd quoting only on the shell path (see runCommand).
   let spawnArgs = args;
   if (windowsShell) {
-    const resolved = resolveWindowsShellSpawn(command, options);
+    const resolved = resolveWindowsSpawnForRunCommand(command, options);
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.

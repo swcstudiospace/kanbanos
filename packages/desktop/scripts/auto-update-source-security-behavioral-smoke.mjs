@@ -219,11 +219,12 @@ async function settle(predicate) {
     const cur = signature();
     if (cur !== last) { last = cur; since = now; }
     const held = ((!predicate || predicate()) && serverInFlight === 0);
-    if (predicate) {
-      if (held && predicateHeldSince === null) predicateHeldSince = now;
-      else if (!held) { predicateHeldSince = null; since = now; }
-    }
-    if (now - since >= WINDOW && (!predicate || (held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW))) break;
+    // F-16 (review round): track held unconditionally — with no predicate,
+    // held still requires serverInFlight === 0 continuously, so a slow
+    // in-flight response (constant signature) cannot satisfy the window.
+    if (held && predicateHeldSince === null) predicateHeldSince = now;
+    else if (!held) { predicateHeldSince = null; since = now; }
+    if (now - since >= WINDOW && held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW) break;
     if (now > deadline) throw new Error('settle timed out after 5s; state=' + last);
     await new Promise((d) => setTimeout(d, 50));
   }
