@@ -553,6 +553,20 @@ export function resolveTrustedWindowsPnpmPath(
   };
   const resolvedCandidate = resolveOne(normalized);
   if (!resolvedCandidate) return null;
+  // F-16: re-apply the Windows Temp/Tasks guard to the realpath-resolved
+  // candidate — a trusted-root junction into Windows\Temp/Tasks (or vice
+  // versa) must not bypass the lexical guard checked above.
+  if (windowsRoot) {
+    const winSegs2 = segmentsOf(windowsRoot);
+    const resSegs = segmentsOf(resolvedCandidate);
+    if (
+      resSegs.length > winSegs2.length &&
+      winSegs2.every((s, i) => resSegs[i] === s) &&
+      (resSegs[winSegs2.length] === "temp" || resSegs[winSegs2.length] === "tasks")
+    ) {
+      return null;
+    }
+  }
   if (resolveRealPath && segmentsOf(resolvedCandidate).pop() !== basename) return null;
   const trusted = roots.some(({ path, minExtra, maxExtra }) => {
     const root = resolveOne(path);
@@ -756,7 +770,20 @@ export function resolveWindowsShellSpawn(command, options = {}) {
           `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
         );
       }
-      if (bareName || /^[a-zA-Z]:[\\/]/.test(command)) return directExe(command);
+      // F-15: bare generic .exe resolved via where.exe must pass the same
+      // trusted-root containment as .cmd/.bat (trustedGenericCmdBat with
+      // exe ext) — PATH presence alone (writable earlier PATH dir) is not
+      // provenance. An explicit absolute generic .exe is caller's named file.
+      if (bareName) {
+        const trustedExe = trustedGenericCmdBat(stem, "exe");
+        if (!trustedExe) {
+          throw new Error(
+            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+          );
+        }
+        return directExe(trustedExe);
+      }
+      if (/^[a-zA-Z]:[\\/]/.test(command)) return directExe(command);
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
@@ -770,7 +797,20 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       throw new Error(
         `refusing bare Windows shell command without a trusted where.exe resolution: ${command}`,
       );
-    if (/\.exe$/i.test(generic)) return directExe(generic);
+    if (/\.exe$/i.test(generic)) {
+      // F-15: generic bare .exe must pass trusted-root containment, not
+      // directExe(where-result) — a planted exe earlier in PATH wins where.
+      const trustedExe = trustedGenericCmdBat(
+        bareName.toLowerCase().replace(/\.(cmd|bat|exe)$/i, ""),
+        "exe",
+      );
+      if (!trustedExe) {
+        throw new Error(
+          `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+        );
+      }
+      return directExe(trustedExe);
+    }
     // F-14: generic .cmd/.bat resolutions need trusted-root containment.
     const trustedGeneric = trustedGenericCmdBat(bareName.toLowerCase().replace(/\.(cmd|bat|exe)$/i, ""), null);
     if (!trustedGeneric)

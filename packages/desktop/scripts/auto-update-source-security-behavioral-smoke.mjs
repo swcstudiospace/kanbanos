@@ -133,12 +133,15 @@ await build({
     {
       // --appimage (and default on Linux) exercises the real AppImageUpdater
       // download/cache path, matching the rollback smoke isolation.
+      // F-11: --nsis must bind the real NsisUpdater, not AppImageUpdater,
+      // otherwise its win32 verifyUpdateCodeSignature surface is never run.
       name: "isolated-platform-updater",
       setup(api) {
+        const updaterName = variant === "nsis" ? "NsisUpdater" : "AppImageUpdater";
         api.onResolve({ filter: /^electron-updater$/ }, (args) =>
           args.namespace === "appimage" ? { path: args.path, external: true } : { path: args.path, namespace: "appimage" });
         api.onLoad({ filter: /.*/, namespace: "appimage" }, () => ({
-          contents: 'const upstream = require("electron-updater"); module.exports = { ...upstream, autoUpdater: new upstream.AppImageUpdater() };',
+          contents: `const upstream = require("electron-updater"); module.exports = { ...upstream, autoUpdater: new upstream.${updaterName}() };`,
         }));
       },
     },
@@ -172,7 +175,7 @@ try {
   await writeFile(resolve(root, "runtime.log"), output);
 }
 const result = JSON.parse(await readFile(resolve(root, "result.json"), "utf8"));
-const SECRETS = ["tok-present-secret-111", "tok-switched-secret-222", "tok-illegal-secret-333", "resolver-threw"];
+const SECRETS = ["tok-present-secret-111", "tok-switched-secret-222", "tok-illegal-\u00e9\u0001-secret-333", "resolver-threw"];
 assert.deepEqual(result.scenarios.map((s) => s.mode), ["present", "switch", "logout", "illegal", "throw"], "all login scenarios must run");
 for (const s of result.scenarios) {
   assert.equal(s.tokenCalls, 0, `${s.mode}: credential resolver must never be consulted`);
@@ -189,9 +192,14 @@ for (const s of result.scenarios) {
   }
 }
 if (variant === "appimage") assert.equal(result.isAppImageUpdater, true, "--appimage: real AppImageUpdater must be bound");
-assert.equal(result.scenarios.find((s) => s.mode === "present").packageDownloads >= 0, true, "download path exercised without token (see wire assertions)");
+for (const mode of ["present", "switch"]) {
+  const scenario = result.scenarios.find((s) => s.mode === mode);
+  assert.equal(scenario.state, "update-available", `${mode}: update must be available so download is attempted`);
+  assert.ok(scenario.packageDownloads >= 1, `${mode}: download request must be exercised (packageDownloads=${scenario.packageDownloads})`);
+}
 if (variant === "nsis") {
   assert.equal(result.nsisUpdaterType, "function", "--nsis: NsisUpdater class must exist at runtime");
+  assert.equal(result.isNsisUpdater, true, "--nsis: real NsisUpdater must be bound");
   if (result.platform === "win32") assert.equal(result.verifyUpdateCodeSignatureType, "function", "--nsis on win32: verifyUpdateCodeSignature must be installed at runtime");
   else console.log(`SKIP nsis runtime signature verification on ${result.platform} packaged-win32 acceptance`);
 }

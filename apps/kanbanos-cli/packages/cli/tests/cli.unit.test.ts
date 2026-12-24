@@ -1305,14 +1305,18 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // such a call), so capability probes on it are themselves unexpected.
   // Previously optionalMembers keys and all symbols returned undefined
   // silently, swallowing required-member accesses via listed/dynamic keys.
-  const passiveSymbols = new Set([Symbol.toPrimitive, Symbol.toStringTag, Symbol.for("nodejs.util.inspect.custom")]);
+  // F-17: ALL Symbol accesses are passive — util.inspect/assert formatting
+  // legitimately probes Symbol.toPrimitive/toStringTag/inspect.custom and
+  // other well-known symbols; recording them pollutes unexpectedAccesses
+  // with formatting noise that masks the real failure. Only string
+  // application-member accesses are recorded.
   const recordAccess = (prop: string | symbol) => {
     unexpectedAccesses.push(String(prop));
   };
   return new Proxy(dummyTarget, {
     get(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop);
-      if (prop === "then" || (typeof prop === "symbol" && passiveSymbols.has(prop))) return undefined;
+      if (prop === "then" || typeof prop === "symbol") return undefined;
       recordAccess(prop);
       if (typeof prop === "string" && mutatingOptionalMembers.has(prop)) {
         return () => {
@@ -1324,7 +1328,9 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     },
     has(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return true;
-      if (prop !== "then" && !(typeof prop === "symbol" && passiveSymbols.has(prop))) recordAccess(prop);
+      // F-17: `in` probes (incl. all Symbol probes from inspect/assert) are
+      // passive capability checks, not member accesses — never record.
+      if (typeof prop === "symbol" || prop === "then") return false;
       return false;
     },
   }) as never;

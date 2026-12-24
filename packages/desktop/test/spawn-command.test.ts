@@ -444,6 +444,20 @@ describe("trusted Windows pnpm path (F-11)", () => {
         fakeRealpath,
       ),
     ).toBe(true);
+    // F-16: a trusted-root junction resolving into Windows\Temp is rejected
+    // by the post-realpath Temp guard (lexical candidate is under System32).
+    const junctionToTemp = (p: string) =>
+      p.toLowerCase().startsWith("c:\\windows\\system32\\link")
+        ? "C:\\Windows\\Temp\\evil\\pnpm.cmd"
+        : p;
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Windows\\System32\\link\\pnpm.cmd",
+        { ...env, SystemRoot: "C:\\Windows" },
+        nodeExe,
+        junctionToTemp,
+      ),
+    ).toBe(false);
   });
 
   it("F-42: whole Windows tree no longer trusted; only System32/SysWOW64, never Temp", () => {
@@ -729,8 +743,8 @@ describe("F-9/F-10/F-11 regression", () => {
 });
 
 describe("F-15: generic bare commands keep their pre-trust spawn contract", () => {
-  it("bare/absolute generic .exe spawns directly instead of throwing", () => {
-    expect(resolveWindowsShellSpawn("node.exe")).toMatchObject({ command: "node.exe", direct: true });
+  it("bare generic .exe fails closed without trusted where/trusted root; absolute generic .exe spawns directly (F-15)", () => {
+    expect(() => resolveWindowsShellSpawn("node.exe", { env: {} })).toThrow(/refusing|where/);
     expect(resolveWindowsShellSpawn("C:\\Tools\\node.exe")).toMatchObject({
       command: "C:\\Tools\\node.exe",
       direct: true,

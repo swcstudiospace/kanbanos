@@ -16,8 +16,7 @@ import { resolve } from "node:path";
 const desktopDir = resolve(import.meta.dirname, "..");
 const src = readFileSync(resolve(desktopDir, "src/main/autoUpdater.ts"), "utf8");
 const variant = process.argv.includes("--nsis") ? "nsis" : process.argv.includes("--appimage") ? "appimage" : "default";
-assert.match(src, /app\.isPackaged \? undefined : options\.updateFeedSource/, "packaged build must ignore custom feed override");
-assert.match(src, /provider: "github"[\s\S]{0,200}owner: "swcstudiospace"[\s\S]{0,80}repo: "kanbanos"/, "packaged GitHub provider must be swcstudiospace/kanbanos");
+assert.match(src, /app\.isPackaged\s*\?\s*undefined\s*:\s*options\.updateFeedSource/, "packaged build must ignore custom feed override");
 assert.match(src, /autoUpdater\.autoDownload = false;/, "autoDownload must be false");
 assert.match(src, /autoUpdater\.autoInstallOnAppQuit = false;/, "autoInstallOnAppQuit must be false");
 assert.match(src, /arg === "--"\) break;/, "deep-link/`--` delimiter handling must stop switch parsing");
@@ -26,9 +25,27 @@ assert.match(src, /arg === "--"\) break;/, "deep-link/`--` delimiter handling mu
 // or Authorization header added on this path fail the smoke.
 const providerStart = src.indexOf("function applyGitHubUpdateProvider");
 assert.ok(providerStart >= 0, "applyGitHubUpdateProvider must exist");
-const providerEnd = src.indexOf("function pickFallbackReleaseNotesMarkdown", providerStart);
-assert.ok(providerEnd > providerStart, "applyGitHubUpdateProvider body must be bounded");
+// F-18: bound the body by brace-matching from the function's opening brace,
+// not by the next named function — an intervening function or a rename of
+// the following function must not shrink/exclude this body's checks.
+const bodyOpen = src.indexOf("{", providerStart);
+assert.ok(bodyOpen > providerStart, "applyGitHubUpdateProvider body must open");
+let providerEnd = bodyOpen;
+let depth = 0;
+for (let i = bodyOpen; i < src.length; i++) {
+  if (src[i] === "{") depth += 1;
+  else if (src[i] === "}") {
+    depth -= 1;
+    if (depth === 0) { providerEnd = i + 1; break; }
+  }
+}
+assert.ok(providerEnd > bodyOpen, "applyGitHubUpdateProvider body must be bounded");
 const providerBody = src.slice(providerStart, providerEnd);
+// F-18: GitHub owner/repo asserted inside the brace-bounded body (no fixed
+// 200-char window that formatting/renames can silently escape).
+assert.match(providerBody, /provider\s*:\s*"github"/, "packaged GitHub provider must be applied in provider body");
+assert.match(providerBody, /owner\s*:\s*"swcstudiospace"/, "packaged GitHub provider owner must be swcstudiospace");
+assert.match(providerBody, /repo\s*:\s*"kanbanos"/, "packaged GitHub provider repo must be kanbanos");
 assert.doesNotMatch(providerBody, /requestHeaders\s*:/, "GitHub/generic provider must not set requestHeaders");
 assert.doesNotMatch(providerBody, /Authorization|Bearer/, "provider must not reference Authorization/Bearer");
 assert.doesNotMatch(providerBody, /resolveKanbanOSJwtToken/, "credential resolver must not be referenced on the GitHub/generic path");
