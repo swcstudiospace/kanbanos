@@ -3,11 +3,15 @@ import { realpathSync } from "node:fs";
 
 const windowsShellCommandPattern = /\.(cmd|bat)$/i;
 const windowsShellCommandNames = new Set(["npm", "pnpm"]);
+// F-10: pnpm.exe/npm.exe spellings (bare or path) must take the same
+// trust-resolution path as bare/.cmd spellings; otherwise runCommand
+// spawns them directly via OS search with no trusted-root check.
+const windowsShellToolExePattern = /(?:^|[\\/])(?:npm|pnpm)\.exe$/i;
 
 export function resolveSpawnRuntimeOptions(command, platform = process.platform) {
   if (
     platform === "win32" &&
-    (windowsShellCommandPattern.test(command) || windowsShellCommandNames.has(command))
+    (windowsShellCommandPattern.test(command) || windowsShellToolExePattern.test(command) || windowsShellCommandNames.has(command))
   ) {
     return {
       // Windows runner 上 bare `pnpm` / `npm` 实际也是通过 cmd shim 提供。
@@ -316,6 +320,10 @@ export function resolveTrustedWindowsPnpmPath(
     if (up && !sharedProfileLeaf(segmentsOf(up))) {
       if ((fromLocal && (fromLocal === up || fromLocal.startsWith(`${up}\\`))) || (fromRoaming && (fromRoaming === up || fromRoaming.startsWith(`${up}\\`)))) return up;
     }
+    // F-11: a present USERPROFILE that neither source agrees with makes a
+    // single-source prefix spoofed (e.g. APPDATA unset, LOCALAPPDATA under
+    // Temp/evil) — fail closed instead of anchoring trust on it below.
+    if (up && (fromLocal || fromRoaming)) return null;
     // F-14 (round-2): a single present source (only LOCALAPPDATA or only
     // APPDATA set, common in CI/minimal envs) is a coherent profile on its
     // own; only both-present-and-disagreeing is incoherent.
@@ -333,8 +341,12 @@ export function resolveTrustedWindowsPnpmPath(
     addRoot(`${derivedProfile}\\appdata\\local\\microsoft\\winget\\links`);
     addRoot(`${derivedProfile}\\appdata\\local\\microsoft\\winget\\packages`, 2);
     // Actual LOCALAPPDATA/APPDATA values when coherent (covers suffix drift).
-    if (normalize(env.LOCALAPPDATA)) addRoot(`${normalize(env.LOCALAPPDATA)}\\pnpm`);
-    if (normalize(env.APPDATA)) addRoot(`${normalize(env.APPDATA)}\\npm`);
+    // F-11: only a raw value under derivedProfile may anchor — the other
+    // variable disagreeing with derivedProfile must not add its root.
+    const rawLocal = normalize(env.LOCALAPPDATA);
+    if (rawLocal && (rawLocal === derivedProfile || rawLocal.startsWith(`${derivedProfile}\\`))) addRoot(`${rawLocal}\\pnpm`);
+    const rawAppData = normalize(env.APPDATA);
+    if (rawAppData && (rawAppData === derivedProfile || rawAppData.startsWith(`${derivedProfile}\\`))) addRoot(`${rawAppData}\\npm`);
   }
   if (realProfile) {
     for (const raw of [env.PNPM_HOME, env.VOLTA_HOME, env.npm_config_prefix]) {
@@ -561,13 +573,16 @@ export function runCommand(command, args, options = {}) {
   // backslash) must never apply on POSIX, where a shell is not in play and
   // legitimate %20 URLs / paths with ! previously worked.
   const windowsShell = runtimeOptions.shell && process.platform === "win32";
-  const spawnArgs = windowsShell ? quoteArgsForWindowsShell(args) : args;
   let spawnCommand = command;
   let shellOptions = runtimeOptions;
+  // F-9: resolve first; cmd quoting only on the shell path — a direct .exe
+  // (shell undefined) must receive raw args or Node re-escapes the quotes.
+  let spawnArgs = args;
   if (windowsShell) {
     const resolved = resolveWindowsShellSpawn(command, options);
     spawnCommand = resolved.command;
     shellOptions = { shell: resolved.shell };
+    spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     stdio: "inherit",
@@ -589,13 +604,15 @@ export function runCommand(command, args, options = {}) {
 export function runCommandAndReadStdout(command, args, options = {}) {
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   const windowsShell = runtimeOptions.shell && process.platform === "win32";
-  const spawnArgs = windowsShell ? quoteArgsForWindowsShell(args) : args;
   let spawnCommand = command;
   let shellOptions = runtimeOptions;
+  // F-9: resolve first; cmd quoting only on the shell path (see runCommand).
+  let spawnArgs = args;
   if (windowsShell) {
     const resolved = resolveWindowsShellSpawn(command, options);
     spawnCommand = resolved.command;
     shellOptions = { shell: resolved.shell };
+    spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     encoding: "utf8",

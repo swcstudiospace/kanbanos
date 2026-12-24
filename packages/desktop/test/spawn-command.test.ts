@@ -277,6 +277,25 @@ describe("trusted Windows pnpm path (F-11)", () => {
   });
 });
 
+describe("F-9/F-10/F-11 regression", () => {
+  it("F-10: pnpm.exe/npm.exe spellings take the trust-resolution path on win32 only", () => {
+    expect(resolveSpawnRuntimeOptions("pnpm.exe", "win32")).toEqual({ shell: true });
+    expect(resolveSpawnRuntimeOptions("npm.exe", "win32")).toEqual({ shell: true });
+    expect(resolveSpawnRuntimeOptions("C:\\Program Files\\nodejs\\pnpm.exe", "win32")).toEqual({ shell: true });
+    expect(resolveSpawnRuntimeOptions("pnpm.exe", "darwin")).toEqual({});
+    expect(resolveSpawnRuntimeOptions("node.exe", "win32")).toEqual({});
+  });
+
+  it("F-11: single-source spoofed LOCALAPPDATA and disagreeing APPDATA do not anchor trust", () => {
+    const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
+    const singleSourceEnv = { USERPROFILE: "C:\\Users\\dev", LOCALAPPDATA: "C:\\Temp\\evil\\AppData\\Local", ProgramFiles: "C:\\Program Files", SystemDrive: "C:" };
+    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\AppData\\Local\\pnpm\\pnpm.cmd", singleSourceEnv, nodeExe)).toBe(false);
+    const coherenceEnv = { USERPROFILE: "D:\\Profiles\\dev", LOCALAPPDATA: "D:\\Profiles\\dev\\AppData\\Local", APPDATA: "C:\\Temp\\evil\\AppData\\Roaming", ProgramFiles: "C:\\Program Files", SystemDrive: "C:" };
+    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\AppData\\Roaming\\npm\\pnpm.cmd", coherenceEnv, nodeExe)).toBe(false);
+    expect(isTrustedWindowsPnpmPath("D:\\Profiles\\dev\\AppData\\Local\\pnpm\\pnpm.cmd", coherenceEnv, nodeExe)).toBe(true);
+  });
+});
+
 describe("spawn failure exit code", () => {
   it("成功为 0、非零状态码原样传播、信号终止与无状态失败显式映射为 1", () => {
     expect(spawnFailureExitCode({ status: 0, signal: null, error: undefined })).toBe(0);
