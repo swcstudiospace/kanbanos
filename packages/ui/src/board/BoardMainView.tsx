@@ -82,6 +82,11 @@ export const BoardMainView = memo(function BoardMainView({
   // cancelled settle / old finally never leaves or clears another move's phantom.
   const movePhantomGenerationRef = useRef<number | null>(null);
   const moveGenerationRef = useRef(0);
+  // Mounted guard (mirrors LinearMoveControl): a move queued before
+  // unmount must not issue its Linear mutation from the finally drain,
+  // and a late settle must not update feedback/refresh on the dead
+  // instance. Pending moves are dropped on unmount.
+  const isMountedRef = useRef(true);
   // F-3: latest onMoveTask/tasks for the finally drain — moveCard below is
   // stable (no onMoveTask dep), so a queued move drained after the prop
   // changed invokes the current callback with the freshest task snapshot
@@ -96,8 +101,16 @@ export const BoardMainView = memo(function BoardMainView({
   // Moves for a different task arriving while one is in flight are queued
   // (latest per task) and drained on settle, not dropped.
   const pendingMovesRef = useRef(new Map<string, { task: KanbanOSTaskMeta; column: BoardColumnId }>());
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      pendingMovesRef.current.clear();
+    };
+  }, []);
   const moveCard = useCallback(
     (task: KanbanOSTaskMeta, column: BoardColumnId, preserveFeedback = false) => {
+      if (!isMountedRef.current) return;
       const latestOnMoveTask = onMoveTaskRef.current;
       if (latestOnMoveTask === undefined) return;
       if (moveInFlightRef.current !== null) {
@@ -127,7 +140,7 @@ export const BoardMainView = memo(function BoardMainView({
         .then(() => latestOnMoveTask(task, column))
         .then(
           (result) => {
-            if (generation !== moveGenerationRef.current) return;
+            if (generation !== moveGenerationRef.current || !isMountedRef.current) return;
             // F-5: mark settled before queueing feedback, so a second
             // attempt racing this settle cannot overwrite it (above).
             moveSettledRef.current = generation;
@@ -142,7 +155,7 @@ export const BoardMainView = memo(function BoardMainView({
               setIssueRefreshTick((tick) => tick + 1);
           },
           () => {
-            if (generation !== moveGenerationRef.current) return;
+            if (generation !== moveGenerationRef.current || !isMountedRef.current) return;
             moveSettledRef.current = generation;
             if (movePhantomGenerationRef.current === generation) movePhantomGenerationRef.current = null;
             settledFeedback = { ok: false, messageId: "board.move.failed" };
@@ -162,6 +175,10 @@ export const BoardMainView = memo(function BoardMainView({
             if (moveSettledRef.current === generation) moveSettledRef.current = null;
           }
           if (ownsPhantom) movePhantomGenerationRef.current = null;
+          if (!isMountedRef.current) {
+            pendingMovesRef.current.clear();
+            return;
+          }
           // F-1/F-2: only a still-current generation may clear its own
           // phantom. A stale settle (a newer move bumped the generation)
           // must not clear/strand the newer move's feedback; a phantom

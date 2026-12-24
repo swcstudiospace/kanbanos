@@ -954,13 +954,15 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(warning()).toBe("");
     // Dirty edit of an unrelated column: the seed warning for the
     // selected (unedited) column remains visible, and an external change
-    // updates the named seed without reseeding the preserved draft.
+    // does not reseed the preserved draft — while dirty the warning must
+    // name the value actually shown in the input (Shipped), not the new
+    // external seed (External) it claims is displayed above.
     await act(async () => setInputValue(input("running")!, "ShipX"));
     await render({ done: "External", running: "ShipX" });
     expect(input("done")?.value).toBe("Shipped");
     expect(input("running")?.value).toBe("ShipX");
     expect(target()).toContain("Shipped");
-    expect(warning()).toContain("External");
+    expect(warning()).not.toContain("External");
     expect(warning()).toContain("Shipped");
     await act(async () =>
       container

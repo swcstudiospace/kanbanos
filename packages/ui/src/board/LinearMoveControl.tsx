@@ -266,10 +266,13 @@ export function LinearMoveControl({
         setMappingSaved(false);
         setMappingSaveFailed(false);
       } else {
-        // Keep the displayed seed current while dirty (save retention
-        // uses the latest prop directly; the seed only drives the
-        // warning), so the warning never names a stale seeded value.
-        setPersistedSeedOverrides(seededPersistedOverrides(columnStateOverrides));
+        // While dirty the draft is preserved and still shows the old
+        // value, so the persisted seed must NOT advance to the external
+        // value: the seed warning names the seed while claiming it is
+        // shown above, and would otherwise name a value the input does
+        // not display. Keeping the seed makes the warning name the
+        // value actually in the input. Save retention is unaffected —
+        // it reads the latest prop directly while dirty.
         setMappingSaved(false);
         setMappingSaveFailed(false);
       }

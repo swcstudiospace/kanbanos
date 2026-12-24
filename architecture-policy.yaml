@@ -2844,4 +2844,4 @@ exceptions:
     paths:
       - packages/ui/src/board/linearColumnStatePreference.ts
       - packages/ui/src/board/linearMoveTrust.ts
-    reason: 看板 Linear 列状态映射的用户偏好（按 workspace+path 作用域持久化）与移动执行信任纯函数模块，与同目录 board 组件同范围，仅由 LinearMoveControl 调用；不新增 owner、协议或模块边界，ui 整体仍未受管，接管整个 ui 模块不在本次范围内 (SPE-52306)。
+    reason: 看板 Linear 列状态映射的用户偏好（按 workspace+path 作用域持久化）与移动执行信任纯函数模块，与同目录 board 组件同范围；linearColumnStatePreference 由 LinearMoveControl 与 BoardMainView（作用域键）及 TaskWindow（hooks/writer）调用，linearMoveTrust 由 LinearMoveControl 与 linearColumnStatePreference 调用；不新增 owner、协议或模块边界，ui 整体仍未受管，接管整个 ui 模块不在本次范围内 (SPE-52306)。
