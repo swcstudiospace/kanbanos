@@ -130,7 +130,7 @@ export class RealmPlugin {
         // F-10: pass the creation snapshot (same record `mode()` uses),
         // never the caller's live record, so post-creation mutation
         // cannot change spawned child env without `mode()` reflecting it.
-        { env: { ...this.#realmEnv } },
+        env: { ...this.#realmEnv },
         ...(options.settleTimeoutMs === undefined
           ? {}
           : { settleTimeoutMs: options.settleTimeoutMs }),
