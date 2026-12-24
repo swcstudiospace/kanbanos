@@ -1577,6 +1577,30 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     expect(plugins).toEqual([]);
   });
 
+  it("F-4: own close accessor getter is invoked only at bind time, never re-invoked by the install check or on close", async () => {
+    let getterCalls = 0;
+    let appCloses = 0;
+    const app: { close?: () => Promise<void> } = {};
+    Object.defineProperty(app, "close", {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        getterCalls++;
+        return async () => { appCloses++; };
+      },
+      // Discards boundClose: assignment alone must not count as installed.
+      set: () => undefined,
+    });
+    const plugin = { close: async () => undefined };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin });
+    expect(getterCalls).toBe(1);
+    await app.close?.();
+    expect(getterCalls).toBe(1);
+    expect(appCloses).toBe(1);
+    expect(plugins).toEqual([]);
+  });
+
   it("F-7: synchronous re-entrant app.close() from inside the original close shares the in-flight close and runs it once", async () => {
     let appCloses = 0;
     let pluginCloses = 0;

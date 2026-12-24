@@ -1200,22 +1200,31 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     reportBindFailure(originalCloseReadError);
     return;
   }
+  // F-4: verify installation by descriptor, never by reading `app.close`:
+  // a read invokes an own/inherited accessor getter again beyond the
+  // bind-time capture, and a getter returning a fresh wrapper per access
+  // never === boundClose (its setter may also have stored a different
+  // value), so a read-based check is both wrong and a second invocation.
+  const ownCloseIsBoundClose = (): boolean => {
+    const desc = Object.getOwnPropertyDescriptor(input.app, "close");
+    return desc !== undefined && "value" in desc && desc.value === boundClose;
+  };
+  let installed = false;
   if (originalDescriptor !== undefined) {
     try {
       input.app.close = boundClose;
     } catch {
       // Fall through to the defineProperty fallback below.
     }
+    try {
+      installed = ownCloseIsBoundClose();
+    } catch (error) {
+      registerFallbackDisposal();
+      reportBindFailure(error);
+      return;
+    }
+    if (installed) return;
   }
-  let installed = false;
-  try {
-    installed = input.app.close === boundClose;
-  } catch (error) {
-    registerFallbackDisposal();
-    reportBindFailure(error);
-    return;
-  }
-  if (installed) return;
   // Enumerability/configurability: own descriptor if present, else the
   // inherited descriptor found on the prototype chain, else defaults.
   let inheritedDescriptor: PropertyDescriptor | undefined;
@@ -1238,7 +1247,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
       configurable: originalDescriptor?.configurable ?? true,
       enumerable: originalDescriptor?.enumerable ?? inheritedDescriptor?.enumerable ?? true,
     });
-    installed = input.app.close === boundClose;
+    installed = ownCloseIsBoundClose();
   } catch (error) {
     registerFallbackDisposal();
     reportBindFailure(error);
