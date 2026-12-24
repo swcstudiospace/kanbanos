@@ -16,6 +16,7 @@ import { TrackerTokenForm } from "@/board/TrackerTokenForm.js";
 import { LinearMoveControl } from "@/board/LinearMoveControl.js";
 import {
   linearColumnStateScopeKey,
+  useInvalidLinearColumnStateOverrides,
   useLinearColumnStateOverrides,
   writeLinearColumnStateOverrides,
 } from "@/board/linearColumnStatePreference.js";
@@ -105,6 +106,10 @@ export function TaskWindow({
   // F-21: external store via useSyncExternalStore — other-tab/writer
   // changes notify subscribers; scope changes resnapshot synchronously.
   const columnOverrides = useLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity);
+  const invalidColumnOverrides = useInvalidLinearColumnStateOverrides(
+    task.workspacePath,
+    task.workspaceIdentity,
+  );
   const saveColumnOverrides = (overrides: LinearColumnStateOverrides): boolean =>
     writeLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity, overrides);
   const [timelineState, setTimelineState] = useState<
@@ -416,6 +421,7 @@ export function TaskWindow({
                 task={task}
                 onMoved={retry}
                 columnStateOverrides={columnOverrides}
+                invalidColumnStateOverrides={invalidColumnOverrides}
                 onSaveColumnStateOverrides={saveColumnOverrides}
               />
             </div>

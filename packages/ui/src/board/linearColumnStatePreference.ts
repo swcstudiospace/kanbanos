@@ -4,30 +4,51 @@ import {
 } from "@kanbanos/shared";
 import { useSyncExternalStore } from "react";
 import { readSafeLocalStorage, writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
+import {
+  isInvalidOverrideValue,
+  MOVABLE_LINEAR_COLUMNS,
+} from "@/board/linearMoveTrust.js";
 
 /** 看板列→Linear 状态名覆盖表（按 workspace 存于 localStorage；渲染端本地偏好，非服务端事实）。 */
 const STORAGE_KEY = "kanbanos-board-linear-column-states";
 
-function parseAll(raw: string | null): Record<string, LinearColumnStateOverrides> {
+function parseAllDetailed(raw: string | null): {
+  all: Record<string, LinearColumnStateOverrides>;
+  invalidAll: Record<string, LinearColumnStateOverrides>;
+} {
   // Null-prototype record: a workspace key of "__proto__" (attacker-influenced
   // remote identity) must be an own property, not trigger the prototype setter.
   const empty = (): Record<string, LinearColumnStateOverrides> =>
     Object.create(null) as Record<string, LinearColumnStateOverrides>;
-  if (!raw) return empty();
+  if (!raw) return { all: empty(), invalidAll: empty() };
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return empty();
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+      return { all: empty(), invalidAll: empty() };
     const result = empty();
+    const invalidResult = empty();
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      // Freeze per-scope objects: snapshotFor hands these exact objects to
-      // every consumer (hook + server snapshot), so a mutation by any of
-      // them must not silently corrupt the cached snapshot (F-25).
       result[key] = Object.freeze(normalizeLinearColumnStateOverrides(value));
+      // F-22: retain invalid-but-intended persisted values (normalized away
+      // above) per scope so the real TaskWindow path can fail a later Save
+      // visibly instead of silently discarding them.
+      const invalid: Record<string, string> = {};
+      if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+        for (const column of MOVABLE_LINEAR_COLUMNS) {
+          const v = (value as Record<string, unknown>)[column];
+          if (typeof v === "string" && isInvalidOverrideValue(v)) invalid[column] = v;
+        }
+      }
+      invalidResult[key] = Object.freeze(invalid);
     }
-    return result;
+    return { all: result, invalidAll: invalidResult };
   } catch {
-    return empty();
+    return { all: empty(), invalidAll: empty() };
   }
+}
+
+function parseAll(raw: string | null): Record<string, LinearColumnStateOverrides> {
+  return parseAllDetailed(raw).all;
 }
 
 /**
@@ -69,6 +90,18 @@ export function readLinearColumnStateOverrides(
   return readAll()[workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
 }
 
+/** F-22: invalid-but-intended persisted values for a scope (normalized away from the valid map). */
+export function readInvalidLinearColumnStateOverrides(
+  workspacePath: string,
+  workspaceIdentity?: string,
+): LinearColumnStateOverrides {
+  return (
+    parseAllDetailed(readSafeLocalStorage(STORAGE_KEY)).invalidAll[
+      workspaceKey(workspacePath, workspaceIdentity)
+    ] ?? EMPTY_OVERRIDES
+  );
+}
+
 export function writeLinearColumnStateOverrides(
   workspacePath: string,
   workspaceIdentity: string | undefined,
@@ -91,6 +124,15 @@ export function writeLinearColumnStateOverrides(
 const listeners = new Set<() => void>();
 let cachedRaw: string | null | undefined;
 let cachedAll: Record<string, LinearColumnStateOverrides> | undefined;
+let cachedInvalidAll: Record<string, LinearColumnStateOverrides> | undefined;
+function ensureParsed(raw: string | null): void {
+  if (raw !== cachedRaw || cachedAll === undefined || cachedInvalidAll === undefined) {
+    cachedRaw = raw;
+    const detailed = parseAllDetailed(raw);
+    cachedAll = detailed.all;
+    cachedInvalidAll = detailed.invalidAll;
+  }
+}
 function notifyLinearColumnStateOverridesListeners(): void {
   for (const listener of [...listeners]) listener();
 }
@@ -141,11 +183,16 @@ function snapshotFor(
   // read). Re-reading via readAll() could cache a newer write's data under
   // this older raw, returning a stale snapshot reference afterwards.
   const raw = readSafeLocalStorage(STORAGE_KEY);
-  if (raw !== cachedRaw || cachedAll === undefined) {
-    cachedRaw = raw;
-    cachedAll = parseAll(raw);
-  }
-  return cachedAll[workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
+  ensureParsed(raw);
+  return cachedAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
+}
+function snapshotInvalidFor(
+  workspacePath: string,
+  workspaceIdentity?: string,
+): LinearColumnStateOverrides {
+  const raw = readSafeLocalStorage(STORAGE_KEY);
+  ensureParsed(raw);
+  return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
 }
 export function useLinearColumnStateOverrides(
   workspacePath: string,
@@ -154,6 +201,16 @@ export function useLinearColumnStateOverrides(
   return useSyncExternalStore(
     subscribeLinearColumnStateOverrides,
     () => snapshotFor(workspacePath, workspaceIdentity),
+    () => EMPTY_OVERRIDES,
+  );
+}
+export function useInvalidLinearColumnStateOverrides(
+  workspacePath: string,
+  workspaceIdentity?: string,
+): LinearColumnStateOverrides {
+  return useSyncExternalStore(
+    subscribeLinearColumnStateOverrides,
+    () => snapshotInvalidFor(workspacePath, workspaceIdentity),
     () => EMPTY_OVERRIDES,
   );
 }

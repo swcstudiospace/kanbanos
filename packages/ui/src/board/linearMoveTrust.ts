@@ -18,7 +18,7 @@ export const MOVABLE_LINEAR_COLUMNS: readonly Exclude<BoardColumnId, "unclassifi
  * length > 100. Distinct from an intentional clear (blank) and from a
  * default-name case variant (validly unmapped, resolves to the default).
  */
-function isInvalidOverrideValue(value: unknown): boolean {
+export function isInvalidOverrideValue(value: unknown): boolean {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
   if (trimmed === "") return false;
@@ -88,23 +88,28 @@ export function overridesFromDraft(
 }
 
 /**
- * Mount trusts persisted overrides (F-6/F-26): the reopened window must display
- * and execute the saved mapping. Values are normalized (default-name case
- * variants dropped); the TaskWindow path shows the target before any mutation.
+ * Mount never trusts persisted overrides (F-23): a localStorage entry for
+ * this scope may have been written by another tab, a stale copied profile,
+ * or any local script, and must not be executed with the user's Linear
+ * token merely because it is persisted. The persisted map is still shown
+ * in the mapping inputs (draft seeding); it becomes trusted only when the
+ * user explicitly saves in this session (persistedOverridesAfterSave /
+ * saveMapping), which is the in-session confirmation. The parameter is
+ * retained for call-site compatibility and deliberately ignored.
  */
 export function initialTrustedOverrides(
-  persisted?: LinearColumnStateOverrides,
+  _persisted?: LinearColumnStateOverrides,
 ): LinearColumnStateOverrides {
-  return normalizeLinearColumnStateOverrides(persisted ?? {});
+  return {};
 }
 
 /**
- * External prop change: a clean draft is reseeded from the persisted prop,
- * so trust must adopt it too — otherwise a no-edit Save persists only the
- * old trusted base and silently discards the mapping shown in the inputs
- * (F-3). A dirty draft keeps in-session trust (the external unedited
- * columns are not adopted under the user's edits); scope change always
- * adopts the new scope's persisted map (F-17/F-27).
+ * External/scope prop change: never wholesale-adopt the persisted map as
+ * trusted (F-23) — a clean external change or scope change drops trust to
+ * {} until an in-session Save confirms the (reseeded) visible draft. A
+ * dirty draft keeps in-session trust established by an earlier save in
+ * this session; the external unedited columns are not adopted under the
+ * user's edits (F-9/F-17).
  */
 export function trustedOverridesAfterExternalChange(params: {
   scopeChanged: boolean;
@@ -112,8 +117,7 @@ export function trustedOverridesAfterExternalChange(params: {
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  if (params.scopeChanged || !params.dirty)
-    return normalizeLinearColumnStateOverrides(params.persisted ?? {});
+  if (params.scopeChanged || !params.dirty) return {};
   return normalizeLinearColumnStateOverrides(params.currentTrusted);
 }
 
@@ -122,11 +126,10 @@ export function trustedOverridesAfterExternalChange(params: {
  * set or an empty edited set, only the prior trusted base is trusted. With a
  * non-empty edited set, edited columns take draft values (cleared = removed);
  * unedited columns keep only prior trusted — a draft seed is never adopted
- * wholesale. The mount/scope seed is safe precisely because
- * initialTrustedOverrides already put it in the trusted base; an externally
- * changed seed arriving while dirty never enters trusted
- * (trustedOverridesAfterExternalChange preserves in-session trust), so it
- * must not be re-trusted here either.
+ * wholesale by this low-level helper. Persisted overrides become trusted
+ * only via an explicit in-session Save (persistedOverridesAfterSave expands
+ * the apply set to the visible draft on Save); mount/scope/external seeds
+ * never enter trusted on their own (F-23).
  */
 export function trustedOverridesAfterSave(
   saved: LinearColumnStateOverrides,
@@ -170,7 +173,14 @@ export function persistedOverridesAfterSave(
   const validEdited = [...new Set(editedColumns)].filter(
     (column) => !isInvalidOverrideValue(draft[column]),
   );
-  return trustedOverridesAfterSave(overridesFromDraft(draft), validEdited, currentTrusted);
+  // F-23: an explicit Save confirms the whole visible draft, so persisted
+  // values shown in the inputs (including an as-yet unedited persisted
+  // column, and a no-edit Save) become trusted/persisted here — and only
+  // here. Valid edited columns apply even when blank/default (clear);
+  // invalid edited columns are excluded above and keep prior trusted.
+  const saved = overridesFromDraft(draft);
+  const applyColumns = new Set<string>([...validEdited, ...Object.keys(saved)]);
+  return trustedOverridesAfterSave(saved, applyColumns, currentTrusted);
 }
 
 export function editedColumnsAfterExternalChange(params: {

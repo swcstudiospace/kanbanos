@@ -41,11 +41,13 @@ export function LinearMoveControl({
   task,
   onMoved,
   columnStateOverrides,
+  invalidColumnStateOverrides,
   onSaveColumnStateOverrides,
 }: {
   task: KanbanOSTaskMeta;
   onMoved: () => void;
   columnStateOverrides?: LinearColumnStateOverrides;
+  invalidColumnStateOverrides?: LinearColumnStateOverrides;
   onSaveColumnStateOverrides?: (overrides: LinearColumnStateOverrides) => boolean;
 }) {
   const { intl } = useKanbanOSIntl();
@@ -179,7 +181,8 @@ export function LinearMoveControl({
     if (
       hasInvalidEditedDraftOverrides(mappingDraft, editedColumns) ||
       hasInvalidDraftOverrides(mappingDraft) ||
-      hasInvalidUneditedSeedOverrides(columnStateOverrides, editedColumns)
+      hasInvalidUneditedSeedOverrides(columnStateOverrides, editedColumns) ||
+      hasInvalidUneditedSeedOverrides(invalidColumnStateOverrides, editedColumns)
     ) {
       setMappingSaved(false);
       setMappingSaveFailed(true);
