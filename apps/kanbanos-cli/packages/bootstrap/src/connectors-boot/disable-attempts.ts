@@ -21,7 +21,18 @@ export function collectConnectorDisableAttempts(input: {
   readonly argv?: readonly string[];
   readonly configDisabled?: readonly ConnectorDisableAttempt[];
 }): ConnectorDisableAttempt[] {
-  const attempts: ConnectorDisableAttempt[] = [...(input.configDisabled ?? [])];
+  // Config-supplied ids get the same trim/edge-strip/lower-case as bulk and
+  // flag ids below, so `{id:"_REALM_"}`/`{id:" Realm "}` judge as `realm`
+  // under the exact downstream id check instead of escaping the audit.
+  const attempts: ConnectorDisableAttempt[] = [];
+  for (const attempt of input.configDisabled ?? []) {
+    const id = attempt.id
+      .trim()
+      .replace(/^[^a-z0-9]+/i, "")
+      .replace(/[^a-z0-9]+$/i, "")
+      .toLowerCase();
+    if (id.length > 0) attempts.push({ id, source: attempt.source });
+  }
   const env = input.env ?? {};
   // Read every case-variant bulk key (not only the canonical spelling):
   // `stripRealmDisableEnvKeys` merges/deletes all variants, so a variant-only

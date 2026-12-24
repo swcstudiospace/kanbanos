@@ -125,6 +125,22 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
       ),
     ).toHaveLength(1);
   });
+
+  it("round-2 F-3: configDisabled ids are trim/edge-strip/lower-cased like bulk/flag ids", () => {
+    const attempts = collectConnectorDisableAttempts({
+      configDisabled: [
+        { id: "_REALM_", source: "config:a" },
+        { id: " Realm ", source: "config:b" },
+        { id: "_SWARM_", source: "config:c" },
+        { id: "___", source: "config:d" },
+      ],
+    });
+    expect(attempts).toEqual([
+      { id: "realm", source: "config:a" },
+      { id: "realm", source: "config:b" },
+      { id: "swarm", source: "config:c" },
+    ]);
+  });
 });
 
 describe("recordProtocolRealmDisableAttempts (entrypoint sink selection)", () => {
@@ -455,6 +471,64 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     expect(Object.getOwnPropertyDescriptor(app, "close")?.enumerable).toBe(false);
     await app.close?.();
     expect(closes2).toBe(1);
+  });
+
+  it("round-2 F-7: inherited app close captured at bind time runs even if the prototype close is replaced afterwards", async () => {
+    let originalCalls = 0;
+    let replacementCalls = 0;
+    const proto: { close?: () => Promise<void> } = {
+      close: async () => {
+        originalCalls++;
+      },
+    };
+    const app = Object.create(proto) as { close?: () => Promise<void> };
+    let pluginCloses = 0;
+    const plugin = {
+      close: async () => {
+        pluginCloses++;
+      },
+    };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    bindPerSessionRealmPluginToAppClose({ app, sessionRealmPlugins: plugins, plugin });
+    proto.close = async () => {
+      replacementCalls++;
+    };
+    await app.close?.();
+    expect(originalCalls).toBe(1);
+    expect(replacementCalls).toBe(0);
+    expect(pluginCloses).toBe(1);
+    expect(plugins).toEqual([]);
+  });
+
+  it("round-2 F-6: a concurrent bounded dispose sharing a gated close reports its own timeout", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let closes = 0;
+    const plugin = {
+      close: async () => {
+        closes++;
+        await gate;
+      },
+    };
+    const plugins: { close(): Promise<void> }[] = [plugin];
+    const ownerErrors: unknown[] = [];
+    const sharedErrors: unknown[] = [];
+    const owner = disposePerSessionRealmPlugin(plugins, plugin, (e) => ownerErrors.push(e));
+    const sharedResult = await disposePerSessionRealmPlugin(
+      plugins,
+      plugin,
+      (e) => sharedErrors.push(e),
+      { closeTimeoutMs: 20 },
+    );
+    expect(sharedResult).toBe(false);
+    expect(sharedErrors.length).toBeGreaterThanOrEqual(1);
+    expect(closes).toBe(1);
+    release();
+    expect(await owner).toBe(true);
+    expect(plugins).toEqual([]);
+    expect(ownerErrors).toEqual([]);
   });
 
   it("round-3 F-4: concurrent close shares the in-flight close; retry after failure re-runs original but closes plugin once", async () => {

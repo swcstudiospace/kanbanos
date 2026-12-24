@@ -481,11 +481,15 @@ export async function disposePerSessionRealmPlugin(
       return successfullyDisposedPerSessionPlugins.has(plugin);
     }
     // No pending close (settlement already ran): observe the owner's
-    // attempt under this caller's bound; the owner reports any failure.
+    // attempt under this caller's bound. Report on this caller too: if
+    // this caller's bound expired while the owner's attempt was still
+    // running, the owner has reported nothing yet, and swallowing here
+    // would let a still-pending startup close leak at process exit with
+    // no error naming it on this path.
     try {
       await awaitBounded(inFlight);
-    } catch {
-      // Owner already reported via its own onError.
+    } catch (error) {
+      report(error);
     }
     return successfullyDisposedPerSessionPlugins.has(plugin);
   }
@@ -685,27 +689,15 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     inFlight = (async () => {
       try {
         if (!originalClosed) {
-          // Inherited close (no own descriptor at bind time): resolve it
-          // through the prototype chain on each call, so a later prototype
-          // replacement is honoured instead of the stale captured value.
-          // originalDescriptor is initialised before app.close can be
-          // invoked through the bound property.
-          let resolvedClose = originalClose;
-          if (originalDescriptor === undefined) {
-            let proto: object | null = Object.getPrototypeOf(input.app);
-            while (proto !== null) {
-              const descriptor = Object.getOwnPropertyDescriptor(proto, "close");
-              if (descriptor !== undefined) {
-                resolvedClose =
-                  typeof descriptor.value === "function"
-                    ? descriptor.value
-                    : descriptor.get?.call(input.app);
-                break;
-              }
-              proto = Object.getPrototypeOf(proto);
-            }
-          }
-          await resolvedClose?.call(input.app);
+          // Use the close captured once at bind time for BOTH the own-
+          // and inherited-descriptor cases: re-resolving an inherited
+          // close through the prototype chain on each call would invoke
+          // a later prototype replacement (or a getter's next function)
+          // instead of the close the app was created with, and
+          // `originalClosed` would then suppress re-running it — able
+          // to skip the app's real teardown if the prototype was swapped
+          // between bind and close.
+          await originalClose?.call(input.app);
           originalClosed = true;
         }
         if (!pluginDisposed) {
@@ -1774,6 +1766,20 @@ export async function runKanbanOSProtocolAgent(
           }, { closeTimeoutMs: 1000 }),
         ),
       );
+    }
+    // Any plugin still registered after the sweep (e.g. the startup
+    // plugin whose timed-out close is still pending at process exit)
+    // has leaked: name it in a final error instead of exiting silently.
+    if (sessionRealmPlugins.length > 0) {
+      try {
+        logger.warn("Realm plugin(s) leaked: close did not complete during shutdown sweep", {
+          event: "kanbanos_protocol.realm_env.plugin_close_leaked",
+          module: "bootstrap.kanbanos_protocol",
+          leakedPluginCount: sessionRealmPlugins.length,
+        });
+      } catch {
+        // Best-effort reporting; shutdown must continue.
+      }
     }
     credentialCipherBridge?.dispose();
     options.lifecycle?.requestShutdown();

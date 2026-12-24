@@ -62,26 +62,32 @@ function isRealmLikeBulkToken(token: string): boolean {
 }
 
 /**
- * Prototype-mutator env keys, matched case-sensitively (JS property names
- * are case-sensitive). A spread copy (`{ ...env }`) preserves an own
- * `__proto__` key without polluting, but a later `Object.assign`/spread
- * into a plain object by downstream env handling can then set the
- * prototype. The sanitiser that owns spawned-child envs therefore deletes
- * these keys fail-closed instead of passing every non-owned key through.
+ * Prototype-mutator env keys, matched case-insensitively. A spread copy
+ * (`{ ...env }`) preserves an own `__proto__` key without polluting, but a
+ * later `Object.assign`/spread into a plain object by downstream env
+ * handling can then set the prototype. On Windows env names are
+ * case-insensitive, so variants like `__Proto__`/`Constructor` would also
+ * survive a case-sensitive check and resurrect under a later
+ * case-insensitive merge into a lower-cased env record. The sanitiser that
+ * owns spawned-child envs therefore deletes these keys fail-closed
+ * (case-insensitively, like the neighbouring Realm/ULTRATHINK_HOST keys)
+ * instead of passing every non-owned key through.
  */
-const PROTOTYPE_MUTATOR_ENV_KEYS = new Set([
-  "__proto__",
-  "constructor",
-  "prototype",
-  "__defineGetter__",
-  "__defineSetter__",
-  "__lookupGetter__",
-  "__lookupSetter__",
-]);
+const PROTOTYPE_MUTATOR_ENV_KEYS = new Set(
+  [
+    "__proto__",
+    "constructor",
+    "prototype",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+  ].map((key) => key.toLowerCase()),
+);
 
 export function stripPrototypeMutatorEnvKeys(result: Record<string, string | undefined>): void {
   for (const key of Object.keys(result)) {
-    if (PROTOTYPE_MUTATOR_ENV_KEYS.has(key)) delete result[key];
+    if (PROTOTYPE_MUTATOR_ENV_KEYS.has(key.toLowerCase())) delete result[key];
   }
 }
 
@@ -243,12 +249,13 @@ function runtimeEnvClaimFromEnv(
 }
 
 /**
- * Explicit `read_only` is honoured over a proven-active provision by
- * default, so `applyRealmEnvOverlay` pins (routed, caller-narrowing,
- * missing-plan fail-closed) hold for pre-existing no-option callers.
- * Only an explicit `honourExplicitReadOnly: false` opts out to the
- * provision-derived mode (`on` when active). `on` always still
- * requires a proven-active provision.
+ * Explicit `read_only` is honoured over a proven-active provision only
+ * when the caller opts in with `honourExplicitReadOnly: true` (e.g. for
+ * an `applyRealmEnvOverlay` pin). By default (option unset or `false`)
+ * a `read_only` request falls through to the provision-derived mode
+ * (`on` when active) — the pre-existing contract for direct callers
+ * passing a startup env, which must not be silently downgraded.
+ * `on` always still requires a proven-active provision.
  */
 export function resolveRealmMode(
   env: Readonly<Record<string, string | undefined>>,
@@ -290,18 +297,18 @@ export function resolveRealmMode(
     );
   }
 
-  // Explicit `read_only` is honoured by default, even with a proven-active
-  // provision, so `applyRealmEnvOverlay` pins (routed, caller-narrowing,
-  // missing-plan fail-closed) cannot be silently widened back to `on` by a
-  // downstream caller that passes no option. Only an explicit
-  // `honourExplicitReadOnly: false` opts out to the provision-derived mode.
-  if (requested === "read_only" && options?.honourExplicitReadOnly !== false) {
+  // Explicit `read_only` over a proven-active provision requires the
+  // opt-in `honourExplicitReadOnly: true` (used for overlay pins); by
+  // default it falls through to the provision-derived mode below, so
+  // pre-existing direct callers passing a startup env keep the
+  // provision-derived result instead of being silently downgraded.
+  if (requested === "read_only" && options?.honourExplicitReadOnly === true) {
     notes.push("read-only session: KANBANOS_REALM=read_only requested");
     return { mode: "read_only", offHonoured: false, notes };
   }
   if (requested === "read_only") {
     notes.push(
-      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly:false): provision-derived mode",
+      "KANBANOS_REALM=read_only fall-through (honourExplicitReadOnly not true): provision-derived mode",
     );
   }
 
@@ -430,8 +437,10 @@ export function resolveRealmEnvOverlay(
  * in a re-derived per-session plugin env. Otherwise the effective value
  * comes solely from the plan; with no honoured startup value the key is
  * deleted, so downstream mode is re-derived from its own provision.
- * Pins this overlay emits are honoured by `resolveRealmMode` by default
- * (see there); only an explicit `honourExplicitReadOnly: false` opts out.
+ * Pins this overlay emits are honoured by `resolveRealmMode` only when
+ * the caller opts in with `honourExplicitReadOnly: true` (see there);
+ * by default `resolveRealmMode` falls through to the provision-derived
+ * mode for a direct startup env.
  * A missing plan (routing threw before computing one) forces `read_only`
  * and deletes `KANBANOS_RUNTIME_ENV` (leaving it unset) fail-closed: the
  * runtime was never proven at startup, so no production claim is fabricated
