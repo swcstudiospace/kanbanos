@@ -77,6 +77,16 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(seenBody).toContain("tool_calls");
   });
 
+  it("ollama cloud: tool_choice none is a no-op even with tool history (F-32)", async () => {
+    for (const toolChoice of ["none", { type: "none" }] as const) {
+      let seenBody = "";
+      const underlying = async (_input: RequestInfo | URL, init?: RequestInit) => { seenBody = typeof init?.body === "string" ? init.body : ""; return Response.json({}); };
+      const shim = createOllamaChatFetch(underlying as typeof fetch, { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
+      await shim("https://ollama.com/v1/chat/completions", { method: "POST", body: JSON.stringify({ tool_choice: toolChoice, tools: [{ type: "function", function: { name: "f" } }], messages: [{ role: "assistant", content: POISON, tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }, { role: "tool", tool_call_id: "c1", content: "ok" }] }) });
+      expect(seenBody).toContain(POISON);
+    }
+  });
+
   it("google: only kept functionCall part signature preserved; blanked text/content signatures dropped (F-20)", () => {
     const raw = JSON.stringify({
       contents: [

@@ -280,8 +280,9 @@ export async function credentialEntryResult(
     const rawBedrockSessionToken = flow.fields["sessionToken"] ?? "";
     const bedrockSessionToken = rawBedrockSessionToken.trim();
     if (
-      bedrockSessionToken.length > 0 &&
-      (rawBedrockSessionToken !== bedrockSessionToken ||
+      rawBedrockSessionToken.length > 0 &&
+      (bedrockSessionToken.length === 0 ||
+        rawBedrockSessionToken !== bedrockSessionToken ||
         embeddedWhitespaceOrControl.test(bedrockSessionToken))
     ) {
       throw new AuthError("invalid_credential", "sessionToken is invalid");

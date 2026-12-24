@@ -379,7 +379,7 @@ async function credentialEntryFlow(
     // Preserve raw sessionToken (like access keys above): auth layer rejects
     // leading/trailing whitespace instead of this layer trimming it away.
     const rawSessionToken = fields?.["sessionToken"] ?? "";
-    if (rawSessionToken.trim().length > 0) values["sessionToken"] = rawSessionToken;
+    if (rawSessionToken.length > 0) values["sessionToken"] = rawSessionToken;
   }
   // google-vertex 可选目的地绑定：project/location 透传到 auth 层写入 materialized 凭据。
   if (providerId === "google-vertex") {

@@ -715,7 +715,8 @@ function ollamaBodyIsToolsEnabled(text: string): boolean {
   if (!record) return text.trim().length > 0;
   const toolChoice = record["tool_choice"];
   const choiceNone = toolChoice === "none" || asRecord(toolChoice)?.["type"] === "none";
-  if (!choiceNone && Array.isArray(record["tools"]) && record["tools"].length > 0) return true;
+  if (choiceNone) return false;
+  if (Array.isArray(record["tools"]) && record["tools"].length > 0) return true;
   const messages = record["messages"];
   if (!Array.isArray(messages)) return false;
   return messages.some((message) => {

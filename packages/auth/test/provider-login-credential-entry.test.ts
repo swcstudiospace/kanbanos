@@ -199,6 +199,13 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
     await expect(
       credentialEntryResult(bedrockFlow({ ...validFields, sessionToken: "tok en" }), NOW_MS),
     ).rejects.toThrow(/sessionToken is invalid/);
+    // Present-but-blank (whitespace-only) is invalid key material, not absent:
+    // dropping it would silently sign with the long-term keys (runtime rejects).
+    for (const sessionToken of ["   ", "\t\n"]) {
+      await expect(
+        credentialEntryResult(bedrockFlow({ ...validFields, sessionToken }), NOW_MS),
+      ).rejects.toThrow(/sessionToken is invalid/);
+    }
     await expect(
       credentialEntryResult(bedrockFlow({ ...validFields, accessKeyId: " AKIAEXAMPLE" }), NOW_MS),
     ).rejects.toThrow(/accessKeyId is invalid/);
