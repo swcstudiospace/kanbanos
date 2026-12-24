@@ -824,7 +824,15 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // allowCallerNamedPath:true and keeps the pre-trust spawn contract:
       // the named file runs through the pinned ComSpec below (quoted).
       // Without the opt-in every spelling below stays fail-closed.
-      if (options.allowCallerNamedPath && /[\\/]/.test(command)) {
+      // F-11: the shell opt-in is absolute-only and never for pnpm/npm
+      // basenames: a relative .cmd/.bat would be cwd-searched by cmd.exe
+      // (planted shim in the working dir wins), and a tool basename must
+      // keep its trusted-root check even under the opt-in.
+      if (
+        options.allowCallerNamedPath &&
+        /^[a-zA-Z]:[\\/]/.test(command) &&
+        !basenames
+      ) {
         effective = command;
       } else if (basenames) {
         // F-11/F-13: tool basenames (pnpm/npm .cmd/.bat, any path spelling)
@@ -873,7 +881,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // by definition, and any other concrete path opts in explicitly via
       // allowCallerNamedPath (see the .cmd/.bat branch) — both keep the
       // pre-trust direct-spawn contract instead of throwing.
-      if (command === process.execPath || (options.allowCallerNamedPath && /[\\/]/.test(command)))
+      // F-11: tool basenames never bypass their trusted-root check via the
+      // opt-in (they fall through to the refusing branch below).
+      if (
+        command === process.execPath ||
+        (options.allowCallerNamedPath && /[\\/]/.test(command) && !basenames)
+      )
         return directExe(command);
       // F-11: tool .exe (pnpm.exe/npm.exe, any path spelling) fails closed
       // when untrusted — never direct-spawn the lexical path. Generic
@@ -952,9 +965,10 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
     effective = trustedGenericHit;
-  } else if (options.allowCallerNamedPath && /[\\/]/.test(command)) {
-    // F-12 (this round): explicit-path contract for other caller-named
-    // relative/absolute paths (see the .cmd/.bat branch).
+  } else if (options.allowCallerNamedPath && /^[a-zA-Z]:[\\/]/.test(command)) {
+    // F-12/F-11: explicit-path contract for other caller-named paths, but
+    // absolute-only here — this branch spawns through the pinned ComSpec,
+    // so a relative spelling would be cwd-searched by cmd.exe.
     effective = command;
   } else {
     // F-13 (round-2): any remaining path-bearing command (relative .exe/.cmd
@@ -971,6 +985,10 @@ export function resolveWindowsShellSpawn(command, options = {}) {
 }
 
 export function runCommand(command, args, options = {}) {
+  // F-11: strip caller `shell`/`allowCallerNamedPath` before spreading into
+  // spawnSync — the resolved shell (or its absence for a direct .exe) is
+  // authoritative, and `shell: undefined` must never be emitted.
+  const { shell: _callerShell, allowCallerNamedPath: _optIn, ...spawnOptions } = options;
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-5 (round-2): Windows quoting rules (cmd.exe %/! expansion, trailing
   // backslash) must never apply on POSIX, where a shell is not in play and
@@ -988,12 +1006,12 @@ export function runCommand(command, args, options = {}) {
   if (windowsShell) {
     const resolved = resolveWindowsShellSpawn(command, options);
     spawnCommand = resolved.command;
-    shellOptions = { shell: resolved.shell };
+    shellOptions = resolved.shell ? { shell: resolved.shell } : {};
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     stdio: "inherit",
-    ...options,
+    ...spawnOptions,
     ...shellOptions,
   });
 
@@ -1012,6 +1030,8 @@ export function runCommand(command, args, options = {}) {
 }
 
 export function runCommandAndReadStdout(command, args, options = {}) {
+  // F-11: see runCommand — caller shell/opt-in stripped, no shell:undefined.
+  const { shell: _callerShell, allowCallerNamedPath: _optIn, ...spawnOptions } = options;
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-31: see runCommand — all win32 commands go through the resolver.
   const windowsShell = process.platform === "win32";
@@ -1022,12 +1042,12 @@ export function runCommandAndReadStdout(command, args, options = {}) {
   if (windowsShell) {
     const resolved = resolveWindowsShellSpawn(command, options);
     spawnCommand = resolved.command;
-    shellOptions = { shell: resolved.shell };
+    shellOptions = resolved.shell ? { shell: resolved.shell } : {};
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     encoding: "utf8",
-    ...options,
+    ...spawnOptions,
     ...shellOptions,
   });
 

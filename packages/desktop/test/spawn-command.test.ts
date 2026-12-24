@@ -953,15 +953,27 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
     } as never);
     expect(exe.command).toBe(".\\node_modules\\.bin\\tsc.exe");
     expect(exe.direct).toBe(true);
-    // .cmd passes the trust gate under the opt-in and fails only later on
-    // the missing trusted ComSpec in this non-Windows test host (the real
-    // C:\Windows\System32\cmd.exe realpath is unavailable here).
+    // F-11: a relative .cmd under the opt-in is refused (cmd.exe would
+    // cwd-search it); an absolute non-tool .cmd passes the trust gate and
+    // fails only later on the missing trusted ComSpec in this host.
     expect(() =>
       resolveWindowsShellSpawn("node_modules\\.bin\\tsc.cmd", {
         env: { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
         allowCallerNamedPath: true,
       } as never),
+    ).toThrow(/refusing/);
+    expect(() =>
+      resolveWindowsShellSpawn("C:\\Tools\\tsc.cmd", {
+        env: { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
+        allowCallerNamedPath: true,
+      } as never),
     ).toThrow(/ComSpec/);
+    // F-11: pnpm/npm basenames never bypass the trusted-root check via opt-in.
+    for (const tool of ["C:\\Temp\\evil\\pnpm.cmd", "C:\\Temp\\evil\\pnpm.exe"]) {
+      expect(() =>
+        resolveWindowsShellSpawn(tool, { env: {}, allowCallerNamedPath: true } as never),
+      ).toThrow(/refusing/);
+    }
     expect(() => resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} })).toThrow(
       /refusing/,
     );

@@ -24,11 +24,19 @@ const buildCommit = (
     encoding: "utf8",
   })
 ).trim();
+// F-11: only an absolute, non-Temp csc.exe may take the allowCallerNamedPath
+// opt-in below — a relative/env-planted spelling must never direct-spawn.
+const isTrustedCscCandidate = (p) =>
+  typeof p === "string" &&
+  /^[a-zA-Z]:[\\/]/.test(p) &&
+  /(?:^|[\\/])csc\.exe$/i.test(p) &&
+  !/(?:^|[\\/])(?:temp|tmp)(?:[\\/]|$)/i.test(p) &&
+  !/[%!]/.test(p);
 const cscCandidates = [
   process.env.KANBANOS_CSC_PATH,
   "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe",
   "C:/Windows/Microsoft.NET/Framework/v4.0.30319/csc.exe",
-].filter(Boolean);
+].filter(isTrustedCscCandidate);
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
 
 if (platform() !== "win32") {
