@@ -476,10 +476,11 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // deliberately NOT in the key: a logged nonce plus a later token leak
     // must not be the extra ingredient that decrypts a logged ciphertext,
     // and HMAC proof of the token gives a responder no capability beyond
-    // the bearer possession it already proved. Honest scope: this protects
-    // body logs/observers WITHOUT the credential; anyone holding the
-    // credential (the intended responder) can decrypt — no confidentiality
-    // beyond bearer possession is claimed.
+    // the bearer possession it already proved. Honest scope (F-22): this
+    // protects only observers WITHOUT SUBSTRATE_TOKEN. Every holder of the
+    // shared credential — including every other local session — can decrypt
+    // ANY session's ciphertext from an obtained POST body: there is NO
+    // per-session isolation against token holders, and no such claim is made.
     let steeringTokenCiphertext: string | undefined;
     if (steeringToken !== undefined) {
       const key = createHash("sha256").update(token).digest();
@@ -715,6 +716,11 @@ export class SubstrateSessionRegistry {
       requestId: request.requestId,
       reason,
     });
+    // F-24: a `signature`/`expiresAt` field is not verified by this registry —
+    // never silently accept it as authenticated (direct callers bypassing the
+    // strict wire schema included); drop as invalid.
+    const wire = request as SteeringRequest & { signature?: unknown; expiresAt?: unknown };
+    if (wire.signature !== undefined || wire.expiresAt !== undefined) return dropped("invalid");
     const record = this.#sessions.get(request.targetSessionId);
     if (record === undefined) return dropped("unknown-session");
     if (record.state !== "attached") return dropped("detached");

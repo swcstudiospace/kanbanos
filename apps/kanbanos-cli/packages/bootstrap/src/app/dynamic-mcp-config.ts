@@ -170,6 +170,44 @@ function safeClone<T>(value: T): T {
   }
 }
 
+/** F-17: single-read snapshot of a caller-owned input: every property is
+ * read exactly once (descriptors) into a detached plain copy, so keying,
+ * non-plain detection and resolveEffective all see the SAME values — a
+ * getter/Proxy mutating between walks cannot make the memo key claim one
+ * snapshot while resolve computed another. Non-plain nodes stay by
+ * reference and flag nonPlain (memo bypass). */
+function snapshotCallerInput(value: unknown, seen = new Map<object, unknown>()): { value: unknown; nonPlain: boolean } {
+  if (value === null || typeof value !== "object") return { value, nonPlain: typeof value === "function" };
+  if (typeof value === "function") return { value, nonPlain: true };
+  const hit = seen.get(value);
+  if (hit !== undefined) return { value: hit, nonPlain: false };
+  try {
+    if (Array.isArray(value)) {
+      const out: unknown[] = [];
+      seen.set(value, out);
+      let nonPlain = false;
+      for (const item of value) { const r = snapshotCallerInput(item, seen); out.push(r.value); nonPlain ||= r.nonPlain; }
+      return { value: out, nonPlain };
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return { value, nonPlain: true };
+    const out: Record<string, unknown> = {};
+    seen.set(value, out);
+    let nonPlain = false;
+    for (const k of Reflect.ownKeys(value)) {
+      if (typeof k === "symbol") { nonPlain = true; continue; }
+      const desc = Object.getOwnPropertyDescriptor(value, k);
+      // Accessor props: read once via the value itself (single getter call).
+      const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k];
+      if (desc === undefined || !("value" in desc)) nonPlain = true;
+      const r = snapshotCallerInput(raw, seen);
+      out[k] = r.value;
+      nonPlain ||= r.nonPlain;
+    }
+    return { value: out, nonPlain };
+  } catch { return { value, nonPlain: true }; }
+}
+
 export async function createAppMcpConfigurationSource(input: {
   options: KanbanOSAppOptions;
   configResult: ConfigResult;
@@ -237,7 +275,7 @@ export async function createAppMcpConfigurationSource(input: {
         .filter(([, v]) => v !== undefined && substrateTokenValues.includes(v))
         .map(([k]) => k)
         .toSorted();
-      const substrateKey = JSON.stringify([substrateTokenValues, substrateAliasNames, Object.entries(substrateEnvMap).filter(([k]) => /(?:TOKEN|SECRET|CREDENTIAL|API[-_]?KEY|AUTH)/i.test(k)).sort(([a], [b]) => (a < b ? -1 : 1))]); // F-7: cover rotations of any credential-shaped env var an entry may expand
+      const substrateKey = JSON.stringify([substrateTokenValues, substrateAliasNames, Object.entries({ ...process.env, ...substrateEnvMap }).filter(([k]) => /(?:TOKEN|SECRET|CREDENTIAL|API[-_]?KEY|AUTH)/i.test(k)).sort(([a], [b]) => (a < b ? -1 : 1))]); // F-7/F-17: credential-shaped rotations from BOTH env channels (merged), not only options.env
       const computerUse = input.runtimeFeatures?.computerUse === true;
       const explicit = options.runtimeConfig?.mcp;
       // F-5: key every input by content (mcpConfigKey recomputed per read),
@@ -246,7 +284,13 @@ export async function createAppMcpConfigurationSource(input: {
       // F-39: compute non-plain first and guard keying — circular plain data
       // makes mcpConfigKey throw (infinite recursion); such inputs bypass
       // the memo instead of freezing config via the last-good fallback.
-      const hasNonPlainInput = [servers, pluginServers, explicit, input.builtInMcpServers].some((v) => containsNonPlain(v));
+      // F-17: snapshot caller-owned explicit/builtIn ONCE; every later walk
+      // (non-plain check, keys, resolve) reads only this detached copy.
+      const explicitSnap = snapshotCallerInput(explicit);
+      const builtInSnap = snapshotCallerInput(input.builtInMcpServers);
+      const explicitInput = explicitSnap.value as typeof explicit;
+      const builtInInput = builtInSnap.value as typeof input.builtInMcpServers;
+      const hasNonPlainInput = [servers, pluginServers].some((v) => containsNonPlain(v)) || explicitSnap.nonPlain || builtInSnap.nonPlain;
       const safeKey = (v: unknown): string | null => { try { return mcpConfigKey(v); } catch { return null; } };
       // F-62/F-81: servers/pluginServers come from the config-source loader,
       // which replaces the parsed maps wholesale on reload, so their content
@@ -256,8 +300,8 @@ export async function createAppMcpConfigurationSource(input: {
       // content keys (F-5).
       const serversKey = identityMemoKey(servers) ?? safeKey(servers);
       const pluginServersKey = identityMemoKey(pluginServers) ?? safeKey(pluginServers);
-      const explicitKey = safeKey(explicit);
-      const builtInKey = safeKey(input.builtInMcpServers);
+      const explicitKey = safeKey(explicitInput);
+      const builtInKey = safeKey(builtInInput);
       const memoBypass = hasNonPlainInput || serversKey === null || pluginServersKey === null || explicitKey === null || builtInKey === null;
       const cache = prepareCache;
       let effective: ReturnType<typeof resolveEffectiveMcpConfiguration>;
@@ -265,8 +309,8 @@ export async function createAppMcpConfigurationSource(input: {
         effective = cache.result;
       } else {
         effective = resolveEffectiveMcpConfiguration({
-          enabled, servers, pluginServers, explicit,
-          builtInServers: input.builtInMcpServers, computerUse, substrateEnabled,
+          enabled, servers, pluginServers, explicit: explicitInput,
+          builtInServers: builtInInput, computerUse, substrateEnabled,
           substrateToken: options.env?.["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"],
           substrateEnv: options.env ?? process.env,
         });

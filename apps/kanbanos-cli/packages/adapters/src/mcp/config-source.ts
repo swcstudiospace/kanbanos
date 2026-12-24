@@ -160,8 +160,12 @@ function createConfigView(
     // F-8: keep notifying=true until the join re-queue decision is made, so
     // a subscribe landing after iteration but before this check is stamped
     // behind and re-queued instead of stranded at notifyGen.
-    if (!closed && joinDuringNotify && !notifyQueued) {
-      joinDuringNotify = false;
+    // F-19: ALWAYS clear joinDuringNotify here — when notifyQueued is already
+    // true the queued microtask pass covers the joiner (stamped behind), so
+    // leaving the flag set re-queued a spurious pass on every later notify.
+    const joined = joinDuringNotify;
+    joinDuringNotify = false;
+    if (!closed && joined && !notifyQueued) {
       notifying = false;
       notifyQueued = true;
       queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); });
@@ -228,7 +232,10 @@ function createConfigView(
                 current = fresh; currentKey = freshKey; notifyGen += 1;
                 if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
               } else current = fresh;
-              refreshPristineClone();
+              // F-18: a fresh snapshot whose content equals the mutated
+              // content was derived from the caller-mutated object by
+              // prepare — never legitimize it as the pristine restore point.
+              if (freshKey !== mutatedKey) refreshPristineClone();
             } else if (mutatedKey !== null && pristineClone !== undefined) {
               // F-6: fresh snapshot is the same caller-mutated object — do
               // NOT legitimize it as trusted current. Restore a fresh clone

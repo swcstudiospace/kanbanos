@@ -204,13 +204,20 @@ export async function toggleToolkitTool(
         // app cannot hang the toggle RPC indefinitely; reload mirrors the
         // 25s bound in refreshSessionMcpTrust, timeouts surface as transient
         // (non-provablyLive) failures via the catch below.
-        const boundedApp = async <T>(op: () => Promise<T> | T | undefined, ms: number, label: string): Promise<T> => {
+        // F-25: a timed-out op is not cancelled — its late settlement is
+        // observed via onLate so a late-completing reload that reconnects
+        // the substrate entry triggers re-verification/eviction instead of
+        // leaving the token-bearing entry live unobserved.
+        const boundedApp = async <T>(op: () => Promise<T> | T | undefined, ms: number, label: string, onLate?: (value: T) => void): Promise<T> => {
           let timer: ReturnType<typeof setTimeout> | undefined;
+          let timedOut = false;
+          const raw = Promise.resolve().then(op);
+          raw.then((v) => { if (timedOut) { try { onLate?.(v); } catch { /* late watcher isolated */ } } }, () => { /* late failure: nothing to observe */ });
           try {
             return await Promise.race([
-              Promise.resolve().then(op),
+              raw,
               new Promise<never>((_resolve, reject) => {
-                timer = setTimeout(() => reject(new Error(`substrate revocation ${label} timed out`)), ms);
+                timer = setTimeout(() => { timedOut = true; reject(new Error(`substrate revocation ${label} timed out`)); }, ms);
               }),
             ]);
           } finally { if (timer !== undefined) clearTimeout(timer); }
@@ -218,17 +225,35 @@ export async function toggleToolkitTool(
         const boundedClose = async (): Promise<void> => {
           try { await boundedApp(() => record.app.close?.(), 5_000, "close timed out"); } catch { /* eviction continues */ }
         };
+        // F-25: late-settlement watcher — re-verify and evict if the entry
+        // is (again) provably live, under the same identity/epoch guards.
+        const evictLateIfLive = async (): Promise<void> => {
+          if (context.sessions.get(sessionId) !== record) return;
+          if (context.substrate?.substrateEpoch?.(sessionId) !== capturedEpoch) return;
+          let live: unknown;
+          try {
+            if (typeof record.app.listMcpServers !== "function") return;
+            live = await boundedApp(() => record.app.listMcpServers!(), 5_000, "listMcpServers timed out");
+          } catch { return; }
+          if (context.sessions.get(sessionId) !== record) return;
+          if (context.substrate?.substrateEpoch?.(sessionId) !== capturedEpoch) return;
+          if (!hasLiveSubstrateMcpEntry(live)) return;
+          try { capturedEpoch === undefined ? context.substrate?.endSession?.(sessionId) : context.substrate?.endSession?.(sessionId, capturedEpoch); } catch { /* continues */ }
+          context.sessions.delete(sessionId);
+          try { abortMcpUiToolCallsForSession(sessionId); clearMcpUiAppToolsForSession(context, sessionId); } catch { /* continues */ }
+          await boundedClose();
+        };
         try {
           if (record.app.reloadWorkspaceMcpTrust === undefined) {
             throw new Error("reloadWorkspaceMcpTrust unavailable; cannot verify substrate eviction");
           }
-          await boundedApp(() => record.app.reloadWorkspaceMcpTrust!(), 25_000, "reloadWorkspaceMcpTrust timed out");
+          await boundedApp(() => record.app.reloadWorkspaceMcpTrust!(), 25_000, "reloadWorkspaceMcpTrust timed out", () => { void evictLateIfLive(); });
           // F-11: reuse during the await is a revocation failure, not silent success.
           if (context.sessions.get(sessionId) !== record) throw Object.assign(new Error("substrate session reused during reload; revocation unproven"), { provablyLive: true as const });
           if (typeof record.app.listMcpServers !== "function") {
             throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
           }
-          const live = await boundedApp(() => record.app.listMcpServers!(), 5_000, "listMcpServers timed out");
+          const live = await boundedApp(() => record.app.listMcpServers!(), 5_000, "listMcpServers timed out", (lateLive) => { if (hasLiveSubstrateMcpEntry(lateLive)) void evictLateIfLive(); });
           if (context.sessions.get(sessionId) !== record) throw Object.assign(new Error("substrate session reused during list; revocation unproven"), { provablyLive: true as const }); // F-11
           // F-4: scan every key — a renamed 7410/token-bearing entry is live too.
           if (hasLiveSubstrateMcpEntry(live)) {

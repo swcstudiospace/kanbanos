@@ -16,6 +16,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Agent, request as httpRequest } from "node:http";
 import { createServer, type Socket } from "node:net";
 
@@ -248,6 +249,15 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
   const reject = (): never => {
     throw new Error("phoenix binaryArgs must not contain bearer/header material; the bearer travels by env only");
   };
+  // F-16: compute sliding windows once per call (not per arg) at 24 chars so
+  // benign 16-char hash fragments cannot false-positive.
+  const lowerWindows: string[] = [];
+  if (bearer !== "") {
+    for (const source of [bearer, ...encoded]) {
+      const lower = source.toLowerCase();
+      for (let i = 0; i + 24 <= lower.length; i += 1) lowerWindows.push(lower.slice(i, i + 24));
+    }
+  }
   for (const arg of args) {
     let decoded = arg;
     try {
@@ -297,12 +307,8 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     // (or its encodings) in this arg. 8 chars false-positived on benign long
     // hex/base64 args (hashes/ids) that construction-time checks passed.
     if (bearer !== "") {
-      const windows: string[] = [];
-      for (const source of [bearer, ...encoded]) {
-        for (let i = 0; i + 16 <= source.length; i += 1) windows.push(source.slice(i, i + 16));
-      }
       const haystacks = forms.map((f) => f.toLowerCase());
-      if (windows.some((w) => haystacks.some((h) => h.includes(w.toLowerCase())))) reject();
+      if (lowerWindows.some((w) => haystacks.some((h) => h.includes(w)))) reject();
     }
     if (/^[a-z0-9_-]*(bearer|token|authorization|secret|credential)[a-z0-9_-]*\s*=/i.test(decoded)) reject();
     for (const needle of [...fragments, ...encoded]) {
@@ -323,7 +329,7 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     const alnum = (s: string) => s.replace(/[^a-z0-9]/gi, "").toLowerCase();
     const alnumNeedles = needles.map(alnum).filter((n) => n !== "");
     const alnumWindows: string[] = [];
-    for (const source of alnumNeedles) for (let i = 0; i + 16 <= source.length; i += 1) alnumWindows.push(source.slice(i, i + 16));
+    for (const source of alnumNeedles) for (let i = 0; i + 24 <= source.length; i += 1) alnumWindows.push(source.slice(i, i + 24));
     if (needles.some((n) => n !== "" && (joined.includes(n) || joinedAlnum.toLowerCase().includes(n.toLowerCase()) || joinedAlnum.toLowerCase().includes(Buffer.from(n).toString("hex")))) || alnumNeedles.some((n) => joinedAlnum.toLowerCase().includes(n)) || alnumWindows.some((w) => joinedAlnum.toLowerCase().includes(w))) reject();
   }
 }
@@ -334,7 +340,10 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     // F-16: HOME is kept only as a plain absolute path (many binaries need
     // it); PATH keeps only fixed system bin dirs.
     if (upper === "HOME") {
-      if (value === undefined || value.length > 4096 || /[\u0000-\u001F\u007F]/.test(value) || !(value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value)) || /(^|[\\/])\.\.([\\/]|$)/.test(value)) continue;
+      // F-16: world-writable/ephemeral dirs (/tmp/evil etc.) are not a home —
+      // a child trusting HOME there would read attacker-planted config.
+      const worldWritable = value !== undefined && /^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(value);
+      if (value === undefined || worldWritable || value.length > 4096 || /[\u0000-\u001F\u007F]/.test(value) || !(value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value)) || /(^|[\\/])\.\.([\\/]|$)/.test(value)) continue;
       env[key] = value;
       continue;
     }
@@ -940,10 +949,34 @@ export class PhoenixSupervisor {
         // require bearer knowledge a squatter does not have), pin the bearer
         // to that socket when it is reusable, and gate every send on
         // synchronous OS liveness (kill(pid,0)), not cached exit state.
+        // F-23: kill(pid,0) succeeds on zombies and reused pids — on Linux
+        // also require /proc state != Z (zombie child not yet reaped by us)
+        // and the same start-time captured for this spawned child, so a
+        // squatter binding the port after the genuine child died (or pid
+        // reuse) can never pass childSendable() on the fresh-dial path.
+        const procStat = (pid: number): { state: string; startTime: string } | null => {
+          try {
+            const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+            const close = raw.lastIndexOf(")");
+            if (close < 0) return null;
+            const rest = raw.slice(close + 2).split(" ");
+            // rest[0]=state(field3); starttime is field22 => rest[19].
+            return { state: rest[0] ?? "", startTime: rest[19] ?? "" };
+          } catch { return null; }
+        };
+        const childPid = expectedChild.pid;
+        const childStartTime = childPid !== undefined ? procStat(childPid)?.startTime : undefined;
         const pidAlive = (): boolean => {
           const pid = expectedChild.pid;
           if (pid === undefined) return false;
-          try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+          try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EPERM") return false; }
+          if (childStartTime) {
+            const now = procStat(pid);
+            if (now === null || now.state === "Z" || now.startTime !== childStartTime) return false;
+          } else if (process.platform === "linux" && childPid !== undefined && procStat(pid) !== null) {
+            return false; // /proc readable now but start-time capture missed: fail closed
+          }
+          return true;
         };
         const childSendable = (): boolean => childStillOurs() && pidAlive();
         const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent);

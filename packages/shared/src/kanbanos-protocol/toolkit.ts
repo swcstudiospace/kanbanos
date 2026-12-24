@@ -171,10 +171,9 @@ export const kanbanosSteeringRequestSchema = z
     message: nonEmptyString.max(8_000),
     /** Per-attach steering secret of a LOCAL sender session; external agents relayed by Substrate omit it. */
     fromAgentToken: nonEmptyString.max(256).optional(),
-    // F-17: forward-compat with the pending spec amendment — recognized and
-    // ignored by the current registry instead of failing strict validation.
-    signature: z.string().optional(),
-    expiresAt: nonEmptyString.optional(),
+    // F-24: no `signature`/`expiresAt` fields — a security field the registry
+    // does not verify must not be accepted-and-ignored (strict rejects them);
+    // they land only atomically with a verifying consumer (spec amendment).
   })
   .strict();
 export type KanbanOSSteeringRequest = z.infer<typeof kanbanosSteeringRequestSchema>;

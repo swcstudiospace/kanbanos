@@ -453,6 +453,10 @@ export function resolveEffectiveMcpConfiguration(input: {
         for (const item of value) {
           const r = scrubValue(item, seen, inCredentialMap);
           if (!r.keep) { changed = true; continue; }
+          // F-21: [name, value] tuple pairs scrubbed to fewer elements (value
+          // leaf dropped inside) must drop whole, not push a malformed
+          // single-element tuple to the client.
+          if (Array.isArray(item) && item.length >= 2 && typeof item[0] === "string" && Array.isArray(r.value) && r.value.length < item.length) { changed = true; continue; }
           // headers/env pair whose value leaf was scrubbed: drop the pair.
           if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && (["name", "key", "value", "header", "env"].some((k) => k in (item as Record<string, unknown>)) || (r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))))) { changed = true; continue; }
           out.push(r.value);
@@ -515,7 +519,12 @@ export function resolveEffectiveMcpConfiguration(input: {
     const strippedUrl = [stripped?.["url"], stripped?.["serverUrl"], stripped?.["endpoint"], stripped?.["urlPath"], stripped?.["href"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["url"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["href"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["serverUrl"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["endpoint"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["urlPath"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const strippedTransport = [stripped?.["type"], stripped?.["transport"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["type"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["transport"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "")?.trim().toLowerCase();
     const remote = strippedTransport !== undefined && ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(strippedTransport);
-    if (stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) { // F-1: fail closed also for substrateEnabled===undefined (non-entrypoint callers)
+    // F-20: only evict URL-less remote survivors when substrate policy is
+    // engaged (substrateEnabled defined) or the entry bore/stripped the
+    // substrate token — for non-entrypoint callers (undefined, no token
+    // linkage) a user http entry without url is kept for the client to
+    // surface as its own config error, not silently dropped here.
+    if (stripped !== undefined && strippedUrl === undefined && remote && (input.substrateEnabled !== undefined || tokenStrippedNames.includes(name)) && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
       delete configured[name];
     }
   }
