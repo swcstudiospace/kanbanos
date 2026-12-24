@@ -475,6 +475,13 @@ export class KanbanOSProtocolAgentServer {
       if (!trustedAtEntry) await reloadBounded();
       return;
     }
+    // F-3: trust flipped to untrusted during the first reload — that reload ran
+    // with the trusted snapshot, so reload again with the untrusted snapshot
+    // before the live-entry proof below judges revocation.
+    if (trustedAtEntry && !isTrustedNow() && substrate.isReverifyInFlight?.(sessionId) !== true) {
+      await reloadBounded();
+      if (isTrustedNow()) { await reloadBounded(); return; }
+    }
     // F-12: an expiry-flap flip (attached -> attaching at the 1s deadline)
     // fires this refresh while the #runAttach re-verification is still in
     // flight. The reload above already dropped the entry from the new

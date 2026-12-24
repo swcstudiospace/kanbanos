@@ -258,8 +258,8 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
     if (fp.includes("BEGIN")) return createPublicKey(fp);
     const prefix = /^(raw|spki):/i.exec(fp)?.[1]?.toLowerCase();
     // F-4: bare values (incl. bare 64-hex) are ambiguous hash-vs-key and fail
-    // closed; use raw:/spki:/PEM, or sha256:<hex> (handled in verifyAttestation
-    // against the responder-presented public key).
+    // closed; use raw:/spki:/PEM only. sha256: hash pins are rejected too —
+    // trust must never derive from key material the responder presents first.
     if (prefix === undefined) return null;
     const body = fp.slice(fp.indexOf(":") + 1);
     if (prefix === "raw") {
@@ -280,20 +280,11 @@ function expectedEndpointOf(parsed: URL): string {
 function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, expectedEndpoint: string, fingerprint: string | undefined): boolean {
   // F-2: fail closed on the caller-supplied fingerprint channel only; never
   // fall back to process.env, which may belong to a different host/env channel.
-  let pinned = pinnedEd25519Key(fingerprint);
-  if (pinned === null) {
-    // F-4: sha256:<hex> hash pin — verify against the responder-presented
-    // public key only when its SPKI SHA-256 equals the pin.
-    const m = /^sha256:([0-9a-fA-F]{64})$/i.exec(fingerprint?.trim() ?? "");
-    if (!m) return false;
-    const presentedB64 = headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER);
-    if (presentedB64 === "") return false;
-    try {
-      const der = /^[0-9a-fA-F]+$/.test(presentedB64) && presentedB64.length % 2 === 0 ? Buffer.from(presentedB64, "hex") : Buffer.from(presentedB64, "base64url");
-      if (createHash("sha256").update(der).digest("hex").toLowerCase() !== m[1]!.toLowerCase()) return false;
-      pinned = createPublicKey({ key: der, format: "der", type: "spki" });
-    } catch { return false; }
-  }
+  const pinned = pinnedEd25519Key(fingerprint);
+  // F-1: fail closed unless the pin itself carries key material (raw:/spki:/PEM).
+  // sha256: hash pins and bare values are rejected — never trust a key the
+  // responder merely presents first, hash-checked or not.
+  if (pinned === null) return false;
   const keys = [pinned];
   const actual = headerValue(headers, SUBSTRATE_ACTUAL_ENDPOINT_HEADER);
   if (actual !== expectedEndpoint) return false;
@@ -470,7 +461,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // F-5: re-attest on the pinned socket BEFORE any secret is sent; the
     // post-POST check alone cannot protect already-delivered credentials.
     const preSend = await verifyResponder(challenge.socket);
-    if (forbidsReuse(preSend.headers)) throw new SubstrateUnverifiedResponderError();
+    if (forbidsReuse(preSend.headers) || preSend.socket === undefined || preSend.socket !== challenge.socket) throw new SubstrateUnverifiedResponderError();
     // F-6/F-70: never put the raw steering token in the POST body. Encrypt
     // it (AES-256-GCM) under sha256(token) ONLY — the challenge nonce is
     // deliberately NOT in the key: a logged nonce plus a later token leak
@@ -498,7 +489,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
         body: JSON.stringify({ sessionId, ...(steeringTokenCiphertext === undefined ? {} : { steeringTokenCiphertext }) }),
       },
       timeoutMs,
-      challenge.socket,
+      preSend.socket,
     ).catch(() => undefined);
     if (response === undefined) throw new SubstrateUnverifiedResponderError();
     if (response.status === 401) throw new SubstrateCredentialRejectedError();
@@ -901,12 +892,15 @@ export class SubstrateSessionRegistry {
     readonly senderSessionId: string | undefined;
     readonly senderVerified: boolean;
     readonly steeringToken: string | undefined;
+    readonly senderGeneration: number | undefined;
+    readonly targetGeneration: number | undefined;
   } {
     let targetFound = false;
     let targetAttached = false;
     let targetPaused = false;
     let targetAgentId: string | undefined;
     let targetVerified = false;
+    let targetGeneration: number | undefined;
     const senders: SessionRecord[] = [];
     for (const record of this.#sessions.values()) {
       if (record.sessionId === targetSessionId) {
@@ -914,6 +908,7 @@ export class SubstrateSessionRegistry {
         targetAttached = record.state === "attached";
         targetPaused = record.steeringPaused;
         targetAgentId = record.agentId;
+        targetGeneration = record.generation;
         targetVerified = this.#isStrictlyFreshlyVerified(record);
       } else if (record.state === "attached" && record.agentId === fromAgentId && this.#isStrictlyFreshlyVerified(record)) {
         senders.push(record); // F-25: freshness is part of sender collection, matching receiveSteering
@@ -939,6 +934,8 @@ export class SubstrateSessionRegistry {
         sender.steeringToken !== undefined &&
         sender.steeringToken !== "",
       steeringToken: sender?.steeringToken,
+      senderGeneration: sender?.generation,
+      targetGeneration,
     };
   }
 
@@ -976,7 +973,9 @@ export class SubstrateSessionRegistry {
     const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
     if (!(interval > 0)) return false;
     const age = Date.now() - record.verifiedAt;
-    return age >= 0 && age <= interval;
+    // F-12: strict `<` — at age==interval the attempt-start check (`>=`) and
+    // the expiry timer already revoke; `<=` admitted it there and flapped.
+    return age >= 0 && age < interval;
   }
 
   /** F-5/F-16: re-verify starts mid-window, anchored to verifiedAt, not to

@@ -12,6 +12,8 @@ export interface SteeringSenderSnapshot {
   readonly senderSessionId: string | undefined;
   readonly senderVerified: boolean;
   readonly steeringToken: string | undefined;
+  readonly senderGeneration?: number | undefined;
+  readonly targetGeneration?: number | undefined;
 }
 
 /** Minimal registry surface the production steering verifier needs (statuses + per-attach tokens). */
@@ -66,6 +68,12 @@ export function verifyProductionSteeringSender(
     if (typeof registry.hasVerifiedAttach !== "function") return false;
     if (!registry.hasVerifiedAttach(request.targetSessionId)) return false;
     if (snap.senderSessionId !== undefined && !registry.hasVerifiedAttach(snap.senderSessionId)) return false;
+    // F-17: incarnation re-check — a second snapshot must name the same
+    // sender/target generations, or the sessionId was reused between passes.
+    if (snap.senderGeneration !== undefined || snap.targetGeneration !== undefined) {
+      const again = registry.steeringSenderSnapshot(request.fromAgentId, request.targetSessionId);
+      if (again.senderGeneration !== snap.senderGeneration || again.targetGeneration !== snap.targetGeneration || again.senderSessionId !== snap.senderSessionId || again.steeringToken !== snap.steeringToken) return false;
+    }
     if (snap.steeringToken === undefined || snap.steeringToken === "") return false;
     if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
     return tokenMatches(request.fromAgentToken, snap.steeringToken);

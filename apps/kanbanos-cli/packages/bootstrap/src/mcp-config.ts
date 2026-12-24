@@ -428,6 +428,11 @@ export function resolveEffectiveMcpConfiguration(input: {
       return Reflect.ownKeys(value).some((k) => {
         if (typeof value === "function" && (k === "arguments" || k === "caller")) return false;
         if (typeof k === "string" && referencesSubstrateToken(k)) return true;
+        // F-8: accessor properties are TOCTOU-unsafe — a getter returning a
+        // clean value now and the token later would hide it from this walk
+        // while the MCP client later invokes it. Fail closed on any accessor.
+        const desc = Object.getOwnPropertyDescriptor(value, k);
+        if (desc !== undefined && !("value" in desc)) return true;
         let val: unknown;
         try { val = (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
         return containsTokenReference(val, detectionSeen);

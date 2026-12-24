@@ -2310,7 +2310,7 @@ export async function runKanbanOSProtocolAgent(
                 telemetryEnv,
                 appOptions.env,
               )),
-              realmPlugin: perSessionRealmPlugin ?? realmPlugin,
+              realmPlugin,
               offHonoured: appRealmEnvPlan?.offHonoured ?? false,
               warn: perSessionWarn,
               onRecorded: (source, id) =>
@@ -2382,7 +2382,7 @@ export async function runKanbanOSProtocolAgent(
             };
             Object.defineProperty(env, "KANBANOS_SUBSTRATE_ENABLED", {
               configurable: true,
-              enumerable: true,
+              enumerable: false,
               get: () => {
                 if (!substrateEnabledFlag) return "0";
                 const sid = liveSessionId;

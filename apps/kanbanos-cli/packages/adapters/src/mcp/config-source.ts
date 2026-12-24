@@ -266,14 +266,17 @@ function createConfigView(
             }
           } catch { handled = false; }
           if (!handled) {
-            // F-9: fail closed — never re-adopt the mutated object as trusted.
-            try {
-              const restored = pristineClone !== undefined ? structuredClone(pristineClone) : undefined;
-              current = restored ?? ({ enabled: false, servers: {}, trustedOfficialCuaServerNames: [] } as typeof current);
+            // F-9: restore the pristine clone if possible; a transient clone
+            // failure (or no pristine clone yet) serves the last-good `current`
+            // instead of discarding every user server to a disabled snapshot.
+            let restored: typeof current | undefined;
+            try { restored = pristineClone !== undefined ? structuredClone(pristineClone) : undefined; } catch { restored = undefined; }
+            if (restored !== undefined) {
+              current = restored;
               try { currentKey = mcpConfigKey(current); } catch { currentKey = ""; }
-            } catch { current = { enabled: false, servers: {}, trustedOfficialCuaServerNames: [] } as typeof current; currentKey = ""; }
-            refreshPristineClone();
-            lastRawSnapshot = undefined;
+              refreshPristineClone();
+              lastRawSnapshot = undefined;
+            }
             notifyGen += 1;
             if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
           } else { lastRefreshFailureKey = undefined; }

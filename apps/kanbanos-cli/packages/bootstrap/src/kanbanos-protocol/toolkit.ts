@@ -238,6 +238,10 @@ export async function toggleToolkitTool(
           if (context.sessions.get(sessionId) !== record) return;
           if (context.substrate?.substrateEpoch?.(sessionId) !== capturedEpoch) return;
           if (!hasLiveSubstrateMcpEntry(live)) return;
+          // F-4: a late reload settling after toggle-on re-enabled substrate and
+          // legitimately re-merged the entry (verified attach fresh again) must
+          // not evict the now-trusted session.
+          if (context.substrate?.hasVerifiedAttach?.(sessionId) === true) return;
           try { capturedEpoch === undefined ? context.substrate?.endSession?.(sessionId) : context.substrate?.endSession?.(sessionId, capturedEpoch); } catch { /* continues */ }
           context.sessions.delete(sessionId);
           try { abortMcpUiToolCallsForSession(sessionId); clearMcpUiAppToolsForSession(context, sessionId); } catch { /* continues */ }

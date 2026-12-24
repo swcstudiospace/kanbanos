@@ -115,6 +115,14 @@ function identityMemoKey(value: unknown): string | null {
     if (hit !== undefined) return hit;
     seen.add(v);
     try {
+      // F-7: symbol/non-enumerable/accessor own props are invisible to the
+      // Object.entries walk below — mutating one must not hit the same fp.
+      // Throwing bypasses the memo (caller falls back to full content key).
+      for (const k of Reflect.ownKeys(v)) {
+        if (Array.isArray(v) && k === "length") continue;
+        const d = Object.getOwnPropertyDescriptor(v, k);
+        if (typeof k === "symbol" || d === undefined || !d.enumerable || !("value" in d)) throw new Error("unkeyable own prop");
+      }
       let fp: string;
       if (Array.isArray(v)) {
         fp = `[${v.map((item) => fingerprint(item, seen)).join(",")}]`;
@@ -136,7 +144,7 @@ function identityMemoKey(value: unknown): string | null {
         // fields (same reference) must change the fingerprint, not serve a
         // stale prepared snapshot from the #id alone.
         const proto = Object.getPrototypeOf(v);
-        const prefix = proto === Object.prototype || proto === null ? "" : `#${memoRefId(v)}`;
+        const prefix = proto === null ? "#nullproto" : proto === Object.prototype ? "" : `#${memoRefId(v)}`;
         const props = Object.entries(v as Record<string, unknown>)
           .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
           .map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`)
@@ -176,33 +184,38 @@ function safeClone<T>(value: T): T {
  * getter/Proxy mutating between walks cannot make the memo key claim one
  * snapshot while resolve computed another. Non-plain nodes stay by
  * reference and flag nonPlain (memo bypass). */
-function snapshotCallerInput(value: unknown, seen = new Map<object, unknown>()): { value: unknown; nonPlain: boolean } {
+function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unknown; nonPlain: boolean }>()): { value: unknown; nonPlain: boolean } {
   if (value === null || typeof value !== "object") return { value, nonPlain: typeof value === "function" };
   if (typeof value === "function") return { value, nonPlain: true };
+  // F-6: a DAG-shared node hit returns the node's CURRENT nonPlain verdict,
+  // which the owning frame updates in place on completion — a sibling branch
+  // must not inherit a premature `nonPlain:false` from a partial copy.
   const hit = seen.get(value);
-  if (hit !== undefined) return { value: hit, nonPlain: false };
+  if (hit !== undefined) return { value: hit.value, nonPlain: hit.nonPlain };
   try {
     if (Array.isArray(value)) {
       const out: unknown[] = [];
-      seen.set(value, out);
+      const entry = { value: out, nonPlain: false };
+      seen.set(value, entry);
       let nonPlain = false;
-      for (const item of value) { const r = snapshotCallerInput(item, seen); out.push(r.value); nonPlain ||= r.nonPlain; }
+      for (const item of value) { const r = snapshotCallerInput(item, seen); out.push(r.value); nonPlain ||= r.nonPlain; entry.nonPlain = nonPlain; }
       return { value: out, nonPlain };
     }
     const proto = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) return { value, nonPlain: true };
     const out: Record<string, unknown> = {};
-    seen.set(value, out);
+    const entry = { value: out, nonPlain: false };
+    seen.set(value, entry);
     let nonPlain = false;
     for (const k of Reflect.ownKeys(value)) {
-      if (typeof k === "symbol") { nonPlain = true; continue; }
+      if (typeof k === "symbol") { nonPlain = true; entry.nonPlain = true; continue; }
       const desc = Object.getOwnPropertyDescriptor(value, k);
-      // Accessor props: read once via the value itself (single getter call).
       const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k];
       if (desc === undefined || !("value" in desc)) nonPlain = true;
       const r = snapshotCallerInput(raw, seen);
       out[k] = r.value;
       nonPlain ||= r.nonPlain;
+      entry.nonPlain = nonPlain;
     }
     return { value: out, nonPlain };
   } catch { return { value, nonPlain: true }; }

@@ -118,12 +118,15 @@ function isSubstrateBearer(entry: Record<string, unknown>, opts?: SubstrateToken
           return visit(val, seen, cred);
         });
       }
-      for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-        const cred = credential || CREDENTIAL_KEY_RE.test(key);
-        // Always descend through innocent containers (connection/options/…):
-        // credentials nested under them are still bearer-bearing.
+      // F-13: walk ALL own keys (non-enumerable/symbol too, fail closed on
+      // throwing getters) — an enumerable-only walk missed non-enumerable
+      // Authorization headers bearing the token.
+      for (const key of Reflect.ownKeys(value as Record<string, unknown>)) {
+        const cred = credential || (typeof key === "string" && CREDENTIAL_KEY_RE.test(key));
+        if (cred && typeof key === "string" && (/substrate_token/i.test(key) || tokenValueMatches(key, opts))) return true;
+        let val: unknown;
+        try { val = (value as Record<PropertyKey, unknown>)[key]; } catch { return true; }
         if (visit(val, seen, cred)) return true;
-        if (cred && (/substrate_token/i.test(key) || tokenValueMatches(key, opts))) return true;
       }
       return false;
     } finally { seen.delete(value); }
@@ -144,7 +147,7 @@ function urlTargets7410(url: string): boolean {
     const noQuery = url.split(/[?#]/, 1)[0]!;
     const afterSlashes = noQuery.includes("//") ? noQuery.slice(noQuery.indexOf("//") + 2) : noQuery;
     const authority = afterSlashes.split("/", 1)[0] ?? "";
-    return /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.-]+:7410)(?:$|\s)/.test(authority);
+    return /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.-]+:7410)(?:$|[\s/?#])/.test(authority) || /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.-]+:7410)$/.test(authority);
   }
 }
 

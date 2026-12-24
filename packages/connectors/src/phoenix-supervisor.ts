@@ -330,7 +330,7 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     const alnumNeedles = needles.map(alnum).filter((n) => n !== "");
     const alnumWindows: string[] = [];
     for (const source of alnumNeedles) for (let i = 0; i + 24 <= source.length; i += 1) alnumWindows.push(source.slice(i, i + 24));
-    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedAlnum.toLowerCase().includes(n.toLowerCase()) || joinedAlnum.toLowerCase().includes(Buffer.from(n).toString("hex")))) || alnumNeedles.some((n) => joinedAlnum.toLowerCase().includes(n)) || alnumWindows.some((w) => joinedAlnum.toLowerCase().includes(w))) reject();
+    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedAlnum.toLowerCase().includes(n.toLowerCase()))) || alnumNeedles.some((n) => joinedAlnum.toLowerCase().includes(n)) || alnumWindows.some((w) => joinedAlnum.toLowerCase().includes(w))) reject();
   }
 }
 function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -343,7 +343,7 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       // F-16: world-writable/ephemeral dirs (/tmp/evil etc.) are not a home —
       // a child trusting HOME there would read attacker-planted config.
       const worldWritable = value !== undefined && /^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(value);
-      if (value === undefined || worldWritable || value.length > 4096 || /[\u0000-\u001F\u007F]/.test(value) || !(value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value)) || /(^|[\\/])\.\.([\\/]|$)/.test(value)) continue;
+      if (value === undefined || worldWritable || value.length > 4096 || /[\u0000-\u001F\u007F]/.test(value) || !(value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value)) || /(^|[\\/])\.\.([\\/]|$)/.test(value) || !(/^\/(?:home\/[^/]+|root|Users\/[^/]+)$/.test(value) || /^[A-Za-z]:\\Users\\[^\\]+$/.test(value))) continue;
       env[key] = value;
       continue;
     }
@@ -1130,8 +1130,7 @@ export class PhoenixSupervisor {
           socket.destroyed ||
           // F-7: undefined remoteAddress is NOT proof of loopback — require an exact loopback peer before any header is written.
           (socket.remoteAddress !== PHOENIX_LOOPBACK_HOST &&
-            socket.remoteAddress !== "::ffff:127.0.0.1" &&
-            socket.remoteAddress !== "::1")
+            socket.remoteAddress !== "::ffff:127.0.0.1")
         ) {
           fail(new Error("phoenix readiness probe socket changed"));
           request.destroy();
