@@ -1494,6 +1494,12 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
   it("round-2 F-4: buildPerSessionRealmEnv keeps claimed on/unset (routed plan), honoured-off read_only, and only a missing plan forces read_only", () => {
     const onPlan = resolveRealmEnvOverlay({ KANBANOS_REALM: "on" });
     expect(buildPerSessionRealmEnv({ sessionEnv: { KANBANOS_REALM: "on" }, plan: onPlan }).KANBANOS_REALM).toBe("on");
+    // F-5: routed-on survives ultrathink via preUltrathinkEnv (it deletes `on`).
+    const appEnvOn = applyRealmEnvOverlay({ KANBANOS_REALM: "on" }, onPlan, { hasStartupRealmPlugin: false });
+    const sessionEnvOn = resolveUltrathinkHostEnv(appEnvOn, false);
+    expect(sessionEnvOn.KANBANOS_REALM).toBeUndefined();
+    expect(buildPerSessionRealmEnv({ sessionEnv: sessionEnvOn, plan: onPlan, preUltrathinkEnv: appEnvOn }).KANBANOS_REALM).toBe("on");
+    expect(buildPerSessionRealmEnv({ sessionEnv: sessionEnvOn, plan: undefined, preUltrathinkEnv: appEnvOn }).KANBANOS_REALM).toBe("read_only");
     const unsetPlan = resolveRealmEnvOverlay({});
     const unsetEnv = buildPerSessionRealmEnv({ sessionEnv: {}, plan: unsetPlan });
     // F-4: unset on the failure path pins fail-closed read_only so plugin

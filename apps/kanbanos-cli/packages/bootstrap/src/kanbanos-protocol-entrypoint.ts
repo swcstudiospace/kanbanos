@@ -374,8 +374,20 @@ export function perSessionRealmClaim(
 export function buildPerSessionRealmEnv(input: {
   readonly sessionEnv: Readonly<Record<string, string | undefined>>;
   readonly plan: RealmEnvOverlayResolution | undefined;
+  /**
+   * F-5: the pre-ultrathink app env (already plan-overlaid). `resolveUltrathinkHostEnv`
+   * deletes a routed `on` (only a `read_only` pin survives it), so on the
+   * startup-plugin-creation-failure path the claim must be recovered from
+   * this env or `buildPerSessionRealmEnv` would pin `read_only` over a
+   * routed `on`. Consulted only when `sessionEnv` claims nothing.
+   */
+  readonly preUltrathinkEnv?: Readonly<Record<string, string | undefined>>;
 }): Record<string, string | undefined> {
-  const claimed = perSessionRealmClaim(input.sessionEnv);
+  const claimed =
+    perSessionRealmClaim(input.sessionEnv) ??
+    (input.preUltrathinkEnv !== undefined
+      ? perSessionRealmClaim(input.preUltrathinkEnv)
+      : undefined);
   // F-4: an unset claim reaching here is provisioned only on the
   // routing/plugin-creation failure path (no startup plugin), so pin it
   // fail-closed to `read_only` instead of layering unset over the raw
@@ -1996,10 +2008,16 @@ export async function runKanbanOSProtocolAgent(
           // F-4: provision from the session's claimed mode (not a forced
           // `read_only` from the raw startup env), so an `on`/unset claim on
           // the routing/plugin-creation-failure path keeps its semantics.
-          const claimedRealmMode = perSessionRealmClaim(sessionEnv);
+          // F-5: recover the routed claim from the plan-overlaid `appEnv`:
+          // the ultrathink step above deleted a routed `on`, so deriving the
+          // claim (and hence the downgrade warn) from `sessionEnv` alone
+          // would lose it and pin `read_only` instead of preserving `on`.
+          const claimedRealmMode =
+            perSessionRealmClaim(sessionEnv) ?? perSessionRealmClaim(appEnv);
           const narrowedRealmEnv = buildPerSessionRealmEnv({
             sessionEnv,
             plan: appRealmEnvPlan,
+            preUltrathinkEnv: appEnv,
           });
           let effectiveRealmMode = perSessionRealmClaim(narrowedRealmEnv);
           // Guard: never provision concurrently with the cleared startup

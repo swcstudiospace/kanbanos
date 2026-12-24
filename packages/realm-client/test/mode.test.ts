@@ -521,10 +521,9 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       unsetPlan,
     );
     expect(crossKey[REALM_DISABLE_CONNECTORS_ENV_KEY]).toBe("swarm,SWARM,core");
-    // F-4: a trailing intra-cluster ";" from the canonical key must not be
-    // reused as the cross-key join (downstream `[,\s]+` parsing would read
-    // `swarm;core` as one token and lose the variant's `core`); it falls
-    // back to ",".
+    // F-7: a `;`-cluster drops whole (see `swarm;realm` below), so the
+    // variant's `core` is the only kept token — no intra-cluster `;` is
+    // ever reused as a cross-key join.
     expect(
       applyRealmEnvOverlay(
         { KANBANOS_DISABLE_CONNECTORS: "swarm;realm", kanbanos_disable_connectors: "core" },
@@ -634,13 +633,14 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       const merged = applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan);
       expect((merged[REALM_DISABLE_CONNECTORS_ENV_KEY] ?? "").toLowerCase()).not.toContain("realm");
     }
-    // F-4 fail-closed + F-6: `;` realm sub-tokens drop, siblings kept, and
-    // the `;` cluster structure is preserved (never promoted standalone).
+    // F-7: any bulk token containing `;` drops whole (it was one verbatim
+    // no-op token parent-side), so `realm;other` drops entirely and only
+    // the standalone `swarm` sibling survives.
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;other,swarm" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe(";other,swarm");
+    ).toBe("swarm");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
@@ -684,13 +684,13 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     ).toBe('"re"alm,swarm');
     // F-3 (verbatim): kept tokens preserve punctuation/duplicates exactly;
     // only Realm-like tokens drop, and a realm-only list deletes the key.
-    // F-4 fail-closed + F-6: `;` realm sub-tokens drop, siblings kept
-    // verbatim inside their preserved `;` cluster.
+    // F-7: any bulk token containing `;` drops whole, siblings inside the
+    // cluster included; only standalone non-Realm tokens survive.
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm),core" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("(swarm);,core");
+    ).toBe("core");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm,core" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
@@ -700,7 +700,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm)" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("(swarm);");
+    ).toBeUndefined();
     expect(
       REALM_DISABLE_CONNECTORS_ENV_KEY in
         applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "realm;" }, plan),
