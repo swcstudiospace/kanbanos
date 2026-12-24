@@ -207,9 +207,10 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
   // embeds a blocked relay in g1,g2 and a public ISATAP tail in g6,g7), so
   // classify every applicable embedding instead of returning on the first branch.
   const embeddedClassifications = classifications;
-  // ISATAP identifier ::0:5efe:a.b.c.d only in non-global-unicast contexts;
-  // under 2000::/3 the same IID is an ordinary host identifier.
-  if (g4 === 0 && g5 === 0x5efe && (g0 & 0xe000) !== 0x2000) {
+  // ISATAP identifier ::0:5efe:a.b.c.d embeds an IPv4 tunnel target; an
+  // overlapping transitional form (e.g. a 6to4 prefix) can carry a blocked
+  // ISATAP IPv4 even under a global-unicast prefix, so always classify it.
+  if (g4 === 0 && g5 === 0x5efe) {
     embeddedClassifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
   }
   // NAT64 well-known 64:ff9b::/96 embeds the IPv4 target in the low 32 bits;
@@ -406,6 +407,7 @@ function assertNotBlockedBaseUrl(value: string | undefined): void {
     !parseIpv4Groups(hostname) &&
     (!hostname.includes(".") ||
       hostname.endsWith(".local") ||
+      hostname === "home.arpa" ||
       hostname.endsWith(".home.arpa") ||
       hostname.endsWith(".internal") ||
       hostname.endsWith(".lan"));
@@ -850,6 +852,9 @@ async function pinFetchTarget(
     let dispatcher = pinOptions.dispatcherCache?.get(cacheKey);
     if (dispatcher === undefined) {
       dispatcher = await options.createPinnedDispatcher(new URL(rawUrl), addresses);
+      if (dispatcher === undefined || dispatcher === null) {
+        throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${rawUrl}`);
+      }
       pinOptions.dispatcherCache?.set(cacheKey, dispatcher);
     }
     return {
@@ -971,7 +976,10 @@ function initAfterRedirectWithReplay(
   const downgradedToGet =
     status === 303 || ((status === 301 || status === 302) && method === "POST");
   if (downgradedToGet) return { init: next, reusableBody: undefined };
-  if (reusableBody && !crossOrigin) {
+  if (crossOrigin && (status === 307 || status === 308)) {
+    return { init: next, reusableBody: undefined };
+  }
+  if (reusableBody) {
     // F-2: pre-tee the untouched branch now, before it is handed to fetch.
     // Returning it with reusableBody=undefined forced the next loop
     // iteration to tee() a stream fetch had just consumed/locked, throwing
@@ -986,11 +994,9 @@ function initAfterRedirectWithReplay(
       reusableBody: second,
     };
   }
-  if (crossOrigin && (status === 307 || status === 308)) {
-    return { init: next, reusableBody: undefined };
-  }
   return { init: next, reusableBody };
 }
+
 
 /** A root/empty configured base must not nullify the pin: pin to the first
  * segment of the reference (initial/current) request path, or "/" for a

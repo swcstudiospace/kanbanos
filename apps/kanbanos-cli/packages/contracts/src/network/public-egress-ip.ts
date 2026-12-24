@@ -147,10 +147,10 @@ function getEmbeddedIpv4BlockReason(value: string): string | undefined {
     // IPv4-translated ::ffff:0:0/96 (SIIT) embeds IPv4 in the low 32 bits.
     candidates.push([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
-  // ISATAP identifier ::0:5efe:a.b.c.d only embeds an IPv4 tunnel target in
-  // link-local/site-local contexts; under a global-unicast prefix (2000::/3)
-  // the same IID is an ordinary host identifier, not ISATAP-generated.
-  if (g4 === 0 && g5 === 0x5efe && (g0 & 0xe000) !== 0x2000) {
+  // ISATAP identifier ::0:5efe:a.b.c.d embeds an IPv4 tunnel target; an
+  // overlapping transitional form (e.g. a 6to4 prefix) can carry a blocked
+  // ISATAP IPv4 even under a global-unicast prefix, so always classify it.
+  if (g4 === 0 && g5 === 0x5efe) {
     candidates.push([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]);
   }
   if (g0 === 0x2002) {
