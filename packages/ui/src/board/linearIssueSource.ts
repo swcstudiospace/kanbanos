@@ -1,6 +1,6 @@
 import { flattenLinearIssueNodes, LINEAR_ISSUE_QUERY, type TaskIssue } from "@kanbanos/shared";
-import type { TaskIssueQuery, TaskIssueSource } from "@/board/taskIssueSource.js";
-import { TrackerNotConfiguredError, type TrackerSourceDeps } from "@/board/trackers.js";
+import type { TaskIssueQuery, TaskIssueSource } from "./taskIssueSource.js";
+import { TrackerNotConfiguredError, type TrackerSourceDeps } from "./trackers.js";
 
 export const LINEAR_API_URL = "https://api.linear.app/graphql";
 
