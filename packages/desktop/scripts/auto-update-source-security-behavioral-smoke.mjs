@@ -89,7 +89,7 @@ async function settle() {
   let last = JSON.stringify(getAutoUpdaterState()); let since = Date.now();
   const deadline = Date.now() + 10000;
   while (Date.now() - since < 400) {
-    if (Date.now() > deadline) break;
+    if (Date.now() > deadline) throw new Error('settle timed out after 10s; state=' + last);
     await new Promise((d) => setTimeout(d, 50));
     const cur = JSON.stringify(getAutoUpdaterState());
     if (cur !== last) { last = cur; since = Date.now(); }
@@ -103,11 +103,14 @@ for (const m of ['present', 'switch', 'logout', 'illegal', 'throw']) {
   let checkError = null;
   try { await autoUpdater.checkForUpdates(); } catch (e) { checkError = String(e?.message ?? e); }
   await settle();
+  let downloadError = null;
+  let downloadAttempted = false;
   if ((m === 'present' || m === 'switch') && getAutoUpdaterState().kind === 'update-available') {
-    try { await downloadAvailableUpdate('smoke-wire-check'); } catch {}
+    downloadAttempted = true;
+    try { await downloadAvailableUpdate('smoke-wire-check'); } catch (e) { downloadError = String(e?.message ?? e); }
     await settle();
   }
-  scenarios.push({ mode: m, tokenCalls, checkError, state: getAutoUpdaterState().kind, wire: wire.map((w) => ({ ...w })), logs: [...globalThis.__smokeLogs], packageDownloads: wire.filter((w) => w.url.endsWith('/KanbanOS-3.19.1.AppImage')).length });
+  scenarios.push({ mode: m, tokenCalls, checkError, downloadError, downloadAttempted, state: getAutoUpdaterState().kind, wire: wire.map((w) => ({ ...w })), logs: [...globalThis.__smokeLogs], packageDownloads: wire.filter((w) => w.url.endsWith('/KanbanOS-3.19.1.AppImage')).length });
 }
 const result = {
   variant: process.env.KANBANOS_BEHAVIORAL_VARIANT,
@@ -246,6 +249,13 @@ assert.deepEqual(
 );
 assert.ok(result.init, "init snapshot must be recorded before per-scenario clearing");
 assert.equal(result.init.tokenCalls, 0, "init: credential resolver must never be consulted during initAutoUpdater");
+// F-25: init wire/log assertions below are only non-vacuous if init actually
+// issued a feed request before the snapshot (settle() now throws on deadline
+// instead of breaking silently, so the snapshot is not taken mid-flight).
+assert.ok(
+  Array.isArray(result.init.wire) && result.init.wire.filter((e) => !e.url.endsWith("/KanbanOS-3.19.1.AppImage")).length >= 1,
+  `init: must actually issue a feed request (wire=${Array.isArray(result.init.wire) ? result.init.wire.length : "missing"})`,
+);
 for (const s of [{ mode: "init", wire: result.init.wire, logs: result.init.logs }, ...result.scenarios]) {
   const wireJson = JSON.stringify(s.wire);
   // Raw header/URL values: JSON.stringify escapes control chars (e.g. the
@@ -292,6 +302,21 @@ if (variant === "appimage")
   assert.equal(result.isAppImageUpdater, true, "--appimage: real AppImageUpdater must be bound");
 for (const mode of ["present", "switch"]) {
   const scenario = result.scenarios.find((s) => s.mode === mode);
+  // F-24: surface the download error instead of swallowing it, and require
+  // the download was actually attempted from update-available — otherwise a
+  // failed download (e.g. forced updater unusable on this platform) is
+  // misattributed to state, and switch's packageDownloads===0 could pass
+  // vacuously when the guard never triggered a download.
+  assert.equal(
+    scenario.downloadAttempted,
+    true,
+    `${mode}: download must be attempted from update-available (attempted=${scenario.downloadAttempted}, state=${scenario.state})`,
+  );
+  assert.equal(
+    scenario.downloadError,
+    null,
+    `${mode}: downloadAvailableUpdate must succeed (downloadError=${scenario.downloadError}, state=${scenario.state})`,
+  );
   // The fixture pushes `state` after downloadAvailableUpdate() + settle(),
   // so a successful download leaves "update-downloaded", not the
   // pre-download "update-available" precondition it guards on.

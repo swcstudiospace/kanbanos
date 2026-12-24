@@ -142,7 +142,7 @@ describe("process provider registry runtime", () => {
       // 写入不与计时器 race（race 的失败者不会被取消，会与下一轮写同一 tmpPath 竞争），
       // 全部写入均已 await 后才进入 finally 的 dispose，不留任何在途 rename 竞争，
       // 失败时抛出最后一次等待的错误。递增 revision 保证每次重试都是新内容而非同内容重写。
-      // 重试预算 2×1.5s 观察窗 + 收尾 1s 追平窗共 4s，并给本 it 显式 10s 超时，为 finally 的 dispose 与 afterEach 清理留余量，
+      // 重试预算 2×1.5s 观察窗 + 收尾追平窗单独的 4s waitFor（timeout: 4_000）共约 7s，并给本 it 显式 15s 超时，为 finally 的 dispose 与 afterEach 清理留余量，
       // 避免诊断错误被 Vitest 默认 5s 超时吞掉。
       // 最多两次写入、每次固定 1.5s 等待窗：先写一次递增 revision 并等快照发布，
       // 仅当该写未被观察到才写第二次，避免 watcher 迟滞时每轮无条件递增+重写。
@@ -211,11 +211,11 @@ describe("process provider registry runtime", () => {
               { cause: loopError instanceof Error ? loopError : undefined },
             );
           }
-          // 未观察到本轮写入：下一轮递增 revision 重写；末轮失败由下方收尾追平窗再等 1s。
+          // 未观察到本轮写入：下一轮递增 revision 重写；末轮失败由下方收尾追平窗（单独 4s waitFor）再等。
         }
       }
-      // 收尾追平窗对两种结局都执行：已观察时立即通过，未观察时给最后一次写入额外 1s
-      // 窗（合计 1.5s+1s）才判定失败——不得在此先抛 !observed，否则该窗永不可达。
+      // 收尾追平窗对两种结局都执行：已观察时立即通过，未观察时先补一次写入再给额外
+      // 4s waitFor 窗（合计至多 2×1.5s 循环观察 + 4s 收尾 ≈7s）才判定失败——不得在此先抛 !observed，否则该窗永不可达。
       // F-3 (round-1) + F-12 (round-2): the final assertion must enforce the same
       // exact contract as the loop, not >= on a snapshot read once. Re-read the
       // file on every poll and require snapshot revision == on-disk revision at

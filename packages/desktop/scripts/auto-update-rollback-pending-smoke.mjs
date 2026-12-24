@@ -337,8 +337,20 @@ for (const scenario of scenarios) {
     // fixture sets updateFeedSource {url: feed.url}); they prove nothing
     // about GitHub-provider-specific header injection on the packaged path.
     for (const phaseResult of [A, B]) {
-      for (const entry of phaseResult.wireHeaders ?? []) {
-        for (const [k, v] of Object.entries(entry.headers ?? {})) {
+      // F-26: wire assertions must be non-vacuous — require the captured
+      // array and at least one entry with headers, instead of `?? []`
+      // letting dropped capture/serialization pass silently (as tokenCalls
+      // presence is enforced below).
+      assert.ok(
+        Array.isArray(phaseResult.wireHeaders) && phaseResult.wireHeaders.length >= 1,
+        `${scenario.name}: wireHeaders must be present and non-empty (wireHeaders=${Array.isArray(phaseResult.wireHeaders) ? phaseResult.wireHeaders.length : "missing"})`,
+      );
+      for (const entry of phaseResult.wireHeaders) {
+        assert.ok(
+          entry && typeof entry === "object" && entry.headers && typeof entry.headers === "object" && Object.keys(entry.headers).length >= 1,
+          `${scenario.name}: wireHeaders entry must carry headers (entry=${JSON.stringify(entry)})`,
+        );
+        for (const [k, v] of Object.entries(entry.headers)) {
           assert.notEqual(
             k.toLowerCase(),
             "authorization",
@@ -355,7 +367,7 @@ for (const scenario of scenarios) {
       // returning a secret, the secret must appear nowhere on this generic
       // wire and the resolver must never be consulted by this path.
       assert.equal(
-        JSON.stringify(phaseResult.wireHeaders ?? []).includes("tok-secret-wire-rollback"),
+        JSON.stringify(phaseResult.wireHeaders).includes("tok-secret-wire-rollback"),
         false,
         `${scenario.name}: configured credential never on the wire`,
       );
