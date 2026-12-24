@@ -1,6 +1,7 @@
 import {
   applyRealmEnvOverlay,
   parseRealmModeEnv,
+  realmModeEnvValue,
   resolveRealmEnvOverlay,
   stripPrototypeMutatorEnvKeys,
   stripRealmDisableEnvKeys,
@@ -90,6 +91,14 @@ export function resolveUltrathinkHostEnv(
           runtimeValue === overlay["KANBANOS_RUNTIME_ENV"];
     if (!(key === (lower === "kanbanos_realm" ? "KANBANOS_REALM" : "KANBANOS_RUNTIME_ENV") && honoured)) {
       delete result[key];
+    } else {
+      // F-4: emit the overlay's canonical value, never the raw spelling
+      // (`' Development '`): readers that do not trim/lower-case must not
+      // diverge from the honoured value.
+      result[key] =
+        lower === "kanbanos_realm"
+          ? realmModeEnvValue("read_only")
+          : overlay["KANBANOS_RUNTIME_ENV"];
     }
   }
   if (ultrathinkEnabled) {

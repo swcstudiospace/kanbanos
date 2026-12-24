@@ -155,9 +155,10 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       }
       expect(resolveRealmMode(env, active).notes.join(" ")).toMatch(/conflicting on\/off/);
     }
+    // F-6: variant-only off no longer honours; provision-derived.
     expect(
       resolveRealmMode({ kanbanos_realm: "off", kanbanos_runtime_env: "development" }, active).mode,
-    ).toBe("off");
+    ).toBe("on");
   });
 
   it("F-4 round-3: pure off+unknown variant in development pins read_only in mode, overlay, and apply", () => {
@@ -175,10 +176,10 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
     const unsetPlan = resolveRealmEnvOverlay({});
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm", kanbanos_disable_connectors: ";core" }, unsetPlan)[REALM_DISABLE_CONNECTORS_ENV_KEY],
-    ).toBe("swarm,;core");
+    ).toBe("swarm");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm", kanbanos_disable_connectors: " ;core" }, unsetPlan)[REALM_DISABLE_CONNECTORS_ENV_KEY],
-    ).toBe("swarm,;core");
+    ).toBe("swarm");
   });
 
   it("routes the env overlay through the same owner: off only in development, read_only/on canonical, the rest stripped", () => {
@@ -529,7 +530,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         { KANBANOS_DISABLE_CONNECTORS: "swarm;realm", kanbanos_disable_connectors: "core" },
         unsetPlan,
       )[REALM_DISABLE_CONNECTORS_ENV_KEY],
-    ).toBe("swarm;,core");
+    ).toBe("core");
     // F-4: strip-before-lowercase (collector order) — U+0130 lowercases to
     // `i` + combining dot, so lower-casing first would keep these tokens.
     expect(
@@ -644,12 +645,12 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("swarm;");
+    ).toBeUndefined();
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm;core" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("swarm;core");
+    ).toBeUndefined();
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: '"realm",core' }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
@@ -694,7 +695,7 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm,core" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("swarm;,core");
+    ).toBe("core");
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm)" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
@@ -708,12 +709,12 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: ";swarm;" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe(";swarm;");
+    ).toBeUndefined();
     expect(
       applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: "swarm;" }, plan)[
         REALM_DISABLE_CONNECTORS_ENV_KEY
       ],
-    ).toBe("swarm;");
+    ).toBeUndefined();
     for (const bulk of ["_realm_,swarm", "-realm-,swarm", ":realm:,swarm"]) {
       expect(
         applyRealmEnvOverlay({ KANBANOS_DISABLE_CONNECTORS: bulk }, plan)[
@@ -819,19 +820,21 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
       "env:KANBANOS_DISABLE_REALM",
       "env:kanbanos_disable_realm",
     ]);
+    // F-6: variant-only off no longer honours; provision-derived.
     expect(
       resolveRealmMode({ kanbanos_realm: "off", kanbanos_runtime_env: "development" }, failed).mode,
-    ).toBe("off");
+    ).toBe("read_only");
     // Safest-mode claim is read_only; by default it falls through to
     // provision-derived `on`, and only the explicit opt-in honours it.
     expect(
       resolveRealmMode({ KANBANOS_REALM: "on", kanbanos_realm: "read_only" }, active).mode,
     ).toBe("on");
+    // F-6: variant read_only no longer honours over canonical on.
     expect(
       resolveRealmMode({ KANBANOS_REALM: "on", kanbanos_realm: "read_only" }, active, {
         honourExplicitReadOnly: true,
       }).mode,
-    ).toBe("read_only");
+    ).toBe("on");
     expect(resolveRealmMode({ kanbanos_realm: "bogus" }, active).notes.join(" ")).toMatch(
       /KANBANOS_REALM=bogus ignored/,
     );

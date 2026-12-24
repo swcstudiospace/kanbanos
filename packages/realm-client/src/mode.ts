@@ -162,19 +162,14 @@ export function stripRealmDisableEnvKeys(result: Record<string, string | undefin
         const leadingSeparator = previousSeparator;
         previousSeparator = separator;
         if (token.length === 0) continue;
-        const subParts = token.split(";");
-        const keptSubs = subParts.filter(
-          (subToken) => subToken.length > 0 && !isRealmLikeBulkToken(subToken),
-        );
-        if (keptSubs.length === 0) continue;
-        let cleaned = keptSubs.join(";");
-        if (subParts.length > 1) {
-          const firstSub = subParts[0] ?? "";
-          if (firstSub.length === 0 || isRealmLikeBulkToken(firstSub)) cleaned = `;${cleaned}`;
-          const lastSub = subParts[subParts.length - 1] ?? "";
-          if (lastSub.length === 0 || isRealmLikeBulkToken(lastSub)) cleaned += ";";
-        }
-        keptClusters.push({ text: cleaned, clusterSeparator: separator, leadingSeparator });
+        // F-7: drop any `;`-cluster whole. Emitting `swarm;`/`;other`
+        // verbatim promotes siblings to real toggles in downstream
+        // consumers that split/trim on `;`, widening scope vs the
+        // parent's single no-op token; the cluster was one no-op token
+        // parent-side, so dropping it loses no real toggle.
+        if (token.includes(";")) continue;
+        if (isRealmLikeBulkToken(token)) continue;
+        keptClusters.push({ text: token, clusterSeparator: separator, leadingSeparator });
       }
       // No cross-key dedup (see `bulkTrailingSeparator`): tokens from every
       // bulk variant are merged verbatim, duplicates included.
@@ -395,12 +390,11 @@ export function resolveRealmMode(
   options?: { readonly honourExplicitReadOnly?: boolean },
 ): RealmModeResolution {
   const notes: string[] = [];
-  // Case-insensitive over ALL variants, via the shared safest-mode claim
-  // (same derivation as `resolveRealmEnvOverlay`), so a direct caller
-  // passing variant keys cannot diverge from the overlay plan. The
-  // unknown-value note uses the first non-empty variant value, exactly
-  // as `resolveRealmEnvOverlay` preserves it.
-  const requested = realmModeClaimFromEnv(env);
+  // F-6: only the canonical key honours `off`/`read_only` here (pre-PR
+  // contract); case-variant spellings previously read as unset must not
+  // expand the dev-only off switch. Variants still fail-close below via
+  // the on/unknown conflict checks. The overlay claim remains variant-aware.
+  const requested = parseRealmModeEnv(env[REALM_ENV_KEY]);
   if (requested === "off") {
     // F-5: an `off` claim beside any `on` variant is a conflict, and the
     // least-isolating value must not win: never honour the dev-only `off`

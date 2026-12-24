@@ -96,11 +96,11 @@ describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
     expect(
       resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "(swarm);(realm),core" }, false)
         .KANBANOS_DISABLE_CONNECTORS,
-    ).toBe("(swarm);,core");
+    ).toBe("core");
     expect(
       resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "swarm;realm,core" }, false)
         .KANBANOS_DISABLE_CONNECTORS,
-    ).toBe("swarm;,core");
+    ).toBe("core");
     expect(
       "KANBANOS_DISABLE_CONNECTORS" in
         resolveUltrathinkHostEnv({ KANBANOS_DISABLE_CONNECTORS: "realm" }, false),

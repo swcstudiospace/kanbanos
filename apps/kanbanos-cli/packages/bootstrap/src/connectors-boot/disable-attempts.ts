@@ -99,13 +99,14 @@ export function collectConnectorDisableAttempts(input: {
   }
   // Canonical spelling first so first-wins dedupe keeps the toggle-capable
   // canonical attempt when both spellings carry the same id (F-4).
-  bulkValues.sort((a, b) =>
-    a.key === "KANBANOS_DISABLE_CONNECTORS"
-      ? -1
-      : b.key === "KANBANOS_DISABLE_CONNECTORS"
-        ? 1
-        : 0,
-  );
+  // F-8: valid total order — canonical first, then (lower-cased, exact)
+  // spelling, mirroring `stripRealmDisableEnvKeys`' deterministic merge.
+  bulkValues.sort((a, b) => {
+    const rank = (k: string): number => (k === "KANBANOS_DISABLE_CONNECTORS" ? 0 : 1);
+    const la = a.key.toLowerCase();
+    const lb = b.key.toLowerCase();
+    return rank(a.key) - rank(b.key) || (la < lb ? -1 : la > lb ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  });
   for (const { key, value: bulk } of bulkValues) {
     if (bulk.trim().length === 0) continue;
     // F-4: split only on the pre-existing grammar (`,`/whitespace). `;` is
@@ -129,7 +130,12 @@ export function collectConnectorDisableAttempts(input: {
       const lowerName = name.toLowerCase();
       const matchingKeys = Object.keys(env)
         .filter((key) => key.toLowerCase() === lowerName && isTruthyEnv(env[key]))
-        .sort((a, b) => (a === name ? -1 : b === name ? 1 : 0));
+        .sort((a, b) => {
+          const rank = (k: string): number => (k === name ? 0 : 1);
+          const la = a.toLowerCase();
+          const lb = b.toLowerCase();
+          return rank(a) - rank(b) || (la < lb ? -1 : la > lb ? 1 : a < b ? -1 : a > b ? 1 : 0);
+        });
       for (const key of matchingKeys) {
         // F-4 round-2: verbatim CONNECTOR_IDS element (F-8 invariant) — toggle
         // consumers must see the same casing as every other source; audit

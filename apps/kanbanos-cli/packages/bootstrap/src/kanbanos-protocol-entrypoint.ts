@@ -546,6 +546,8 @@ function notifyPerSessionPluginDisposed(plugin: object): void {
 }
 /** Close succeeded but registry removal may still be pending (e.g. frozen array): retry removal without re-closing. */
 const closedPerSessionPlugins = new WeakSet<object>();
+/** F-5: live remove-retry timer per plugin (at most one chain); cleared on success. */
+const removeRetryTimers = new WeakMap<object, ReturnType<typeof setTimeout>>();
 const attemptedPerSessionDisposals = new WeakSet<object>();
 
 export async function disposePerSessionRealmPlugin(
@@ -607,17 +609,32 @@ export async function disposePerSessionRealmPlugin(
     return false;
   };
   const scheduleRemoveRetry = (): void => {
+    // F-5: at most one retry chain per plugin, tracked so it can be
+    // cleared on success; timers are unref'd so a frozen registry can
+    // never keep the event loop alive or splice after shutdown.
+    if (removeRetryTimers.has(plugin)) return;
     let attempts = 0;
     const retry = (): void => {
-      if (successfullyDisposedPerSessionPlugins.has(plugin)) return;
+      if (successfullyDisposedPerSessionPlugins.has(plugin)) {
+        removeRetryTimers.delete(plugin);
+        return;
+      }
       attempts++;
-      if (retryRemoveAfterClose()) return;
-      // F-8 round-3: retry timers stay ref'd (like `awaitBounded`) so
-      // Node cannot exit before a frozen-registry removal retry runs;
-      // the retry is bounded (5 attempts), so it cannot hang shutdown.
-      if (attempts < 5) setTimeout(retry, 10);
+      if (retryRemoveAfterClose()) {
+        removeRetryTimers.delete(plugin);
+        return;
+      }
+      if (attempts < 5) {
+        const timer = setTimeout(retry, 10);
+        timer.unref();
+        removeRetryTimers.set(plugin, timer);
+      } else {
+        removeRetryTimers.delete(plugin);
+      }
     };
-    setTimeout(retry, 10);
+    const timer = setTimeout(retry, 10);
+    timer.unref();
+    removeRetryTimers.set(plugin, timer);
   };
   // WeakMap/WeakSet keys must be objects: a primitive/null plugin would
   // throw TypeError on the tracking calls below. Fail closed (report,
@@ -1157,7 +1174,9 @@ export function bindPerSessionRealmPluginToAppClose(input: {
     }
     try {
       const handler = (): void => {
-        unregisterFallbackDisposal();
+        // F-9: `beforeExit` cannot await async close — do not unregister
+        // up-front (that gave false coverage while disposal was killed
+        // mid-close); unregister only once disposal settles below.
         // Already disposed/removed by an earlier path: never re-close or
         // re-report for an already-disposed plugin.
         let stillRegistered = true;
@@ -1169,7 +1188,7 @@ export function bindPerSessionRealmPluginToAppClose(input: {
         if (!stillRegistered) return;
         void disposePerSessionRealmPlugin(input.sessionRealmPlugins, input.plugin, input.onError, {
           closeTimeoutMs: input.closeTimeoutMs ?? 1000,
-        }).catch(() => undefined);
+        }).catch(() => undefined).finally(() => unregisterFallbackDisposal());
       };
       fallbackHandler = handler;
       try {

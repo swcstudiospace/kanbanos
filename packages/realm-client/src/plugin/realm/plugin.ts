@@ -127,12 +127,10 @@ export class RealmPlugin {
         ...(options.realmCliPath === undefined ? {} : { realmCliPath: options.realmCliPath }),
         ...(options.realmCommand === undefined ? {} : { realmCommand: options.realmCommand }),
         ...(options.nodeCommand === undefined ? {} : { nodeCommand: options.nodeCommand }),
-        // F-10 round-3: pass the caller's LIVE env record to the
-        // transport (omitting `env` lets it default to live
-        // `process.env` at spawn time, as before), while `mode()` above
-        // uses only the creation snapshot. Post-creation mutations by
-        // the embedder are thus seen by spawns but never change mode().
-        ...(options.env === undefined ? {} : { env: options.env }),
+        // F-10: pass the creation snapshot (same record `mode()` uses),
+        // never the caller's live record, so post-creation mutation
+        // cannot change spawned child env without `mode()` reflecting it.
+        { env: { ...this.#realmEnv } },
         ...(options.settleTimeoutMs === undefined
           ? {}
           : { settleTimeoutMs: options.settleTimeoutMs }),
