@@ -34,22 +34,14 @@ export function resetAttemptBudgets(
   };
 }
 
-/** Budgets survive only an interrupted hold. A legitimately running/pending
- * snapshot resumed or retried in-process is not interrupted, so it gets
- * fresh budgets instead of immediately re-pausing on its first error. */
+/** Budgets survive an interrupted hold and an unheld in-flight snapshot (crash
+ * after the scheduler persisted streaks but before the paused snapshot). */
 export function shouldPreserveAttemptBudgets(snapshot: ExpertWorkflowRunSnapshot): boolean {
-  return snapshot.failure?.code === "interrupted";
-}
-
-function canonicalSnapshotStringify(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalSnapshotStringify).join(",")}]`;
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, v]) => v !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalSnapshotStringify(v)}`).join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
+  return (
+    snapshot.failure?.code === "interrupted" ||
+    snapshot.status === "running" ||
+    snapshot.status === "pending"
+  );
 }
 
 export function prepareSnapshotForRetry(
@@ -186,6 +178,10 @@ export async function holdInterruptedWorkflowRuns(input: {
       status: "paused" as const,
       updatedAt: timestamp,
     };
+    // Append graph records and the event before the paused snapshot: a crash
+    // in between leaves the run running/pending, so the next startup re-holds
+    // it (repairing any missing records) instead of skipping a paused run
+    // with its pause records lost. The snapshot write is the commit point.
     const event: WorkflowEvent = {
       kind: snapshot.kind,
       message: failure.message,
@@ -195,25 +191,6 @@ export async function holdInterruptedWorkflowRuns(input: {
       timestamp,
       type: "workflow_paused",
     };
-    // Commit point first: compare-and-swap against the exact snapshot read,
-    // so a live peer that updated the run in the meantime wins and is not
-    // clobbered to paused. Audit records/events are appended only after a
-    // successful commit, so a losing CAS leaves no orphan records for a run
-    // that was never held. Stores without CAS fall back to an immediate
-    // re-read + canonical full-value comparison just before the write.
-    let committed: boolean;
-    if (store.writeSnapshotIfUnchanged) {
-      committed = await store.writeSnapshotIfUnchanged(snapshot, held);
-    } else {
-      const fresh = await store.readRun(run.runId);
-      committed = Boolean(
-        fresh &&
-        canonicalSnapshotStringify(fresh) === canonicalSnapshotStringify(snapshot) &&
-        (fresh.status === "running" || fresh.status === "pending"),
-      );
-      if (committed) await store.writeSnapshot(held);
-    }
-    if (!committed) continue;
     if (!alreadyAudited) {
       for (const change of repair.nodeChanges) {
         await store.appendGraphRecord(run.runId, {
@@ -228,6 +205,23 @@ export async function holdInterruptedWorkflowRuns(input: {
       }
       await store.appendEvent(event);
     }
+    // Commit point: compare-and-swap against the exact snapshot read, so a
+    // live peer that updated the run in the meantime wins and is not
+    // clobbered to paused. Stores without CAS fall back to an immediate
+    // re-read + full-value comparison just before the write.
+    let committed: boolean;
+    if (store.writeSnapshotIfUnchanged) {
+      committed = await store.writeSnapshotIfUnchanged(snapshot, held);
+    } else {
+      const fresh = await store.readRun(run.runId);
+      committed = Boolean(
+        fresh &&
+        JSON.stringify(fresh) === JSON.stringify(snapshot) &&
+        (fresh.status === "running" || fresh.status === "pending"),
+      );
+      if (committed) await store.writeSnapshot(held);
+    }
+    if (!committed) continue;
     // Notification is best-effort: a throwing app handler must not poison
     // the caller (e.g. a facade caching this promise) nor skip later runs.
     try {

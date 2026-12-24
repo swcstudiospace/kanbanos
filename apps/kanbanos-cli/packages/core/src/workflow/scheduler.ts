@@ -276,34 +276,8 @@ function mergeSettledOutcomes(
     }
     const collections = [...(merged.graph.collections ?? [])];
     const collById = new Map(collections.map((c) => [c.collectionId, c]));
-    const baseCollById = new Map((base.graph.collections ?? []).map((c) => [c.collectionId, c]));
     for (const c of s.graph.collections ?? []) {
-      const existing = collById.get(c.collectionId);
-      if (!existing) { collById.set(c.collectionId, c); collections.push(c); continue; }
-      // Shared collection mutated concurrently: merge this outcome's delta
-      // over base into merged instead of discarding it. Arrays union,
-      // counters add their delta over base, scalars take the later
-      // outcome's value when it changed the field vs base.
-      const baseColl = baseCollById.get(c.collectionId);
-      const mergedColl: typeof existing = { ...existing };
-      for (const key of ["nodeIds", "analyzedNodeIds"] as const) {
-        const union = [...(existing[key] ?? [])];
-        for (const id of c[key] ?? []) if (!union.includes(id)) union.push(id);
-        if (union.length || c[key] !== undefined || existing[key] !== undefined) mergedColl[key] = union;
-      }
-      for (const key of ["errorCount", "plannerRuns"] as const) {
-        if (c[key] === undefined && existing[key] === undefined) continue;
-        mergedColl[key] = baseColl
-          ? Math.max(0, (existing[key] ?? 0) + ((c[key] ?? 0) - (baseColl[key] ?? 0)))
-          : Math.max(existing[key] ?? 0, c[key] ?? 0);
-      }
-      for (const [key, value] of Object.entries(c)) {
-        if (key === "nodeIds" || key === "analyzedNodeIds" || key === "errorCount" || key === "plannerRuns") continue;
-        const baseValue = baseColl ? (baseColl as Record<string, unknown>)[key] : undefined;
-        if (value !== undefined && value !== baseValue) (mergedColl as Record<string, unknown>)[key] = value;
-      }
-      collById.set(c.collectionId, mergedColl);
-      collections[collections.indexOf(existing)] = mergedColl;
+      if (!collById.has(c.collectionId)) { collById.set(c.collectionId, c); collections.push(c); }
     }
     merged = {
       ...merged,
