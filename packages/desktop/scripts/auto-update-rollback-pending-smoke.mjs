@@ -347,7 +347,11 @@ for (const scenario of scenarios) {
       );
       for (const entry of phaseResult.wireHeaders) {
         assert.ok(
-          entry && typeof entry === "object" && entry.headers && typeof entry.headers === "object" && Object.keys(entry.headers).length >= 1,
+          entry &&
+            typeof entry === "object" &&
+            entry.headers &&
+            typeof entry.headers === "object" &&
+            Object.keys(entry.headers).length >= 1,
           `${scenario.name}: wireHeaders entry must carry headers (entry=${JSON.stringify(entry)})`,
         );
         for (const [k, v] of Object.entries(entry.headers)) {

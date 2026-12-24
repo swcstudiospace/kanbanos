@@ -83,7 +83,17 @@ describe("Windows shell command quoting", () => {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
     expect(quoteArgsForWindowsShell(["C:\\dir\\"])).toEqual(["C:\\dir\\"]);
-    for (const bad of ["C:\\Tools%PATH%\\x", "%TEMP%\\x", "!PATH!\\x", "%VAR:~0,1%\\x", "a`b", "%my-var%\\x", "%my.var%\\x", "!my-var!\\x", "!my.var!\\x"]) {
+    for (const bad of [
+      "C:\\Tools%PATH%\\x",
+      "%TEMP%\\x",
+      "!PATH!\\x",
+      "%VAR:~0,1%\\x",
+      "a`b",
+      "%my-var%\\x",
+      "%my.var%\\x",
+      "!my-var!\\x",
+      "!my.var!\\x",
+    ]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     // F-11 (round-2): parenthesised var names and space-bearing
@@ -747,22 +757,44 @@ describe("F-9/F-10/F-11 regression", () => {
 describe("F-15: generic bare commands keep their pre-trust spawn contract", () => {
   it("bare generic .exe fails closed without trusted where/trusted root; absolute generic .exe must pass trusted-root check (F-11/F-15)", () => {
     expect(() => resolveWindowsShellSpawn("node.exe", { env: {} })).toThrow(/refusing|where/);
-    expect(() => resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} })).toThrow(/untrusted|refusing/);
-    expect(() => resolveWindowsShellSpawn("C:\\Temp\\evil\\node.exe", { env: {} })).toThrow(/untrusted|refusing/);
+    expect(() => resolveWindowsShellSpawn("C:\\Tools\\node.exe", { env: {} })).toThrow(
+      /untrusted|refusing/,
+    );
+    expect(() => resolveWindowsShellSpawn("C:\\Temp\\evil\\node.exe", { env: {} })).toThrow(
+      /untrusted|refusing/,
+    );
   });
   it("F-12: generic Program Files layouts (Git/node deeper, any child) trusted; pnpm strictness unchanged", () => {
     const e = { ProgramFiles: "C:\\Program Files", SystemDrive: "C:" };
     const id = (p: string) => p;
     const node = "C:\\Program Files\\nodejs\\node.exe";
-    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\Git\\cmd\\git.exe", e, node, id, ["git.exe"])).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\Git\\mingw64\\bin\\git.exe", e, node, id, ["git.exe"])).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\sub\\node.exe", e, node, id, ["node.exe"])).toBe(true);
-    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\git.exe", e, node, id, ["git.exe"])).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\node.exe", e, node, id, ["node.exe"])).toBe(false);
-    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\Git\\cmd\\pnpm.cmd", e, node, id)).toBe(false);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Program Files\\Git\\cmd\\git.exe", e, node, id, ["git.exe"]),
+    ).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Program Files\\Git\\mingw64\\bin\\git.exe", e, node, id, [
+        "git.exe",
+      ]),
+    ).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Program Files\\nodejs\\sub\\node.exe", e, node, id, [
+        "node.exe",
+      ]),
+    ).toBe(true);
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\git.exe", e, node, id, ["git.exe"])).toBe(
+      false,
+    );
+    expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\node.exe", e, node, id, ["node.exe"])).toBe(
+      false,
+    );
+    expect(isTrustedWindowsPnpmPath("C:\\Program Files\\Git\\cmd\\pnpm.cmd", e, node, id)).toBe(
+      false,
+    );
   });
   it("bare generic .cmd/.bat and bare names fail closed as untrusted shell commands", () => {
-    expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(/untrusted|refusing/);
+    expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(
+      /untrusted|refusing/,
+    );
     // 裸 exe 名走通用 fail-closed 拒绝（信息不含 where），与 F-11 断言风格一致。
     expect(() => resolveWindowsShellSpawn("git", { env: {} })).toThrow(/untrusted|refusing/);
   });

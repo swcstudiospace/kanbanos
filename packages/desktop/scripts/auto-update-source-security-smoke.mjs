@@ -55,32 +55,70 @@ function findMatchingBrace(s, open) {
   let lastSig = "";
   let lastWord = "";
   const regexAllowed = () =>
-    lastSig === "" || "(,=:[!&|?{;*%<>^~".includes(lastSig) ||
-    ["return", "typeof", "case", "delete", "void", "in", "of", "instanceof", "new", "yield", "await"].includes(lastWord);
+    lastSig === "" ||
+    "(,=:[!&|?{;*%<>^~".includes(lastSig) ||
+    [
+      "return",
+      "typeof",
+      "case",
+      "delete",
+      "void",
+      "in",
+      "of",
+      "instanceof",
+      "new",
+      "yield",
+      "await",
+    ].includes(lastWord);
   for (let i = open; i < s.length; i++) {
     const c = s[i];
     const n = s[i + 1] ?? "";
-    if (c === "/" && n === "/") { const e = s.indexOf("\n", i); i = e < 0 ? s.length : e; continue; }
-    if (c === "/" && n === "*") { const e = s.indexOf("*/", i + 2); i = e < 0 ? s.length : e + 1; continue; }
+    if (c === "/" && n === "/") {
+      const e = s.indexOf("\n", i);
+      i = e < 0 ? s.length : e;
+      continue;
+    }
+    if (c === "/" && n === "*") {
+      const e = s.indexOf("*/", i + 2);
+      i = e < 0 ? s.length : e + 1;
+      continue;
+    }
     if (c === "'" || c === '"') {
       i++;
-      while (i < s.length && s[i] !== c && s[i] !== "\n") { if (s[i] === "\\") i++; i++; }
-      lastSig = c; lastWord = ""; continue;
+      while (i < s.length && s[i] !== c && s[i] !== "\n") {
+        if (s[i] === "\\") i++;
+        i++;
+      }
+      lastSig = c;
+      lastWord = "";
+      continue;
     }
     if (c === "`") {
       i++;
       while (i < s.length) {
-        if (s[i] === "\\") { i += 2; continue; }
+        if (s[i] === "\\") {
+          i += 2;
+          continue;
+        }
         if (s[i] === "`") break;
-        if (s[i] === "$" && s[i + 1] === "{") { i = findMatchingBrace(s, i + 1); continue; }
+        if (s[i] === "$" && s[i + 1] === "{") {
+          i = findMatchingBrace(s, i + 1);
+          continue;
+        }
         i++;
       }
-      lastSig = "`"; lastWord = ""; continue;
+      lastSig = "`";
+      lastWord = "";
+      continue;
     }
     if (c === "/" && regexAllowed()) {
-      i++; let inClass = false;
+      i++;
+      let inClass = false;
       while (i < s.length) {
-        if (s[i] === "\\") { i += 2; continue; }
+        if (s[i] === "\\") {
+          i += 2;
+          continue;
+        }
         if (s[i] === "[") inClass = true;
         else if (s[i] === "]") inClass = false;
         else if (s[i] === "/" && !inClass) break;
@@ -88,11 +126,20 @@ function findMatchingBrace(s, open) {
         i++;
       }
       while (i < s.length && /[a-z]/i.test(s[i])) i++;
-      i--; lastSig = "/"; lastWord = ""; continue;
+      i--;
+      lastSig = "/";
+      lastWord = "";
+      continue;
     }
     if (c === "{") depth++;
-    else if (c === "}") { depth--; if (depth === 0) return i + 1; }
-    if (!/\s/.test(c)) { lastSig = c; lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : ""; }
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+    if (!/\s/.test(c)) {
+      lastSig = c;
+      lastWord = /[A-Za-z0-9_$]/.test(c) ? lastWord + c : "";
+    }
   }
   return -1;
 }
@@ -103,7 +150,11 @@ for (const synthetic of [
   "function f(){ let q = {k:1} / 2; return {}; }",
 ]) {
   const synEnd = findMatchingBrace(synthetic, synthetic.indexOf("{"));
-  assert.equal(synEnd, synthetic.length, "findMatchingBrace must not treat division after ++/} as regex start");
+  assert.equal(
+    synEnd,
+    synthetic.length,
+    "findMatchingBrace must not treat division after ++/} as regex start",
+  );
 }
 let providerEnd = findMatchingBrace(src, bodyOpen);
 assert.ok(providerEnd > bodyOpen, "applyGitHubUpdateProvider body must be bounded");
@@ -210,12 +261,25 @@ function boundedBody(name) {
 const resolverBody = boundedBody("function resolveUpdateFeedSourceFromStartupConfig");
 assert.ok(
   resolverBody.indexOf("if (app.isPackaged) return undefined;") >= 0 &&
-    resolverBody.indexOf("if (app.isPackaged) return undefined;") < resolverBody.indexOf("readSwitchValue(argv"),
+    resolverBody.indexOf("if (app.isPackaged) return undefined;") <
+      resolverBody.indexOf("readSwitchValue(argv"),
   "F-35: packaged resolver must bail before argv/env handling",
 );
-assert.match(resolverBody, /env\[UPDATE_FEED_URL_ENV\]\?\.trim\(\)/, "F-35: unpackaged env fallback must feed the result");
-assert.match(boundedBody("function readSwitchValue"), /if \(arg === "--"\) break;/, "F-35: -- delimiter break must be in readSwitchValue body");
-assert.match(providerBody, /const devFeedUrl = app\.isPackaged \? undefined : options\.updateFeedSource\?\.url\.trim\(\);[\s\S]*?if \(devFeedUrl\) \{[\s\S]*?autoUpdater\.setFeedURL\(\{\s*provider: "generic"/, "F-35: isPackaged ternary must gate the generic setFeedURL branch");
+assert.match(
+  resolverBody,
+  /env\[UPDATE_FEED_URL_ENV\]\?\.trim\(\)/,
+  "F-35: unpackaged env fallback must feed the result",
+);
+assert.match(
+  boundedBody("function readSwitchValue"),
+  /if \(arg === "--"\) break;/,
+  "F-35: -- delimiter break must be in readSwitchValue body",
+);
+assert.match(
+  providerBody,
+  /const devFeedUrl = app\.isPackaged \? undefined : options\.updateFeedSource\?\.url\.trim\(\);[\s\S]*?if \(devFeedUrl\) \{[\s\S]*?autoUpdater\.setFeedURL\(\{\s*provider: "generic"/,
+  "F-35: isPackaged ternary must gate the generic setFeedURL branch",
+);
 // F-34: brace-bounded install-time verification (not only the override line):
 // native valid/invalid, retryable-unavailable-only PowerShell fallback on the
 // same path, empty-signer invalid, and verify -> prepare -> install ordering.
@@ -228,16 +292,30 @@ for (const needle of [
   "readWindowsAuthenticodeSignature(installerPath)",
   "INVALID_POWERSHELL_SIGNATURE_STATUSES.has(status)",
 ])
-  assert.ok(verifyBody.includes(needle), `F-34: verifyWindowsUpdateInstaller must contain ${needle}`);
+  assert.ok(
+    verifyBody.includes(needle),
+    `F-34: verifyWindowsUpdateInstaller must contain ${needle}`,
+  );
 assert.ok(
-  verifyBody.indexOf("RETRYABLE_NATIVE_TRUST_CODES.has(result.code)") < verifyBody.indexOf("trying Windows PowerShell signature verification once"),
+  verifyBody.indexOf("RETRYABLE_NATIVE_TRUST_CODES.has(result.code)") <
+    verifyBody.indexOf("trying Windows PowerShell signature verification once"),
   "F-34: PowerShell fallback only after native retryable-unavailable",
 );
-assert.match(boundedBody("function checkedSigner"), /subject\.trim\(\) \? null : "invalid"/, "F-34: empty signer must be invalid");
+assert.match(
+  boundedBody("function checkedSigner"),
+  /subject\.trim\(\) \? null : "invalid"/,
+  "F-34: empty signer must be invalid",
+);
 const installBody = boundedBody("async function quitAndInstallUpdate");
 const vIdx = installBody.indexOf("await verifyWindowsUpdateInstaller(installerPath)");
 const prepIdx = installBody.indexOf("await onBeforeQuitAndInstall?.()");
 const installIdx = installBody.indexOf("autoUpdater.quitAndInstall(");
-assert.ok(vIdx >= 0 && prepIdx > vIdx && installIdx > prepIdx, "F-34: ordering must be verify -> prepare (onBeforeQuitAndInstall) -> quitAndInstall");
-assert.ok(installBody.includes('reportInstallVerificationFailure(failure ?? "unavailable"'), "F-34: verification failure must block install");
+assert.ok(
+  vIdx >= 0 && prepIdx > vIdx && installIdx > prepIdx,
+  "F-34: ordering must be verify -> prepare (onBeforeQuitAndInstall) -> quitAndInstall",
+);
+assert.ok(
+  installBody.includes('reportInstallVerificationFailure(failure ?? "unavailable"'),
+  "F-34: verification failure must block install",
+);
 console.log(`PASS auto-update-source-security-smoke (${variant})`);

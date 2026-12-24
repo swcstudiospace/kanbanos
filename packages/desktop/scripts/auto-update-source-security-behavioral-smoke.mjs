@@ -249,12 +249,17 @@ assert.deepEqual(
   "all login scenarios must run",
 );
 assert.ok(result.init, "init snapshot must be recorded before per-scenario clearing");
-assert.equal(result.init.tokenCalls, 0, "init: credential resolver must never be consulted during initAutoUpdater");
+assert.equal(
+  result.init.tokenCalls,
+  0,
+  "init: credential resolver must never be consulted during initAutoUpdater",
+);
 // F-25: init wire/log assertions below are only non-vacuous if init actually
 // issued a feed request before the snapshot (settle() now throws on deadline
 // instead of breaking silently, so the snapshot is not taken mid-flight).
 assert.ok(
-  Array.isArray(result.init.wire) && result.init.wire.filter((e) => !e.url.endsWith("/KanbanOS-3.19.1.AppImage")).length >= 1,
+  Array.isArray(result.init.wire) &&
+    result.init.wire.filter((e) => !e.url.endsWith("/KanbanOS-3.19.1.AppImage")).length >= 1,
   `init: must actually issue a feed request (wire=${Array.isArray(result.init.wire) ? result.init.wire.length : "missing"})`,
 );
 // F-36: log-leak checks are vacuous unless capture actually recorded logs,
@@ -262,11 +267,25 @@ assert.ok(
 const runtimeLog = await readFile(resolve(root, "runtime.log"), "utf8").catch(() => output);
 assert.ok(runtimeLog.length > 0, "runtime.log/Electron stdout must be non-empty");
 for (const secret of SECRETS) {
-  assert.equal(runtimeLog.includes(secret), false, "secret must not leak to runtime.log/Electron stdout");
-  assert.equal(runtimeLog.includes(JSON.stringify(secret).slice(1, -1)), false, "secret (escaped) must not leak to runtime.log");
+  assert.equal(
+    runtimeLog.includes(secret),
+    false,
+    "secret must not leak to runtime.log/Electron stdout",
+  );
+  assert.equal(
+    runtimeLog.includes(JSON.stringify(secret).slice(1, -1)),
+    false,
+    "secret (escaped) must not leak to runtime.log",
+  );
 }
-for (const s of [{ mode: "init", wire: result.init.wire, logs: result.init.logs }, ...result.scenarios]) {
-  assert.ok(Array.isArray(s.logs) && s.logs.length >= 1 && s.logs.join("\n").length > 0, `${s.mode}: captured logs must be non-empty`);
+for (const s of [
+  { mode: "init", wire: result.init.wire, logs: result.init.logs },
+  ...result.scenarios,
+]) {
+  assert.ok(
+    Array.isArray(s.logs) && s.logs.length >= 1 && s.logs.join("\n").length > 0,
+    `${s.mode}: captured logs must be non-empty`,
+  );
   const wireJson = JSON.stringify(s.wire);
   // Raw header/URL values: JSON.stringify escapes control chars (e.g. the
   // illegal secret's U+0001 becomes \\u0001), so includes(rawSecret) on
@@ -278,9 +297,17 @@ for (const s of [{ mode: "init", wire: result.init.wire, logs: result.init.logs 
     const escaped = JSON.stringify(secret).slice(1, -1);
     assert.equal(rawWire.includes(secret), false, `${s.mode}: secret must not reach the wire`);
     assert.equal(wireJson.includes(secret), false, `${s.mode}: secret must not reach the wire`);
-    assert.equal(wireJson.includes(escaped), false, `${s.mode}: secret (JSON-escaped) must not reach the wire`);
+    assert.equal(
+      wireJson.includes(escaped),
+      false,
+      `${s.mode}: secret (JSON-escaped) must not reach the wire`,
+    );
     assert.equal(logJson.includes(secret), false, `${s.mode}: secret must not leak to logs`);
-    assert.equal(logJson.includes(escaped), false, `${s.mode}: secret (escaped) must not leak to logs`);
+    assert.equal(
+      logJson.includes(escaped),
+      false,
+      `${s.mode}: secret (escaped) must not leak to logs`,
+    );
   }
   for (const entry of s.wire) {
     assert.equal(
@@ -302,11 +329,22 @@ for (const s of [{ mode: "init", wire: result.init.wire, logs: result.init.logs 
 }
 for (const s of result.scenarios) {
   assert.equal(s.tokenCalls, 0, `${s.mode}: credential resolver must never be consulted`);
-  assert.equal(s.checkError, null, `${s.mode}: checkForUpdates must succeed so no-token assertions are non-vacuous (checkError=${s.checkError}, state=${s.state})`);
+  assert.equal(
+    s.checkError,
+    null,
+    `${s.mode}: checkForUpdates must succeed so no-token assertions are non-vacuous (checkError=${s.checkError}, state=${s.state})`,
+  );
   const feedRequests = s.wire.filter((e) => !e.url.endsWith("/KanbanOS-3.19.1.AppImage")).length;
-  assert.ok(feedRequests >= 1, `${s.mode}: check must actually issue a feed request (feedRequests=${feedRequests}, wire=${s.wire.length})`);
+  assert.ok(
+    feedRequests >= 1,
+    `${s.mode}: check must actually issue a feed request (feedRequests=${feedRequests}, wire=${s.wire.length})`,
+  );
   if (s.mode === "logout" || s.mode === "illegal" || s.mode === "throw")
-    assert.equal(s.state, "update-available", `${s.mode}: check must reach update-available (state=${s.state})`);
+    assert.equal(
+      s.state,
+      "update-available",
+      `${s.mode}: check must reach update-available (state=${s.state})`,
+    );
 }
 if (variant === "appimage")
   assert.equal(result.isAppImageUpdater, true, "--appimage: real AppImageUpdater must be bound");
@@ -375,8 +413,7 @@ if (variant === "nsis") {
       false,
       "--nsis on win32 (unpackaged): must not claim the packaged async () => null override was installed",
     );
-  }
-  else
+  } else
     console.log(
       `SKIP nsis runtime signature verification on ${result.platform} packaged-win32 acceptance`,
     );
