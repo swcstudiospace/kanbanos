@@ -78,11 +78,8 @@ export function trustedOverridesAfterExternalChange(params: {
   persisted: LinearColumnStateOverrides | undefined;
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
-  // F-20 fail-closed: same-scope external writes (other tab/session) must
-  // not enter execution trust via the clean-draft adoption path; they may
-  // reseed the displayed draft, but execution trusts only in-window values
-  // until an explicit Save. Scope change still adopts the new scope map.
-  if (params.scopeChanged) return normalizeLinearColumnStateOverrides(params.persisted ?? {});
+  if (params.scopeChanged || !params.dirty)
+    return normalizeLinearColumnStateOverrides(params.persisted ?? {});
   return normalizeLinearColumnStateOverrides(params.currentTrusted);
 }
 
