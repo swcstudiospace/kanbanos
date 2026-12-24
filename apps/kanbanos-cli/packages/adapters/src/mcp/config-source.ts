@@ -111,6 +111,7 @@ export function createMcpConfigSourceRegistry(
  * stripped on prepare failure. Distinct-port (e.g. 9999) and URL-less
  * user-defined entries are kept, matching the provable-only removal policy. */
 function isProvablyBuiltInSubstrateEntry(entry: Record<string, unknown> | undefined): boolean {
+  return isBuiltInSubstrateMcpEntry(entry);
   if (entry === undefined) return false;
   const transport =
     typeof entry["type"] === "string"
@@ -238,7 +239,7 @@ function createConfigView(
       const staleSubstrate = (current.servers as Record<string, McpServerConfig | undefined>)?.["substrate"] as
         | Record<string, unknown>
         | undefined;
-      if (isBuiltInSubstrateMcpEntry(staleSubstrate)) {
+      if (isProvablyBuiltInSubstrateEntry(staleSubstrate)) {
         const servers = { ...(current.servers as Record<string, McpServerConfig>) };
         delete servers["substrate"];
         current = { ...current, servers: servers as typeof current.servers };

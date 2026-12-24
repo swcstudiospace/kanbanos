@@ -16,7 +16,11 @@ import {
   type SubstrateAttachState,
   type SubstrateMcpEntry,
 } from "./substrate-attach.js";
-// Canonical predicate parity: @kanbanos/shared/substrate-mcp-entry (adapters import it; logic below mirrors it exactly — any-host 7410, URL-less http config evictable, provable-only live check).
+// Canonical substrate discrimination: @kanbanos/shared/substrate-mcp-entry (single source for connectors and adapters).
+import {
+  isBuiltInSubstrateMcpEntry as canonicalIsBuiltInSubstrateMcpEntry,
+  isProvablyLiveSubstrateMcpEntry as canonicalIsProvablyLiveSubstrateMcpEntry,
+} from "@kanbanos/shared/substrate-mcp-entry";
 
 export const SUBSTRATE_DEFAULT_URL = "http://127.0.0.1:7410/";
 /** Responder-identity header/value a genuine Substrate must present before any bearer is sent (F-11). */
@@ -1016,6 +1020,7 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
  * without a URL, non-stdio transport cannot prove distinctness, so it is evictable.
  */
 export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
+  return canonicalIsBuiltInSubstrateMcpEntry(value);
   if (value === null || typeof value !== "object") return false;
   const entry = value as Record<string, unknown>;
   // F-2 (one predicate everywhere): stdio first — a stdio entry can never be the
@@ -1057,13 +1062,7 @@ export function isBuiltInSubstrateMcpEntry(value: unknown): boolean {
 
 /** F-4: provable-only live check — URL-less projections are never provably live. */
 export function isProvablyLiveSubstrateMcpEntry(value: unknown): boolean {
-  if (value === null || typeof value !== "object") return false;
-  const entry = value as Record<string, unknown>;
-  const t = typeof entry["type"] === "string" ? entry["type"] : typeof entry["transport"] === "string" ? entry["transport"] : undefined;
-  if (t !== undefined && t.toLowerCase() === "stdio") return false;
-  const url = typeof entry["url"] === "string" ? entry["url"] : typeof entry["serverUrl"] === "string" ? entry["serverUrl"] : undefined;
-  if (url === undefined) return false;
-  try { const p = new URL(url); return (p.protocol === "http:" || p.protocol === "https:") && p.port === "7410"; } catch { return url.includes("7410"); }
+  return canonicalIsProvablyLiveSubstrateMcpEntry(value);
 }
 
 export function removeSubstrateMcpEntry<T extends { readonly type: string }>(

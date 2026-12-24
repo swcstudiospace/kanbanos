@@ -35,6 +35,9 @@ export async function createAppMcpConfigurationSource(input: {
     includeMissing: true,
   });
   const userPath = options.skipUserConfig ? undefined : configResult.sources.user.path;
+  let prepareCache:
+    | { servers: unknown; pluginServers: unknown; enabled: unknown; substrateEnabled: unknown; computerUse: unknown; explicit: unknown; result: ReturnType<typeof resolveEffectiveMcpConfiguration> }
+    | undefined;
   const paths = projectPaths.map((ref) => ref.path);
   // MCP 的既有专用优先级是 user 覆盖 project，与配置来源标记无关。
   if (userPath) paths.push(userPath);
@@ -67,9 +70,7 @@ export async function createAppMcpConfigurationSource(input: {
           : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
       const computerUse = input.runtimeFeatures?.computerUse === true;
       const explicit = options.runtimeConfig?.mcp;
-      const cache = (prepare as unknown as { _cache?: unknown })._cache as
-        | { servers: unknown; pluginServers: unknown; enabled: unknown; substrateEnabled: unknown; computerUse: unknown; explicit: unknown; result: ReturnType<typeof resolveEffectiveMcpConfiguration> }
-        | undefined;
+      const cache = prepareCache;
       let effective: ReturnType<typeof resolveEffectiveMcpConfiguration>;
       if (cache && cache.servers === servers && cache.pluginServers === pluginServers && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicit === explicit) {
         effective = cache.result;
@@ -78,7 +79,7 @@ export async function createAppMcpConfigurationSource(input: {
           enabled, servers, pluginServers, explicit,
           builtInServers: input.builtInMcpServers, computerUse, substrateEnabled,
         });
-        (prepare as unknown as { _cache?: unknown })._cache = { servers, pluginServers, enabled, substrateEnabled, computerUse, explicit, result: effective };
+        prepareCache = { servers, pluginServers, enabled, substrateEnabled, computerUse, explicit, result: effective };
       }
       const broker =
         effective.mcp.servers.node_repl?.type === "stdio"
