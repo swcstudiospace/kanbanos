@@ -204,7 +204,9 @@ export function updateSessionTargetStatus(
       input.expectedUpdatedAt ?? null,
       input.expectedUpdatedAt ?? null,
     );
-  if (result.changes === 0) return readSessionTarget(db, { sessionID: input.sessionID });
+  // No-write contract: a guard miss (or missing row) returns null so callers
+  // treating non-null as "write landed" are not misled by the current row.
+  if (result.changes === 0) return null;
   touchSessionForTarget(db, input.sessionID, now);
   return mustReadTarget(db, input.sessionID);
 }

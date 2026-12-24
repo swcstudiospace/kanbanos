@@ -190,7 +190,8 @@ interface ScriptWorkflowReconcileDeps {
 // Per-process guard: orphan reconciliation is only safe before this process drives any run
 // for the session, so a later runtime construction for the same session/store must not re-run
 // it and falsely pause a live in-flight run. Keyed by store so independent stores still reconcile.
-const reconciledSessionsByStore = new WeakMap<object, Set<string>>();
+// Stores the in-flight promise (not a visited flag) so concurrent constructors await the same pass.
+const reconciledSessionsByStore = new WeakMap<object, Map<string, Promise<void>>>();
 
 /**
  * Holds this session's script runs that an exited process left non-terminal: the run becomes
@@ -202,14 +203,15 @@ export async function reconcileOrphanScriptWorkflowRuns(
 ): Promise<void> {
   const { logger, sessionId, sessionStore } = deps;
   if (!isScriptWorkflowStore(sessionStore)) return;
-  let reconciled = reconciledSessionsByStore.get(sessionStore);
-  if (!reconciled) {
-    reconciled = new Set<string>();
-    reconciledSessionsByStore.set(sessionStore, reconciled);
+  let bySession = reconciledSessionsByStore.get(sessionStore);
+  if (!bySession) {
+    bySession = new Map<string, Promise<void>>();
+    reconciledSessionsByStore.set(sessionStore, bySession);
   }
-  if (reconciled.has(sessionId)) return;
-  reconciled.add(sessionId);
-  try {
+  const existing = bySession.get(sessionId);
+  if (existing) return existing;
+  const promise = (async () => {
+    try {
     const runs = await sessionStore.listScriptWorkflowRuns({
       parentSessionId: sessionId,
       statuses: ["pending", "running"],
@@ -245,12 +247,15 @@ export async function reconcileOrphanScriptWorkflowRuns(
         runId: run.id,
       });
     }
-  } catch (error) {
-    reconciled.delete(sessionId);
-    logger?.warn("Script workflow orphan run reconciliation failed", {
-      errorMessage: error instanceof Error ? error.message : String(error),
-      event: "workflow.run.reconcile_failed",
-      module: "bootstrap.app",
-    });
-  }
+    } catch (error) {
+      bySession.delete(sessionId);
+      logger?.warn("Script workflow orphan run reconciliation failed", {
+        errorMessage: error instanceof Error ? error.message : String(error),
+        event: "workflow.run.reconcile_failed",
+        module: "bootstrap.app",
+      });
+    }
+  })();
+  bySession.set(sessionId, promise);
+  return promise;
 }
