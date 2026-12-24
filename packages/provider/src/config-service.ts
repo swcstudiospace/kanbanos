@@ -206,8 +206,9 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
   // embeds a blocked relay in g1,g2 and a public ISATAP tail in g6,g7), so
   // classify every applicable embedding instead of returning on the first branch.
   const embeddedClassifications = classifications;
-  // ISATAP identifier ::0:5efe:a.b.c.d under any prefix.
-  if (g4 === 0 && g5 === 0x5efe) {
+  // ISATAP identifier ::0:5efe:a.b.c.d only in non-global-unicast contexts;
+  // under 2000::/3 the same IID is an ordinary host identifier.
+  if (g4 === 0 && g5 === 0x5efe && (g0 & 0xe000) !== 0x2000) {
     embeddedClassifications.push(classifyIpv4Octets([g6 >> 8, g6 & 255, g7 >> 8, g7 & 255]));
   }
   // NAT64 well-known 64:ff9b::/96 embeds the IPv4 target in the low 32 bits;
@@ -444,7 +445,10 @@ export interface ProviderFetchOptions {
    * addresses so the connection is pinned to them (F-70); a DNS name
    * fetched without returned addresses fails closed.
    */
-  readonly assertDestination?: (url: URL) => Promise<PinnedAddress[] | void> | PinnedAddress[] | void;
+  readonly assertDestination?: (
+    url: URL,
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<PinnedAddress[] | void> | PinnedAddress[] | void;
   /**
    * F-2: configured local base path (e.g. "/v1" from the provider baseURL).
    * Local redirects — and the initial local request when set — must stay
@@ -526,34 +530,53 @@ function normalizeProviderInit(
   }
   if (init.bodyUsed) throw new Error("供应商请求 body 已被消费");
   const merged = new Request(url, init);
-  const extra = merged as Request & { priority?: string; window?: unknown };
   let reusableBody: ReadableStream<Uint8Array> | undefined;
-  let body: unknown = merged.body ?? undefined;
+  let request: Request = merged;
+  const body: unknown = merged.body ?? undefined;
   if (body instanceof ReadableStream && merged.method !== "GET" && merged.method !== "HEAD") {
     const [first, second] = (body as ReadableStream<Uint8Array>).tee();
-    body = first;
     reusableBody = second;
+    request = new Request(merged, {
+      body: first,
+      duplex: "half",
+    } as RequestInit & { duplex: "half" });
   }
-  return {
-    init: {
-      method: merged.method,
-      headers: merged.headers,
-      signal: merged.signal,
-      redirect: merged.redirect,
-      mode: merged.mode,
-      credentials: merged.credentials,
-      cache: merged.cache,
-      integrity: merged.integrity,
-      keepalive: merged.keepalive,
-      referrerPolicy: merged.referrerPolicy,
-      referrer: merged.referrer,
-      ...(extra.priority ? { priority: extra.priority } : {}),
-      ...(extra.window !== undefined ? { window: extra.window } : {}),
-      body: body as BodyInit | null,
-      ...(reusableBody ? { duplex: "half" } : {}),
-    } as RequestInit & { duplex?: "half"; window?: unknown; priority?: string },
-    reusableBody,
+  // Preserve extension fields a Request may carry (scheduler/duplex/custom)
+  // instead of whitelisting them away; the merged Request itself is passed
+  // to fetch so body types (FormData/Blob/…) and unknown fields survive.
+  const extra = merged as Request & { scheduler?: unknown; duplex?: unknown };
+  const target = request as Request & { scheduler?: unknown; duplex?: unknown };
+  if (extra.scheduler !== undefined) target.scheduler = extra.scheduler;
+  if (reusableBody) target.duplex = "half";
+  else if (extra.duplex !== undefined) target.duplex = extra.duplex;
+  return { init: request as unknown as RequestInit, reusableBody };
+}
+
+/** Apply init overrides without flattening a Request: rebuild via the
+ * Request constructor (preserving body/unknown fields) and re-attach any
+ * dispatcher offset, which undici reads from the init object itself. */
+function withInitOverrides(
+  init: RequestInit,
+  overrides: RequestInit & { dispatcher?: unknown },
+): RequestInit {
+  if (typeof Request === "undefined" || !(init instanceof Request)) {
+    return { ...init, ...overrides } as RequestInit;
+  }
+  const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
+  const requestInit: RequestInit & { duplex?: string } = { ...overrides };
+  if (overrides.body instanceof ReadableStream) requestInit.duplex = "half";
+  const request = new Request(init, requestInit) as Request & {
+    dispatcher?: unknown;
+    scheduler?: unknown;
+    duplex?: unknown;
   };
+  const source = init as Request & { scheduler?: unknown; duplex?: unknown };
+  if (source.scheduler !== undefined) request.scheduler = source.scheduler;
+  if (requestInit.duplex) request.duplex = requestInit.duplex;
+  else if (source.duplex !== undefined) request.duplex = source.duplex;
+  if (dispatcher !== undefined) request.dispatcher = dispatcher;
+  if (overrides.dispatcher !== undefined) request.dispatcher = overrides.dispatcher;
+  return request as unknown as RequestInit;
 }
 
 /**
@@ -609,7 +632,17 @@ function deferPinnedDispatcherCloseUntilBodyDone(
     cleanup();
     return response;
   }
-  const reader = response.body.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = response.body.getReader();
+  } catch {
+    // Body already locked (caller holds a reader / tee'd it): returning the
+    // original response is the only safe option; close eagerly (undici
+    // close is graceful and drains in-flight sockets) rather than fail a
+    // successful fetch.
+    cleanup();
+    return response;
+  }
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
@@ -634,11 +667,22 @@ function deferPinnedDispatcherCloseUntilBodyDone(
       }
     },
   });
-  return new Response(stream, {
+  const wrapped = new Response(stream, {
     status: response.status,
     statusText: response.statusText,
     headers: response.headers,
   });
+  for (const key of ["url", "redirected", "type"] as const) {
+    try {
+      const value = (response as unknown as Record<string, unknown>)[key];
+      if (value !== undefined) {
+        Object.defineProperty(wrapped, key, { value, configurable: true });
+      }
+    } catch {
+      // Best-effort metadata preservation.
+    }
+  }
+  return wrapped;
 }
 
 async function pinFetchTarget(
@@ -653,7 +697,14 @@ async function pinFetchTarget(
 ): Promise<{ url: string; init: RequestInit; dispatcher?: unknown }> {
   const parsed = new URL(rawUrl);
   const hostname = stripHostDecorations(parsed.hostname);
-  if (isIpLiteralHost(hostname) || hostname === "localhost") {
+  // Bare localhost under requireLocalAddresses must be resolved and
+  // re-classified like any DNS name (a rebound localhost resolving
+  // off-loopback must fail closed); under requirePublic it always fails.
+  const localhostAsDnsName = hostname === "localhost" && pinOptions.requireLocalAddresses;
+  if (hostname === "localhost" && pinOptions.requirePublicAddresses) {
+    throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+  }
+  if ((isIpLiteralHost(hostname) || hostname === "localhost") && !localhostAsDnsName) {
     // F-1: literal IPs are already pinned, but a non-local fetch must still
     // refuse a literal loopback/private/blocked address here (defense in
     // depth beyond assertNotBlockedBaseUrl on the URL string).
@@ -683,7 +734,9 @@ async function pinFetchTarget(
     }
     return { url: rawUrl, init };
   }
-  const addresses = options.assertDestination ? await options.assertDestination(new URL(rawUrl)) : undefined;
+  const addresses = options.assertDestination
+    ? await options.assertDestination(new URL(rawUrl), { signal: init.signal ?? undefined })
+    : undefined;
   if (!addresses || addresses.length === 0) {
     throw new Error(`供应商请求 DNS 未钉住校验地址: ${rawUrl}`);
   }
@@ -723,17 +776,36 @@ async function pinFetchTarget(
     return {
       url: rawUrl,
       dispatcher,
-      init: { ...init, dispatcher } as RequestInit & { dispatcher: unknown },
+      init: withInitOverrides(init, { dispatcher } as RequestInit & { dispatcher: unknown }),
     };
   }
   if (parsed.protocol === "https:") {
     throw new Error(`供应商请求 HTTPS DNS 钉住需要 dispatcher 以保留 TLS SNI: ${rawUrl}`);
   }
   const first = addresses[0] as PinnedAddress;
+  parsed.username = "";
+  parsed.password = "";
   parsed.hostname = first.address.includes(":") ? `[${first.address}]` : first.address;
+  // Re-classify the rewritten literal host (bracket-stripped) before dispatch.
+  {
+    const rewritten = stripHostDecorations(new URL(parsed.toString()).hostname);
+    const isV6 = rewritten.includes(":");
+    const probe = isV6
+      ? parseIpv6Groups(rewritten.split("%")[0] ?? rewritten)
+      : parseIpv4Groups(rewritten);
+    if (!probe) throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    const classification = isV6 ? classifyIpv6Groups(probe) : classifyIpv4Octets(probe);
+    if (classification === "blocked") throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    if (pinOptions.requirePublicAddresses && classification !== "other") {
+      throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    }
+    if (pinOptions.requireLocalAddresses && classification !== "local") {
+      throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
+    }
+  }
   const headers = new Headers(init.headers);
   if (!headers.has("host")) headers.set("host", new URL(rawUrl).host);
-  return { url: parsed.toString(), init: { ...init, headers } };
+  return { url: parsed.toString(), init: withInitOverrides(init, { headers }) };
 }
 
 export function isPublicProviderBaseUrl(value: string): boolean {
@@ -750,12 +822,12 @@ export function isPublicProviderBaseUrl(value: string): boolean {
 const SENSITIVE_HEADER = /^(authorization|proxy-authorization|cookie)$|api[-_]?key|auth[-_]?token|access[-_]?token/i;
 
 function stripSensitiveHeaders(init: RequestInit): RequestInit {
-  if (!init.headers) return { ...init };
+  if (!init.headers) return init;
   const headers = new Headers(init.headers);
   for (const name of [...headers.keys()]) {
     if (SENSITIVE_HEADER.test(name)) headers.delete(name);
   }
-  return { ...init, headers };
+  return withInitOverrides(init, { headers });
 }
 
 function nextInitAfterRedirect(
@@ -763,13 +835,16 @@ function nextInitAfterRedirect(
   status: number,
   crossOrigin: boolean,
 ): RequestInit {
-  let next = crossOrigin ? stripSensitiveHeaders(currentInit) : { ...currentInit };
-  // F-57: never forward the body to a different origin on 307/308.
-  if (crossOrigin && (status === 307 || status === 308)) next = { ...next, body: undefined };
+  let next = crossOrigin ? stripSensitiveHeaders(currentInit) : currentInit;
   const method = currentInit.method?.toUpperCase();
+  const overrides: RequestInit = {};
+  // F-57: never forward the body to a different origin on 307/308.
+  if (crossOrigin && (status === 307 || status === 308)) overrides.body = undefined;
   if (status === 303 || ((status === 301 || status === 302) && method === "POST")) {
-    next = { ...next, method: "GET", body: undefined };
+    overrides.method = "GET";
+    overrides.body = undefined;
   }
+  if (Object.keys(overrides).length > 0) next = withInitOverrides(next, overrides);
   return next;
 }
 
@@ -795,7 +870,7 @@ function teeReusableStreamBody(
     ReadableStream<Uint8Array>,
   ];
   return {
-    init: { ...init, body: first, duplex: "half" } as RequestInit & { duplex: "half" },
+    init: withInitOverrides(init, { body: first }),
     reusableBody: second,
   };
 }
@@ -828,9 +903,7 @@ function initAfterRedirectWithReplay(
       ReadableStream<Uint8Array>,
     ];
     return {
-      init: { ...next, body: first, duplex: "half" } as RequestInit & {
-        duplex: "half";
-      },
+      init: withInitOverrides(next, { body: first }),
       reusableBody: second,
     };
   }
@@ -928,7 +1001,7 @@ export async function fetchLocalProviderUrl(
         dispatcherCache,
       });
       return finish(
-        await dispatchFetch(pinned.url, { ...pinned.init, redirect: redirectMode }, options),
+        await dispatchFetch(pinned.url, withInitOverrides(pinned.init, { redirect: redirectMode }), options),
       );
     }
     let current = url;

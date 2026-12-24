@@ -147,7 +147,6 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       "https://[2002:a9fe:a9fe::]/v1",
       "https://[2002:a9fe:a9fe:0:0:5efe:808:808]/v1",
       "https://[2002:808:808:0:0:5efe:a9fe:a9fe]/v1",
-      "https://[2001:db8::5efe:7f00:1]/v1",
       "https://[fe80::5efe:808:808]/v1",
       "https://[ff00::5efe:808:808]/v1",
       "https://[0100::5efe:808:808]/v1",

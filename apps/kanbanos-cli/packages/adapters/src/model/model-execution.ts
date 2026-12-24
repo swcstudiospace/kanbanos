@@ -358,6 +358,9 @@ export class AiSdkModelExecution {
       let configuredOrigin: string | undefined;
       let configuredBasePathValue: string | undefined;
       const trimmedBaseUrl = providerConfig.baseURL?.trim() ?? "";
+      // Fail closed: without a configured baseURL there is no origin to pin
+      // against, so an SDK-built URL must not be trusted on its own.
+      if (!trimmedBaseUrl) throw new Error("供应商 baseURL 未配置");
       if (trimmedBaseUrl) {
         try {
           assertValidLocalBaseUrl(trimmedBaseUrl);
@@ -409,17 +412,34 @@ export class AiSdkModelExecution {
         throw new Error(`供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
       const assertDestination = isLocal
-        ? async (target: URL) => {
+        ? async (target: URL, destinationOptions?: { signal?: AbortSignal }) => {
             const dns = await import("node:dns/promises");
-            return dns.lookup(target.hostname, { all: true, verbatim: true });
+            const hopSignal = destinationOptions?.signal ?? signal;
+            if (hopSignal?.aborted) throw hopSignal.reason instanceof Error ? hopSignal.reason : new Error("HTTP request was cancelled");
+            return dns.lookup(target.hostname, {
+              all: true,
+              verbatim: true,
+              signal: hopSignal,
+            } as Parameters<typeof dns.lookup>[1]);
           }
-        : async (target: URL) => {
+        : async (target: URL, destinationOptions?: { signal?: AbortSignal }) => {
             const { assertPublicEgressDestination, defaultPublicDnsLookup } =
               await import("../http/public-egress-policy.js");
             return assertPublicEgressDestination(target, defaultPublicDnsLookup(), {
-              signal: signal ?? undefined,
+              signal: destinationOptions?.signal ?? signal ?? undefined,
             });
           };
+      // Single undici module object per request: dispatcher Agent and
+      // pinnedFetch must come from the same undici instance.
+      let undiciPromise: Promise<{
+        Agent: new (options: unknown) => unknown;
+        fetch: (input: string, init?: RequestInit) => Promise<Response>;
+      }> | undefined;
+      const loadUndici = () =>
+        (undiciPromise ??= import("undici" as string) as Promise<{
+          Agent: new (options: unknown) => unknown;
+          fetch: (input: string, init?: RequestInit) => Promise<Response>;
+        }>);
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
         assertDestination,
         ...(isLocal
@@ -429,9 +449,7 @@ export class AiSdkModelExecution {
               // the validated addresses, keeping the original hostname for
               // TLS SNI/certificate verification and virtual-host routing.
               createPinnedDispatcher: async (_target: URL, addresses: readonly { address: string; family: number }[]) => {
-                const undici = (await import("undici" as string)) as {
-                  Agent: new (options: unknown) => unknown;
-                };
+                const undici = await loadUndici();
                 const pinned = addresses.map((entry) => ({
                   address: entry.address,
                   family: entry.family,
@@ -456,9 +474,7 @@ export class AiSdkModelExecution {
               },
               // F-5: undici fetch honors `dispatcher`; global spec fetch may drop it.
               pinnedFetch: async (pinnedUrl: string, pinnedInit: RequestInit) => {
-                const undici = (await import("undici" as string)) as {
-                  fetch: (input: string, init?: RequestInit) => Promise<Response>;
-                };
+                const undici = await loadUndici();
                 return undici.fetch(pinnedUrl, pinnedInit);
               },
             }),
