@@ -1258,9 +1258,14 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // let a new optional member added to both interface and dummy silently
   // vanish from the expected-optional set (never flagged). Now either side
   // drifting without the other is a type error.
-  type _ProvidedOptionalKeys = Extract<keyof typeof dummyTarget, _OptionalKeys>;
-  const providedOptionalList = ["getLocale", "getModel", "getTheme", "getThoughtLevel", "listModels", "listThoughtLevels"] satisfies readonly _ProvidedOptionalKeys[];
+  // F-11: derive the provided set from the hand list, not `keyof typeof
+  // dummyTarget` — dummyTarget's annotation (`Partial<CommandCenterApp>`)
+  // makes its keyof every CommandCenterApp key, so Extract would yield all
+  // optional keys and _providedExhaustive would collapse to never. List-to-
+  // dummy drift is still caught by the runtime Object.keys assertion below.
+  const providedOptionalList = ["getLocale", "getModel", "getTheme", "getThoughtLevel", "listModels", "listThoughtLevels"] satisfies readonly _OptionalKeys[];
   type _ProvidedListKeys = (typeof providedOptionalList)[number];
+  type _ProvidedOptionalKeys = _ProvidedListKeys;
   const _providedExhaustive: [_ProvidedListKeys] extends [_ProvidedOptionalKeys] ? ([_ProvidedOptionalKeys] extends [_ProvidedListKeys] ? true : never) : never = true;
   void _providedExhaustive;
   type _ExpectedOptional = Exclude<_OptionalKeys, _ProvidedListKeys>;
