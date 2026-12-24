@@ -14,11 +14,16 @@ import type { ExpertWorkflowRetryOptions } from "./types.js";
 export function resetAttemptBudgets(
   snapshot: ExpertWorkflowRunSnapshot,
 ): ExpertWorkflowRunSnapshot {
-  // Drop critic evidence entirely: a zeroed entry would keep a stale verdict
-  // (e.g. "fail" with 0 iterations) that no judgement produced.
   return {
     ...snapshot,
-    critics: undefined,
+    critics:
+      snapshot.critics &&
+      Object.fromEntries(
+        Object.entries(snapshot.critics).map(([phase, critic]) => [
+          phase,
+          { ...critic, iterations: 0 },
+        ]),
+      ),
     errorStreaks: undefined,
   };
 }
@@ -132,18 +137,14 @@ export async function holdInterruptedWorkflowRuns(input: {
       recoverable: true,
       retryable: true,
     };
-    const held = {
+    await store.writeSnapshot({
       ...repair.snapshot,
       failure,
       pauseReason: failure.message,
       recoveryActions: workflowRecoveryActions(failure),
-      status: "paused" as const,
+      status: "paused",
       updatedAt: timestamp,
-    };
-    // Append graph records and the event before the paused snapshot: a crash
-    // in between leaves the run running/pending, so the next startup re-holds
-    // it (repairing any missing records) instead of skipping a paused run
-    // with its pause records lost. The snapshot write is the commit point.
+    });
     for (const change of repair.nodeChanges) {
       await store.appendGraphRecord(run.runId, {
         nodeId: change.nodeId,
@@ -164,7 +165,6 @@ export async function holdInterruptedWorkflowRuns(input: {
       type: "workflow_paused",
     };
     await store.appendEvent(event);
-    await store.writeSnapshot(held);
     await input.onWorkflowEvent?.(event);
     heldRunIds.push(run.runId);
   }

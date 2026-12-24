@@ -10,6 +10,7 @@ import {
   seedGraphFromPhaseArtifact,
   updateNodePromptsFromPhaseArtifact,
 } from "./graph-artifacts.js";
+import { resetAttemptBudgets } from "./retry-state.js";
 import { compactWorkflowPayload, lifecyclePayload } from "./runtime-context.js";
 import type { ExpertWorkflowRuntimeContext } from "./runtime-context.js";
 import { runPhase } from "./phase-runner.js";
@@ -85,23 +86,11 @@ export async function continueRun(
       traceId: snapshot.traceId,
     };
   } catch (error) {
-    const stored =
+    const latest =
       (await ctx.store.readRun(
         snapshot.runId,
         options.abortSignal?.aborted ? undefined : { signal: options.abortSignal },
       )) ?? snapshot;
-    // A scheduler pause throws instead of returning its snapshot; carry the
-    // streaks it persisted on the error so this write cannot clobber them
-    // with the pre-scheduler snapshot's stale/undefined value.
-    const schedulerSnapshot = (error as { snapshot?: ExpertWorkflowRunSnapshot } | null)?.snapshot;
-    const latest =
-      schedulerSnapshot?.runId === stored.runId
-        ? {
-            ...stored,
-            critics: schedulerSnapshot.critics ?? stored.critics,
-            errorStreaks: schedulerSnapshot.errorStreaks ?? stored.errorStreaks,
-          }
-        : stored;
     const errorMessage = error instanceof Error ? error.message : String(error);
     if (options.abortSignal?.aborted) {
       if (latest.status === "cancelled") {
@@ -199,10 +188,8 @@ function pauseRunForFailure(
 ): ExpertWorkflowRunSnapshot {
   const activity = latestWorkflowActivity(snapshot);
   const failure = workflowFailureFromError(error, message, activity);
-  // Entering a hold preserves attempt budgets; leaving a (non-interrupted)
-  // hold via resume/retry grants fresh budgets there. Resetting here would
-  // wipe a budget preserved across an interruption that fails again at once.
-  return ctx.updateSnapshot(snapshot, {
+  // Leaving a hold is an explicit resume or retry, which gets fresh attempt budgets.
+  return ctx.updateSnapshot(resetAttemptBudgets(snapshot), {
     failure,
     pauseReason: failure.message,
     recoveryActions: workflowRecoveryActions(failure),

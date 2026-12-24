@@ -640,14 +640,14 @@ describe("ExpertWorkflowRuntime", () => {
     });
     phases.length = 0;
 
-    // Leaving this failure hold grants a fresh budget, so the persisted
-    // streak is reset on resume and exec runs again. An interrupted hold
-    // would instead keep the streak (see the critic-budget test above).
+    const thresholdHold = await runtime.resume({ cwd: "/repo", runId: "wf_streak" });
+
+    expect(thresholdHold.status).toBe("paused");
+    expect(phases).not.toContain("exec");
+
     const completed = await runtime.resume({ cwd: "/repo", runId: "wf_streak" });
 
     expect(completed.status).toBe("completed");
-    expect(phases).toContain("exec");
-    expect(completed.snapshot?.errorStreaks?.exec ?? 0).toBeLessThan(3);
   });
 
   it("pauses failed child sessions and retries with a new linked session", async () => {

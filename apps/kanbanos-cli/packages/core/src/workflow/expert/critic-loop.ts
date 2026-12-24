@@ -69,10 +69,8 @@ export async function runFinalCriticLoop(
       signal: options.abortSignal,
     });
 
-    // Persist the fail verdict before reopening, and each reopen increment as
-    // it lands, so a crash mid-loop cannot restart the critic/reopen budgets.
+    // The verdict, node reopenings and phase resets land in one snapshot write.
     current = recordCriticVerdict(current, definition.phase, iteration, "fail");
-    await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
     if (reopenProposals.length === 0) {
       return await holdCriticPhase(
         ctx,
@@ -95,7 +93,6 @@ export async function runFinalCriticLoop(
       );
       if (!reopen) continue;
       current = reopen.snapshot;
-      await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
       reopened.push({ proposal, reopenAttempts: reopen.reopenAttempts });
     }
 

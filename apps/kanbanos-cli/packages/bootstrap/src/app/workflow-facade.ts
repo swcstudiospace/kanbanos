@@ -94,13 +94,7 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
       event: "workflow.run.reconcile_failed",
       module: "bootstrap.app",
     });
-    // Do not swallow: awaiters must fail rather than proceed on unheld runs.
-    throw error;
   });
-  // Every facade method funnels through workflowRuntimeForLookup /
-  // createStartInput / listWorkflowRuns (and resolveWorkflowDefinition below),
-  // each of which awaits this promise before touching runs.
-  interruptedRunsHeld.catch(() => {});
   const workflowAgentRunner: WorkflowAgentRunner = {
     run: async (request) => {
       await deps.prepareUserExecutionBoundary({ traceContext: request.traceContext });
@@ -161,7 +155,6 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
     definitionId?: string;
     workflowKind?: string;
   }): Promise<WorkflowDefinition> => {
-    await interruptedRunsHeld;
     const requestedKind = input?.workflowKind ?? builtInExpertWorkflowDefinition.kind;
     const requestedDefinitionId = input?.definitionId;
     if (!requestedDefinitionId && requestedKind === builtInExpertWorkflowDefinition.kind) {
