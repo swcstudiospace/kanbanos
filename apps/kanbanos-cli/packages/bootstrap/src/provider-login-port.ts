@@ -2,7 +2,7 @@
 // 共享凭据库（凭据只写凭据库，不进结果、日志或错误信息）。
 // 规格：specs/provider-onboarding.md。
 import { existsSync } from "node:fs";
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -339,7 +339,7 @@ export async function validateGoogleVertexCredentialEntry(fields: {
   }
   const pathLike =
     !/[\u0000-\u001f\u007f]/.test(adcPath) &&
-    (adcPath.startsWith("/") || adcPath.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(adcPath) || /^~[\\/]/.test(adcPath) || adcPath === "~");
+    (adcPath.startsWith("/") || adcPath.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(adcPath) || /^~[\\/]/.test(adcPath));
   if (!pathLike) {
     throw new ProtocolRequestError(-32602, "Google Vertex ADC path must be an absolute path under your home or temp directory");
   }
@@ -357,6 +357,10 @@ export async function validateGoogleVertexCredentialEntry(fields: {
   );
   if (!roots.some((root) => isUnderRoot(real, root))) {
     throw new ProtocolRequestError(-32602, "Google Vertex ADC path must be under your home or temp directory");
+  }
+  const st = await stat(real).catch(() => undefined);
+  if (st === undefined || !st.isFile()) {
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file not found");
   }
 }
 

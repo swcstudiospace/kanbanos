@@ -627,7 +627,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       (TOOL_ITEM_TYPES.has(typeOf(item)) || isRecord(item["functionCall"]) || isRecord(item["function_result"]) || isRecord(item["functionResult"])));
   if (choiceNone || (!hasAdvertisedTools && !hasToolHistory)) return undefined;
   let changed = false;
-  const KEEP_PAYLOAD_KEYS = new Set(["functionCall", "functionResponse", "functionRequest", "function_result", "functionResult", "arguments", "result", "output"]);
+  const KEEP_PAYLOAD_KEYS = new Set(["functionCall", "functionResponse", "functionRequest", "function_result", "functionResult"]);
   const dropSignatures = (node: Record<string, unknown>): void => {
     for (const key of ["thoughtSignature", "signature", "thought_signature"]) {
       if (key in node) { delete node[key]; changed = true; }
@@ -637,7 +637,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
   // `changed` flag: once an earlier part flips `changed`, comparing against
   // it would miss later parts/items whose text was blanked.
   const blankedNodes = new Set<Record<string, unknown>>();
-  const blankTextIn = (node: unknown, preserveSignatures = false): boolean => {
+  const blankTextIn = (node: unknown): boolean => {
     if (typeof node === "string") return false; // bare strings are blanked by their parent container below
     if (Array.isArray(node)) {
       let blanked = false;
@@ -646,7 +646,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // text/summary/content and the explicit model-parts loops below
       // blank bare strings, where the array's meaning is known.
       for (let i = 0; i < node.length; i += 1) {
-        if (blankTextIn(node[i], preserveSignatures)) blanked = true;
+        if (blankTextIn(node[i])) blanked = true;
       }
       return blanked;
     }
@@ -664,14 +664,14 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     }
     for (const [key, value] of Object.entries(node)) {
       if (KEEP_PAYLOAD_KEYS.has(key)) continue;
-      if (blankTextIn(value, preserveSignatures)) blanked = true;
+      if (blankTextIn(value)) blanked = true;
     }
     // Drop the signature when this node's (non-kept-payload) text was blanked,
     // even if the node also carries a kept tool payload: that signature may
     // attest to the blanked text. A pure kept functionCall/tool part has no
     // blanked text, so its signature (required by Gemini) is untouched here.
     if (blanked) blankedNodes.add(node);
-    if (blanked && !preserveSignatures) dropSignatures(node);
+    if (blanked) dropSignatures(node);
     return blanked;
   };
   // A blanked model unit (content/item) also drops signatures on nodes in its
@@ -1625,6 +1625,11 @@ async function readFetchRequestText(
   throw new Error(`${label} request body is missing; refusing to send an empty request`);
 }
 
+function hasKiroToolUseMarker(frame: KiroFrame): boolean {
+  if (/tooluse/i.test(frame.eventType) || /tool_use/i.test(frame.eventType)) return true;
+  return ["toolUse", "tool_use", "toolUseEvent"].some((k) => k in frame.payload && frame.payload[k] !== undefined);
+}
+
 export function createKiroFetch(
   underlying: typeof fetch,
   options: {
@@ -1757,7 +1762,7 @@ export function createKiroFetch(
                 if (typeof content === "string" && content.length > 0) {
                   pendingText.push(content);
                 }
-              } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
+              } else if (hasKiroToolUseMarker(frame) && !toolsDisabled) {
                 throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
               } else if (frame.eventType === "metadataEvent") {
                 seenMetadataEvent = true;
@@ -1791,7 +1796,7 @@ export function createKiroFetch(
       if (frame.eventType === "assistantResponseEvent") {
         const content = frame.payload["content"];
         if (typeof content === "string") text += content;
-      } else if (frame.eventType === "toolUseEvent" && !toolsDisabled) {
+      } else if (hasKiroToolUseMarker(frame) && !toolsDisabled) {
         throw new Error("Kiro toolUseEvent frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
       } else if (frame.eventType === "metadataEvent") {
         seenMetadataEvent = true;

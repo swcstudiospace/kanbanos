@@ -386,7 +386,7 @@ export class AiSdkModelExecution {
           providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
           apiKey &&
           isGitLabComBaseUrl(providerConfig.baseURL)
-            ? createGitLabDuoFetch(createAnthropicCompatFetch(strippedFetch), strippedFetch, apiKey)
+            ? createGitLabDuoFetch(createAnthropicCompatFetch(strippedFetch), requestTransport, apiKey)
             : createAnthropicCompatFetch(
                 createDestinationPinnedFetch(optionFetch, stripAnthropicAssistantTextForToolsEnabled, {
                   label: "Anthropic Messages",
@@ -821,7 +821,8 @@ const OPENAI_RESPONSES_CANONICAL_ORIGINS = [
 ] as const;
 const GOOGLE_CANONICAL_ORIGINS = ["https://generativelanguage.googleapis.com", "https://opencode.ai"] as const;
 const OPENAI_COMPATIBLE_CANONICAL_ORIGINS = [
-  "https://api.openai.com", "https://openrouter.ai", "https://api.z.ai", "https://open.bigmodel.cn",
+  "https://api.openai.com", "https://api.deepseek.com", "https://api.moonshot.cn", "https://api.moonshot.ai",
+  "https://api.minimax.io", "https://api.minimaxi.com", "https://api.stepfun.com", "https://openrouter.ai", "https://api.z.ai", "https://open.bigmodel.cn",
   "https://api.kimi.com", "https://api.kimi.ai", "https://dashscope-intl.aliyuncs.com",
   "https://coding.dashscope.aliyuncs.com", "https://token-plan.cn-beijing.maas.aliyuncs.com",
   "https://tokenhub.tencentmaas.com", "https://tokenhub-intl.tencentmaas.com", "https://api.siliconflow.cn",
@@ -890,7 +891,7 @@ export function createDestinationPinnedFetch(
     if (rawPin) {
       let pin: URL;
       try { pin = new URL(rawPin); } catch { throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`); }
-      if (pin.protocol !== "https:" || pin.username !== "" || pin.password !== "" || pin.search !== "" || pin.hash !== "" || pathnameHasEncodedDotSegment(pin.pathname)) {
+      if ((pin.protocol !== "https:" && !(pin.protocol === "http:" && isOllamaLoopbackHost(pin.hostname))) || pin.username !== "" || pin.password !== "" || pin.search !== "" || pin.hash !== "" || pathnameHasEncodedDotSegment(pin.pathname)) {
         throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`);
       }
       envPinOrigin = pin.origin;
@@ -911,7 +912,7 @@ export function createDestinationPinnedFetch(
     // only on the configured side) must still match the request origin.
     const normalizedOrigin = (u: URL): string => {
       const host = u.hostname.endsWith(".") ? u.hostname.slice(0, -1) : u.hostname;
-      const hostname = u.hostname.startsWith("[") ? `[${host}]` : host;
+      const hostname = host;
       return `${u.protocol}//${hostname}${u.port !== "" ? `:${u.port}` : ""}`;
     };
     // F-17: key every origin comparison (multi-tenant sets, env pin,
@@ -923,7 +924,7 @@ export function createDestinationPinnedFetch(
     if (options.expectedBaseUrl !== undefined) {
       let expected: URL;
       try { expected = new URL(options.expectedBaseUrl); } catch { throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`); }
-      if (expected.protocol !== "https:" || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
+      if ((expected.protocol !== "https:" && !(expected.protocol === "http:" && isOllamaLoopbackHost(expected.hostname))) || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
         throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`);
       }
       expectedOrigin = normalizedOrigin(expected);
@@ -975,7 +976,7 @@ export function createDestinationPinnedFetch(
     // Plain http is refused outright (no TLS peer authentication); a
     // configured http loopback endpoint no longer admits by construction
     // (F-20) — operators pin such endpoints via the https env pin.
-    const schemeOk = parsed.protocol === "https:";
+    const schemeOk = parsed.protocol === "https:" || (parsed.protocol === "http:" && isOllamaLoopbackHost(parsed.hostname));
     // F-14: when an env pin is set it is EXCLUSIVE — canonical membership
     // no longer admits a different origin beside the pin — and the
     // request must stay under the pin's canonical path prefix.
@@ -1010,7 +1011,7 @@ export function createDestinationPinnedFetch(
           // admits — a configured baseUrl (origin + path prefix) must be
           // present and match exactly, so an omitted baseUrl (SDK default
           // or imported config) cannot admit a canonical-looking origin.
-          : isCanonicalOrigin && expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath);
+          : expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath);
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }
@@ -1026,6 +1027,15 @@ export function createAssistantTextStripFetch(
   strip: (raw: string) => string | undefined,
 ): typeof fetch {
   return async (input, init) => {
+    // F-33: non-replayable / non-JSON bodies (FormData, ReadableStream in
+    // init, other unsupported shapes) cannot carry stripper-domain JSON
+    // assistant text; forward them unchanged instead of throwing.
+    const initBody = init?.body;
+    if (initBody !== undefined && initBody !== null && typeof initBody !== "string" &&
+      !(initBody instanceof URLSearchParams) && !(initBody instanceof ArrayBuffer) &&
+      !ArrayBuffer.isView(initBody) && !(typeof Blob !== "undefined" && initBody instanceof Blob)) {
+      return underlying(input, init);
+    }
     // Fail closed on any read error (including readOllamaRequestText's
     // explicit unsupported-body throw for FormData etc.): forwarding the
     // original input/init unchanged would send prior assistant text intact
@@ -1038,6 +1048,9 @@ export function createAssistantTextStripFetch(
       rawBody = await readOllamaRequestText(input, init);
       strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
     } catch (error) { throw error; }
+    // F-33: no-op passthrough — forward the original input/init unchanged
+    // (no redirect override, no content-length deletion, no body replay).
+    if (strippedBody === undefined) return underlying(input, init);
     // F-32: the consumed stream may live on the Request itself (read via
     // clone().text() above), not only in init.body — replay the read text
     // in both cases instead of forwarding the original stream.
@@ -1084,7 +1097,7 @@ export function createAssistantTextStripFetch(
         // the Request constructor reject the disturbed original body;
         // rebuild from its URL with the already-merged headers/body.
         if (forwardedBody === undefined) throw error;
-        return underlying(new Request(input.url, { ...forwardedInit, method: input.method }));
+        return underlying(new Request(input.url, { ...forwardedInit, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive }));
       }
     }
     return underlying(input, forwardedInit);

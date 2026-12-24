@@ -876,6 +876,10 @@ function mapFinishReason(stopReason: string | undefined): string {
   }
 }
 
+function hasToolUseMarker(record: Record<string, unknown>): boolean {
+  return ["toolUse", "tool_use", "toolUseEvent"].some((k) => k in record && record[k] !== undefined);
+}
+
 function toolChoiceIsNone(toolChoice: unknown): boolean {
   // Same acceptance domain as buildConverseRequest's object-form mapping
   // ({type:"none"} -> {none:{}}): non-array objects only.
@@ -935,27 +939,17 @@ async function readFetchRequestText(
   throw new Error(`${label} request body is missing; refusing to send an empty request`);
 }
 
-// F-28: the accountId inside the credential JSON is only a claim — the same
-// bundle carries the access keys, and 12-digit account IDs are semi-public.
-// Before signing any Converse payload, prove key ownership with STS
-// GetCallerIdentity signed by the credential secret itself: AWS authenticates
-// the secret and returns the account the keys actually belong to, which must
-// equal both the claimed credential accountId and the local pin. Attacker
-// keys claiming the victim's pinned region/account fail here instead of
-// SigV4-signing the full payload into the attacker's own account.
-const bedrockCallerIdentityCache = new Map<string, { promise: Promise<boolean>; expiresAtMs: number }>();
-const BEDROCK_CALLER_IDENTITY_CACHE_TTL_MS = 5 * 60 * 1000;
-const BEDROCK_CALLER_IDENTITY_CACHE_MAX_ENTRIES = 128;
-const bedrockStsTransportIds = new WeakMap<object, number>();
-let nextBedrockStsTransportId = 0;
-function bedrockStsTransportId(transport: typeof fetch): number {
-  let id = bedrockStsTransportIds.get(transport);
-  if (id === undefined) {
-    id = ++nextBedrockStsTransportId;
-    bedrockStsTransportIds.set(transport, id);
-  }
-  return id;
-}
+// F-28/F-32: the accountId inside the credential JSON is only a claim — the
+// same bundle carries the access keys, and 12-digit account IDs are
+// semi-public. Before signing any Converse payload, check key ownership with
+// STS GetCallerIdentity signed by the credential secret itself, addressed to
+// the PINNED region (never credentials.region) and compared against the
+// PINNED account (never only the credential claim). LIMIT: a compromised /
+// TLS-terminating transport on the STS path can forge the XML account text —
+// no fetch-level check over that same transport can authenticate the
+// response — so this step is a consistency check against honest AWS, NOT
+// standalone proof of ownership against a compromised proxy, and no success
+// is cached for later reuse. It is verified fresh on every request.
 
 /** GetCallerIdentity XML is normally well under 1KiB; 64KiB is a generous
  * yet small cap. A compromised endpoint/proxy on the allowlisted STS host
@@ -996,24 +990,14 @@ function verifyBedrockCallerIdentity(
   underlying: typeof fetch,
   credentials: BedrockCredentials,
   now: () => Date,
+  pin: { region: string; accountId: string },
 ): Promise<boolean> {
-  // F-33: key on the session token and the STS transport identity too
-  // (temporary credentials rotate/expire; a different transport must
-  // re-verify), and expire successes instead of caching them forever.
-  const cacheKey = createHash("sha256")
-    .update(`${credentials.accessKeyId}\n${credentials.secretAccessKey}\n${credentials.sessionToken ?? ""}\n${credentials.region}\n${credentials.accountId}\n${bedrockStsTransportId(underlying)}`)
-    .digest("hex");
-  const nowMs = now().getTime();
-  const cached = bedrockCallerIdentityCache.get(cacheKey);
-  if (cached !== undefined) {
-    if (cached.expiresAtMs > nowMs) return cached.promise;
-    bedrockCallerIdentityCache.delete(cacheKey);
-  }
-  const deadlineMs = nowMs + BEDROCK_CALLER_IDENTITY_CACHE_TTL_MS;
+  // F-32: no caching — every Converse request re-verifies against STS, so a
+  // once-forged/once-honest result cannot be replayed for 5 minutes.
   const promise = (async (): Promise<boolean> => {
     try {
-      const partitionSuffix = credentials.region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
-      const host = `sts.${credentials.region}.${partitionSuffix}`;
+      const partitionSuffix = pin.region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
+      const host = `sts.${pin.region}.${partitionSuffix}`;
       const body = "Action=GetCallerIdentity&Version=2011-06-15";
       const { longDate, shortDate } = formatAmzDate(now());
       const payloadHash = sha256Hex(body);
@@ -1027,9 +1011,9 @@ function verifyBedrockCallerIdentity(
         `content-type:application/x-www-form-urlencoded\nhost:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${longDate}\n` +
         (hasSessionToken ? `x-amz-security-token:${credentials.sessionToken}\n` : "");
       const canonicalRequest = ["POST", "/", "", canonicalHeaders, signedHeadersStr, payloadHash].join("\n");
-      const scope = `${shortDate}/${credentials.region}/sts/${KEY_TYPE}`;
+      const scope = `${shortDate}/${pin.region}/sts/${KEY_TYPE}`;
       const stringToSign = [ALGORITHM, longDate, scope, sha256Hex(canonicalRequest)].join("\n");
-      const signature = hmacHex(getSigningKey(credentials.secretAccessKey, shortDate, credentials.region, "sts"), stringToSign);
+      const signature = hmacHex(getSigningKey(credentials.secretAccessKey, shortDate, pin.region, "sts"), stringToSign);
       const headers: Record<string, string> = {
         "content-type": "application/x-www-form-urlencoded",
         "x-amz-content-sha256": payloadHash,
@@ -1040,25 +1024,13 @@ function verifyBedrockCallerIdentity(
       const response = await underlying(`https://${host}/`, { method: "POST", headers, body, redirect: "error" });
       if (!response.ok) return false;
       const text = await readBoundedStsCallerIdentityText(response);
-      // The TTL bounds this single verification too: a slow STS call that
-      // resolves after its deadline must not admit, even though the caller
-      // already holds this promise.
-      if (now().getTime() > deadlineMs) return false;
       const account = /<Account>(\d{12})<\/Account>/.exec(text)?.[1];
-      return account !== undefined && account === credentials.accountId;
+      const arnAccount = /<Arn>[^<]*:(\d{12}):[^<]*<\/Arn>/.exec(text)?.[1];
+      return account !== undefined && account === pin.accountId && arnAccount === pin.accountId;
     } catch {
       return false;
     }
   })();
-  while (bedrockCallerIdentityCache.size >= BEDROCK_CALLER_IDENTITY_CACHE_MAX_ENTRIES) {
-    const oldest = bedrockCallerIdentityCache.keys().next().value;
-    if (oldest === undefined) break;
-    bedrockCallerIdentityCache.delete(oldest);
-  }
-  bedrockCallerIdentityCache.set(cacheKey, { promise, expiresAtMs: nowMs + BEDROCK_CALLER_IDENTITY_CACHE_TTL_MS });
-  void promise.then((ok) => {
-    if (!ok && bedrockCallerIdentityCache.get(cacheKey)?.promise === promise) bedrockCallerIdentityCache.delete(cacheKey);
-  });
   return promise;
 }
 
@@ -1193,7 +1165,7 @@ export function createBedrockConverseFetch(
       }
       assertCanonicalBedrockBase(earlyBase);
     }
-    const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()));
+    const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()), { region: regionPin, accountId: accountPin });
     if (!identityVerified) {
       throw new Error("Amazon Bedrock credentials could not be verified against STS GetCallerIdentity for the pinned account; the access keys do not prove ownership of the pinned accountId; refusing to sign the request");
     }
@@ -1220,7 +1192,7 @@ export function createBedrockConverseFetch(
     // port, which would defeat the pattern and leave the request on the
     // template region while SigV4 signs for the credential region.
     const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$/.exec(base.hostname)?.[1];
-    const region = credentials.region;
+    const region = regionPin;
     if (!KNOWN_AWS_REGIONS.has(region)) {
       throw new Error("Amazon Bedrock region is not a known AWS region; refusing to sign a request for it");
     }
@@ -1329,14 +1301,14 @@ export function createBedrockConverseFetch(
                   typeof start === "object" && start !== null
                     ? (start as Record<string, unknown>)["toolUse"]
                     : undefined;
-                if (typeof toolUse === "object" && toolUse !== null && !toolsDisabled) {
+                if ((toolUse !== undefined || hasToolUseMarker(frame.payload)) && !toolsDisabled) {
                   throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
                 }
               } else if (frame.eventType === "contentBlockDelta") {
                 const delta = frame.payload["delta"];
                 if (typeof delta !== "object" || delta === null) continue;
                 const record = delta as Record<string, unknown>;
-                if (typeof record["toolUse"] === "object" && record["toolUse"] !== null && !toolsDisabled) {
+                if ((hasToolUseMarker(record) || hasToolUseMarker(frame.payload)) && !toolsDisabled) {
                   throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
                 }
                 if (typeof record["text"] === "string" && record["text"].length > 0) {
@@ -1375,14 +1347,14 @@ export function createBedrockConverseFetch(
         const start = frame.payload["start"];
         const toolUse =
           typeof start === "object" && start !== null ? (start as Record<string, unknown>)["toolUse"] : undefined;
-        if (typeof toolUse === "object" && toolUse !== null && !toolsDisabled) {
+        if ((toolUse !== undefined || hasToolUseMarker(frame.payload)) && !toolsDisabled) {
           throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
         }
       } else if (frame.eventType === "contentBlockDelta") {
         const delta = frame.payload["delta"];
         if (typeof delta !== "object" || delta === null) continue;
         const record = delta as Record<string, unknown>;
-        if (typeof record["toolUse"] === "object" && record["toolUse"] !== null && !toolsDisabled) {
+        if ((hasToolUseMarker(record) || hasToolUseMarker(frame.payload)) && !toolsDisabled) {
           throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
         }
         if (typeof record["text"] === "string") text += record["text"];
