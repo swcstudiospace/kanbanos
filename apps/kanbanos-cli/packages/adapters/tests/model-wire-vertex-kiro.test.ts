@@ -615,6 +615,17 @@ describe("google-vertex / kiro-api wire mapping", () => {
     await expect(shim("http://runtime.us-east-1.kiro.dev/", init)).rejects.toThrow(/kiro\.dev/);
     await expect(shim("https://gateway.example.com/prefix/chat/completions", init)).rejects.toThrow(/kiro\.dev/);
     await expect(shim("https://evil.example.com/", init)).rejects.toThrow(/kiro\.dev/);
+    await expect(shim("https://user:pass@runtime.us-east-1.kiro.dev/", init)).rejects.toThrow(/kiro\.dev/);
+    await expect(shim("https://user@runtime.us-east-1.kiro.dev/", init)).rejects.toThrow(/kiro\.dev/);
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("kiro refuses a missing/empty model id before calling underlying (F-33)", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+    for (const body of [{ messages: [{ role: "user", content: "hi" }] }, { model: "", messages: [{ role: "user", content: "hi" }] }, { model: "  ", messages: [{ role: "user", content: "hi" }] }]) {
+      await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify(body) })).rejects.toThrow(/model id is missing/);
+    }
     expect(underlying).not.toHaveBeenCalled();
   });
 

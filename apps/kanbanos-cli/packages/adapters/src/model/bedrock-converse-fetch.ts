@@ -1159,7 +1159,10 @@ export function createBedrockConverseFetch(
       throw new Error("Amazon Bedrock request body is not a JSON object; refusing to fabricate an empty prompt");
     }
     openAiBody = parsedBody as typeof openAiBody;
-    const model = openAiBody.model ?? "";
+    if (typeof openAiBody.model !== "string" || openAiBody.model.trim().length === 0) {
+      throw new Error("Amazon Bedrock model id is missing or empty; refusing to sign the request");
+    }
+    const model = openAiBody.model;
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
     // Text deltas are accepted: the endpoint is the TLS-authenticated
     // https://bedrock-runtime.{region}.amazonaws.com host and the request is

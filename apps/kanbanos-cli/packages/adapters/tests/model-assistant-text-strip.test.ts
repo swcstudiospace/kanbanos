@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { stripAzureAssistantTextForToolsEnabled } from "../src/model/azure-openai-fetch.js";
 import { stripVertexAssistantTextForToolsEnabled } from "../src/model/vertex-kiro-fetch.js";
-import { createDestinationPinnedFetch, createOllamaChatFetch, stripAnthropicAssistantTextForToolsEnabled } from "../src/model/model-execution.js";
+import { createAssistantTextStripFetch, createDestinationPinnedFetch, createOllamaChatFetch, stripAnthropicAssistantTextForToolsEnabled } from "../src/model/model-execution.js";
 
 const POISON = "loopback-poison";
 
@@ -215,6 +215,26 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const parsed = JSON.parse(stripped ?? "{}") as { contents: Array<{ parts: Array<Record<string, unknown>> }> };
     expect(parsed.contents[0]?.parts[0]).toEqual({ text: "" });
     expect(parsed.contents[0]?.parts[1]).toEqual({ functionCall: { name: "f", args: {} }, thoughtSignature: "sig" });
+  });
+
+  it("strip fetch: consumed ReadableStream replay drops stale content-length and duplex (F-34)", async () => {
+    let seenBody = "";
+    let seenLength: string | null = "unset";
+    let seenDuplex: unknown = "unset";
+    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      seenBody = await req.text();
+      seenLength = req.headers.get("content-length");
+      seenDuplex = (init as Record<string, unknown> | undefined)?.["duplex"];
+      return Response.json({});
+    };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    const raw = '{"messages":[{"role":"user","content":"hi"}]}';
+    const stream = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode(raw)); c.close(); } });
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: stream, headers: { "content-length": String(raw.length + 99) }, duplex: "half" } as RequestInit & { duplex: string });
+    expect(seenBody).toBe(raw);
+    expect(seenLength).toBeNull();
+    expect(seenDuplex).toBeUndefined();
   });
 
   it("destination pin (F-9): refuses attacker/http origins, admits canonical and env-pinned origins", async () => {

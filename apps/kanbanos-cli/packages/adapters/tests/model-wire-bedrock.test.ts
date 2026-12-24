@@ -329,6 +329,17 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("missing/empty model id fails closed before signing instead of /model//converse-stream (F-33)", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    for (const body of [{ messages: [{ role: "user", content: "hi" }] }, { model: "", messages: [{ role: "user", content: "hi" }] }, { model: "  ", messages: [{ role: "user", content: "hi" }] }]) {
+      await expect(
+        shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify(body) }),
+      ).rejects.toThrow(/model id is missing/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("custom-model/provisioned ARN model ids containing '/' are accepted as one %2F segment", async () => {
     const model = "arn:aws:bedrock:eu-west-1:123456789012:custom-model/my-model";
     let seenPath = "";

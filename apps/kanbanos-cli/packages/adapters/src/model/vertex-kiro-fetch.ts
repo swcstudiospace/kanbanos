@@ -1627,7 +1627,10 @@ export function createKiroFetch(
       throw new Error("Kiro request body is not a JSON object; refusing to fabricate a prompt");
     }
     openAiBody = parsedBody as typeof openAiBody;
-    const model = openAiBody.model ?? "";
+    if (typeof openAiBody.model !== "string" || openAiBody.model.trim().length === 0) {
+      throw new Error("Kiro model id is missing or empty; refusing to send the request");
+    }
+    const model = openAiBody.model;
     const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
     // Assistant text is accepted: the endpoint is the TLS-authenticated
     // https://runtime.{region}.kiro.dev host addressed with the bearer
@@ -1651,7 +1654,7 @@ export function createKiroFetch(
     // never arbitrary/http gateway origins.
     // A path prefix on that trusted host is still preserved below. (No opt-in:
     // toolUseEvent frames are refused unconditionally.)
-    if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || !/^runtime\.[a-z0-9-]+\.kiro\.dev$/.test(parsedUrl.hostname)) {
+    if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || !/^runtime\.[a-z0-9-]+\.kiro\.dev$/.test(parsedUrl.hostname)) {
       throw new Error(
         `Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing ${parsedUrl.origin}`,
       );

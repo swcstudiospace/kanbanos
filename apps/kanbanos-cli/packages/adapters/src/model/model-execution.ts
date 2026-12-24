@@ -1040,6 +1040,23 @@ export function createAssistantTextStripFetch(
     } catch (error) { throw error; }
     const forwardedBody =
       strippedBody ?? (init?.body instanceof ReadableStream ? rawBody : undefined);
+    // F-34: a replayed body is sent as text (stripped JSON, or a consumed
+    // ReadableStream re-read above — including when the stripper found
+    // nothing to change / parsing failed): its byte length can differ
+    // from the original, so a stale caller/init content-length must not
+    // be forwarded, and the stream-only duplex option must not accompany
+    // the replacement string body.
+    const forwardedInit: RequestInit & { duplex?: string } = forwardedBody !== undefined
+      ? (() => {
+          const headers = new Headers(
+            init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined,
+          );
+          headers.delete("content-length");
+          const next: RequestInit & { duplex?: string } = { ...init, headers, body: forwardedBody, redirect: "error" };
+          delete (next as Record<string, unknown>)["duplex"];
+          return next;
+        })()
+      : { ...init, redirect: "error" };
     // redirect:"error" on every branch (same discipline as Azure/Bedrock/
     // Kiro/Vertex/Ollama shims): these paths carry credentials, and a
     // trusted endpoint or a TLS-terminating proxy on its path returning
@@ -1050,9 +1067,9 @@ export function createAssistantTextStripFetch(
     // init redirect is invisible to a Request-only consumer and would be
     // lost), string/URL inputs get it via init.
     if (input instanceof Request) {
-      return underlying(new Request(input, { ...init, ...(forwardedBody !== undefined ? { body: forwardedBody } : {}), redirect: "error" }));
+      return underlying(new Request(input, forwardedInit));
     }
-    return underlying(input, { ...init, ...(forwardedBody !== undefined ? { body: forwardedBody } : {}), redirect: "error" });
+    return underlying(input, forwardedInit);
   };
 }
 
