@@ -322,18 +322,28 @@ export function resolveEffectiveMcpConfiguration(input: {
   // included) would hand the token to whoever owns the target port with no
   // per-call responder authentication; a squatter harvesting it while genuine
   // Substrate is down could forge the HMAC register proof and decrypt
-  // steeringTokenCiphertext (key sha256(token:nonce)). Keep the entry itself,
+  // steeringTokenCiphertext (key sha256(token)). Keep the entry itself,
   // strip only the bearer — substrate attach/steering authenticates on the
   // pinned-socket register path, not via MCP bearer presentation.
+  // F-82: recognition is by VALUE, not header name — a `Bearer ${SUBSTRATE_TOKEN}`
+  // (or any reference to it) under ANY header (Authorization, Proxy-Authorization,
+  // X-Api-Key, ...) or naming the env var in bearerTokenEnvVar must be stripped,
+  // or the long-lived token reaches a 7410 squatter under a renamed header.
   const substrateEntry = configured["substrate"] as Record<string, unknown> | undefined;
-  const bearerIsSubstrate = typeof substrateEntry?.["bearerTokenEnvVar"] === "string" && substrateEntry["bearerTokenEnvVar"].trim().toUpperCase() === "SUBSTRATE_TOKEN";
+  const referencesSubstrateToken = (value: unknown): boolean =>
+    typeof value === "string"
+      ? /substrate_token/i.test(value)
+      : Array.isArray(value)
+        ? value.some((item) => typeof item === "string" && /substrate_token/i.test(item))
+        : false;
+  const bearerIsSubstrate = referencesSubstrateToken(substrateEntry?.["bearerTokenEnvVar"]);
   const substrateEntryHeaders =
     substrateEntry?.["headers"] !== null && typeof substrateEntry?.["headers"] === "object" && !Array.isArray(substrateEntry["headers"])
       ? (substrateEntry["headers"] as Record<string, unknown>)
       : undefined;
   const substrateAuthHeaderKeys = substrateEntryHeaders
     ? Object.entries(substrateEntryHeaders)
-        .filter(([key, value]) => key.trim().toLowerCase() === "authorization" && typeof value === "string" && /substrate_token/i.test(value))
+        .filter(([, value]) => referencesSubstrateToken(value))
         .map(([key]) => key)
     : [];
   if (bearerIsSubstrate || substrateAuthHeaderKeys.length > 0) {

@@ -35,7 +35,7 @@ export const SUBSTRATE_MAX_RESPONSE_BYTES = 64 * 1024;
 /** F-45: bound steering message size so pending (≤16) cannot exhaust memory/context. Matches the wire schema (kanbanosSteeringRequestSchema max 8000). */
 export const SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH = 8000;
 export const SUBSTRATE_TOKEN_ENV_VAR = "SUBSTRATE_TOKEN";
-/** F-32: wire format of `steeringTokenCiphertext` in the default register POST (normative in specs/phoenix-supervision.md §7): AES-256-GCM under key sha256(`${token}:${firstChallengeNonce}`), serialized base64url(iv).base64url(authTag).base64url(ciphertext). The nonce is the FIRST challenge nonce of this register round (the one the responder proved HMAC for), never the re-challenge nonce. */
+/** F-32: wire format of `steeringTokenCiphertext` in the default register POST (normative in specs/phoenix-supervision.md §7): AES-256-GCM under key sha256(token) ONLY — the SHA-256 of the shared SUBSTRATE_TOKEN credential; the challenge nonce is deliberately NOT part of the key (see defaultRegister), serialized base64url(iv).base64url(authTag).base64url(ciphertext). */
 export const STEERING_TOKEN_CIPHERTEXT_FORMAT = "aes-256-gcm:sha256(token):base64url(iv).base64url(tag).base64url(ciphertext)";
 export const SUBSTRATE_MCP_SERVER_NAME = "substrate";
 export const SUBSTRATE_PROBE_TIMEOUT_MS = 3_000;

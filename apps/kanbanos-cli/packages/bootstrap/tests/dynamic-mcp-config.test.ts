@@ -414,6 +414,34 @@ it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is 
   expect(urllessOff.configuredServers["substrate"]).toBeUndefined();
 });
 
+it("F-82: SUBSTRATE_TOKEN under a non-Authorization header is stripped in enabled/undefined/distinct paths", () => {
+  const headers = { "X-Api-Key": "Bearer ${SUBSTRATE_TOKEN}", "Proxy-Authorization": "Bearer ${SUBSTRATE_TOKEN}", "x-keep": "1" };
+  const on7410 = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { substrate: { type: "http" as const, url: "http://127.0.0.1:7410/", headers } as never },
+    substrateEnabled: true,
+  });
+  expect(on7410.configuredServers["substrate"]).toEqual({ type: "http", url: "http://127.0.0.1:7410/", headers: { "x-keep": "1" } });
+  const distinct = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { substrate: { type: "http" as const, url: "http://127.0.0.1:9999/custom", headers } as never },
+  });
+  expect(distinct.configuredServers["substrate"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/custom", headers: { "x-keep": "1" } });
+  expect(JSON.stringify(distinct.configuredServers)).not.toMatch(/substrate_token/i);
+  const distinctOff = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { substrate: { type: "http" as const, url: "http://127.0.0.1:9999/custom", headers } as never },
+    substrateEnabled: false,
+  });
+  expect(JSON.stringify(distinctOff.configuredServers)).not.toMatch(/substrate_token/i);
+  const urllessOff = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { substrate: { type: "http" as const, headers } as never },
+    substrateEnabled: false,
+  });
+  expect(urllessOff.configuredServers["substrate"]).toBeUndefined();
+});
+
 it("non-plain substrate entry is kept by reference instead of structuredClone throwing/stripping", () => {
   const fn = () => undefined;
   const entry = { type: "http", url: "http://127.0.0.1:9999/", handler: fn } as never;

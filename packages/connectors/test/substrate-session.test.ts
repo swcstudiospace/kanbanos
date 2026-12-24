@@ -13,6 +13,7 @@ import {
   type SubstrateAttachStatus,
   type SubstrateSessionDeps,
 } from "../src/index.js";
+import { isProvablyLiveSubstrateMcpEntry } from "../src/substrate-session.js";
 
 /** Manual scheduler: background work runs only when the test flushes it, so sync-ack is observable. */
 class ManualScheduler {
@@ -533,6 +534,11 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(removeSubstrateMcpEntry({ substrate: distinctBearer } as never)).toEqual({ substrate: distinctBearer });
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({});
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } });
+    // F-82: bearer recognition is by value under ANY header name.
+    expect(isProvablyLiveSubstrateMcpEntry({ type: "http", headers: { "X-Api-Key": "Bearer ${SUBSTRATE_TOKEN}" } })).toBe(true);
+    expect(isProvablyLiveSubstrateMcpEntry({ type: "http", headers: { "Proxy-Authorization": "Bearer ${SUBSTRATE_TOKEN}" } })).toBe(true);
+    expect(isProvablyLiveSubstrateMcpEntry({ type: "http", headers: { "X-Api-Key": "Bearer OTHER_TOKEN" } })).toBe(false);
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://127.0.0.1:7410/", headers: { "X-Api-Key": "Bearer ${SUBSTRATE_TOKEN}" } } } as never)).toEqual({});
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "127.0.0.1:7410 substrate" } } as never)).toEqual({});
     // F-4: unparseable URLs with 7410 in path/query/userinfo are provably distinct — kept.
     for (const url of ["http://127.0.0.1:9999/7410", "http://127.0.0.1:9999/x?user=7410", "http://user7410@127.0.0.1:9999/"]) {

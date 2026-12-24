@@ -54,14 +54,33 @@ const memoRefId = (o: object): number => {
 const memoKeyCache = new WeakMap<object, { fp: string; key: string }>();
 function identityMemoKey(value: unknown): string | null {
   if (value === null || typeof value !== "object") return null;
+  // F-81: the fingerprint must cover NESTED content, not just top-level entry
+  // references — an in-place nested mutation under the same map AND entry
+  // references must change the fingerprint (F-5 content keying), or the memo
+  // serves a stale snapshot. Plain data is serialized recursively (sorted
+  // keys); only non-plain/cyclic nodes fall back to reference identity —
+  // circular plain data then throws in mcpConfigKey below and the caller
+  // bypasses the memo via safeKey() returning null.
+  const fingerprint = (v: unknown, seen: Set<object>): string => {
+    if (typeof v === "function") return `#${memoRefId(v as object)}`;
+    if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "undefined";
+    if (seen.has(v)) return `#${memoRefId(v)}`;
+    seen.add(v);
+    try {
+      if (Array.isArray(v)) return `[${v.map((item) => fingerprint(item, seen)).join(",")}]`;
+      const proto = Object.getPrototypeOf(v);
+      if (proto !== Object.prototype && proto !== null) return `#${memoRefId(v)}`;
+      return `{${Object.entries(v as Record<string, unknown>)
+        .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`)
+        .join(",")}}`;
+    } finally {
+      seen.delete(v);
+    }
+  };
   let fp: string;
   try {
-    fp = Array.isArray(value)
-      ? value.map((v) => (v !== null && typeof v === "object" ? `#${memoRefId(v)}` : JSON.stringify(v) ?? "null")).join(",")
-      : Object.entries(value as Record<string, unknown>)
-          .toSorted(([a], [b]) => (a < b ? -1 : 1))
-          .map(([k, v]) => `${k}=${v !== null && typeof v === "object" ? `#${memoRefId(v)}` : JSON.stringify(v) ?? "null"}`)
-          .join(",");
+    fp = fingerprint(value, new Set());
   } catch { return null; }
   const hit = memoKeyCache.get(value);
   if (hit !== undefined && hit.fp === fp) return hit.key;
@@ -143,12 +162,12 @@ export async function createAppMcpConfigurationSource(input: {
       // the memo instead of freezing config via the last-good fallback.
       const hasNonPlainInput = [servers, pluginServers, explicit, input.builtInMcpServers].some((v) => containsNonPlain(v));
       const safeKey = (v: unknown): string | null => { try { return mcpConfigKey(v); } catch { return null; } };
-      // F-62: servers/pluginServers come from the config-source loader, which
-      // replaces the parsed maps wholesale on reload (never mutates them in
-      // place), so their content keys are cached by identity + a shallow
-      // entry-reference fingerprint — the dominant per-read serialization
-      // cost disappears on the hot getSnapshot path. Caller-owned mutable
-      // inputs (explicit/builtInMcpServers) keep full content keys (F-5).
+      // F-62/F-81: servers/pluginServers come from the config-source loader,
+      // which replaces the parsed maps wholesale on reload, so their content
+      // keys are cached by identity + a DEEP content fingerprint (nested
+      // in-place mutation under the same references still invalidates, F-5).
+      // Caller-owned mutable inputs (explicit/builtInMcpServers) keep full
+      // content keys (F-5).
       const serversKey = identityMemoKey(servers) ?? safeKey(servers);
       const pluginServersKey = identityMemoKey(pluginServers) ?? safeKey(pluginServers);
       const explicitKey = safeKey(explicit);

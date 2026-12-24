@@ -36,10 +36,16 @@ function hasCommand(entry: Record<string, unknown>): boolean {
 function isSubstrateBearer(entry: Record<string, unknown>): boolean {
   const bearer = entry["bearerTokenEnvVar"];
   if (typeof bearer === "string" && bearer.trim().toUpperCase() === SUBSTRATE_TOKEN_ENV_VAR_NAME) return true;
+  // F-82: by value, not header name — any header referencing SUBSTRATE_TOKEN
+  // (Authorization/Proxy-Authorization/X-Api-Key/...) counts, as does any
+  // bearerTokenEnvVar referencing it (not only the exact name).
+  const bearerRef = entry["bearerTokenEnvVar"];
+  if (typeof bearerRef === "string" && /substrate_token/i.test(bearerRef)) return true;
   const headers = entry["headers"];
   if (headers !== null && typeof headers === "object") {
-    for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
-      if (key.trim().toLowerCase() === "authorization" && typeof value === "string" && /substrate_token/i.test(value)) return true;
+    for (const value of Object.values(headers as Record<string, unknown>)) {
+      if (typeof value === "string" && /substrate_token/i.test(value)) return true;
+      if (Array.isArray(value) && value.some((item) => typeof item === "string" && /substrate_token/i.test(item))) return true;
     }
   }
   return false;
