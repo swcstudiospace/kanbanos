@@ -1239,7 +1239,7 @@ export function createBedrockConverseFetch(
     if (decodedModel.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) {
       throw new Error(`Amazon Bedrock model id is invalid: refusing dot-segment model id ${JSON.stringify(model)}`);
     }
-    const prefix = base.pathname.replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
+    const prefix = base.pathname.replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
     const urlPath = `${prefix}/model/${encodeRfc3986(model)}/converse-stream`;
     const url = `${base.origin}${urlPath}`;
     const signed = signBedrockRequest({

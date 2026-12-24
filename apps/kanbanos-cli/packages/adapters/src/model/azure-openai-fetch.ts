@@ -260,6 +260,9 @@ export function createAzureOpenAIResponsesFetch(
     const envPin = envAzureTenantPin();
     const optionsPin =
       options?.expectedBaseUrl !== undefined ? normalizeAzureExpectedBaseUrl(options.expectedBaseUrl) : undefined;
+    if (options?.expectedBaseUrl !== undefined && optionsPin === undefined) {
+      throw new Error("Azure OpenAI pinned tenant host is invalid; refusing to send the api-key");
+    }
     // F-19: tenantHost inside the materialized credential is NOT a pin
     // source even for JSON login credentials: the same imported/shared
     // providerConfig bundle supplies baseURL and access.apiKey, so a
