@@ -564,6 +564,15 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
     expect(
       planLinearColumnMove("done", [linear], { done: "  " }, { allowColumnStateOverrides: true }),
     ).toMatchObject({ ok: true, targetState: "Done" });
+    // F-5: case-variant target raw naming another column's default still
+    // conflicts via the raw check; a blank target falls back to its default
+    // and conflicts via the effective check when another column owns it.
+    expect(
+      planLinearColumnMove("done", [linear], { done: "canceled" }, { allowColumnStateOverrides: true }),
+    ).toEqual({ ok: false, reason: "state-conflict" });
+    expect(
+      planLinearColumnMove("done", [linear], { done: " ", failed: "Done" }, { allowColumnStateOverrides: true }),
+    ).toEqual({ ok: false, reason: "state-conflict" });
     // 本列默认名的大小写变体等同于未覆盖，走本列默认（F-5）。
     expect(planLinearColumnMove("done", [linear], { done: "DONE" })).toMatchObject({
       ok: true,

@@ -444,6 +444,39 @@ describe("LinearMoveControl wiring (F-8)", () => {
     expect(container.textContent).toContain("Could not save the mapping");
   });
 
+  it("F-3: submitting Move with a dirty mapping surfaces unsavedMapping feedback instead of silently returning", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <KanbanOSIntlProvider initialLocale="en-US">
+          <ServiceProvider services={{ credentialService: { load: async () => "tok" } } as never}>
+            <LinearMoveControl
+              task={task("t1")}
+              onMoved={vi.fn()}
+              columnStateOverrides={{}}
+              onSaveColumnStateOverrides={() => true}
+            />
+          </ServiceProvider>
+        </KanbanOSIntlProvider>,
+      );
+    });
+    await act(async () =>
+      setInputValue(
+        container.querySelector<HTMLInputElement>('[data-testid="board-linear-mapping-done"]')!,
+        "Shipped",
+      ),
+    );
+    await act(async () => {
+      container
+        .querySelector("form[data-testid='board-linear-move']")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(container.textContent).toContain("Save the mapping first");
+    expect(mutations).toEqual([]);
+  });
+
   it("F-10: no token configured shows notConfigured feedback and moves nothing", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);

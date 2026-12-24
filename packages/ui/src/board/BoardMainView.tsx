@@ -124,18 +124,24 @@ export const BoardMainView = memo(function BoardMainView({
           },
         )
         .finally(() => {
-          if (moveInFlightRef.current === generation) {
+          // Capture BEFORE nulling any ref (and before touching feedback):
+          // phase ownership + currency must be read from the pre-finally
+          // state, otherwise the phantom check below can never be true.
+          const isCurrentGeneration = generation === moveGenerationRef.current;
+          const ownsPhantom = movePhantomGenerationRef.current === generation;
+          const ownsSlot = moveInFlightRef.current === generation;
+          if (ownsSlot) {
             moveInFlightRef.current = null;
             if (moveSettledRef.current === generation) moveSettledRef.current = null;
-            // A second attempt bumped the generation and left only the
-            // inFlight message (no move owns it); now that the slot is
-            // free, clear that phantom message instead of stranding it.
-            // F-4: only clear a phantom owned by this generation.
-            if (movePhantomGenerationRef.current === generation) movePhantomGenerationRef.current = null;
+          }
+          if (ownsPhantom) movePhantomGenerationRef.current = null;
+          // F-1/F-2: only a still-current generation may clear its own
+          // phantom. A stale settle (a newer move bumped the generation)
+          // must not clear/strand the newer move's feedback; a phantom
+          // owned by a newer generation is likewise untouched here.
+          if (ownsSlot && isCurrentGeneration && ownsPhantom) {
             setMoveFeedback((prev) =>
-              prev?.messageId === "board.move.inFlight" && movePhantomGenerationRef.current === generation
-                ? null
-                : prev,
+              prev?.messageId === "board.move.inFlight" ? null : prev,
             );
           }
         });

@@ -333,7 +333,20 @@ export function LinearMoveControl({
     // F-22: an unsaved mapping edit is pending — Move stays disabled until
     // the edit is saved (or the scope/external reseed clears dirty), so the
     // executed target can never diverge behind a draft the user is editing.
-    if (busy || dirty || inFlightMoveGenerationRef.current !== null) return;
+    // Never swallow a Move silently. The in-flight ref (not the `busy`
+    // state, which can lag a same-tick finally flush) is authoritative:
+    // after a cancelled settle frees the ref, an immediate retry proceeds
+    // even before setBusy(false) flushes; while a move genuinely owns the
+    // ref, surface inFlight (the owner's settle overwrites it with its
+    // real outcome). A dirty draft likewise surfaces why Move is refused.
+    if (inFlightMoveGenerationRef.current !== null) {
+      setFeedback({ ok: false, messageId: "board.move.inFlight" });
+      return;
+    }
+    if (dirty || dirtyRef.current) {
+      setFeedback({ ok: false, messageId: "board.move.unsavedMapping" });
+      return;
+    }
     const generation = ++moveGenerationRef.current;
     const capturedOnMoved = onMoved;
     inFlightMoveGenerationRef.current = generation;

@@ -3248,6 +3248,7 @@ const enUS: Record<string, string> = {
   "board.mapping.invalidSeed":
     "An invalid saved value for {columns} is blocking saves. Edit that column to a valid name or clear it, then save.",
   "board.move.inFlight": "A move for this task is already in progress.",
+  "board.move.unsavedMapping": "Save the mapping first; nothing was moved.",
   "board.keyboardMove.hint":
     "Drag a card to a column, or focus a card and press Alt+← / Alt+→ to move it to the adjacent column.",
   "board.issues.groupedTitle": "Status by phase",

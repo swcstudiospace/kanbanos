@@ -71,6 +71,11 @@ export function readSafeLocalStorage(key: string): string | null {
 /**
  * 返回是否写入成功。返回值是新增信息：既有 fire-and-forget 调用方忽略返回值即可
  * （TS 下忽略 boolean 合法），需要「已保存」类反馈的调用方必须检查 false（F-4）。
+ * 注意：无存储（candidate===undefined，SSR/jsdom 无 localStorage）时返回 true
+ * 仅为遗留静默 no-op 成功，并非「已持久化」——持久化类调用方不得仅凭
+ * `!== false` 宣称已保存，必须先用 getSafeLocalStorage()!==null 把关
+ * （见 writeLinearColumnStateOverrides）。candidate 为非存储样对象（如 {}）
+ * 或访问抛错时返回 false。
  */
 export function writeSafeLocalStorage(key: string, value: string): boolean {
   const { storage: candidate, threw } = getLocalStorageCandidateResult();

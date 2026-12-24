@@ -2995,6 +2995,7 @@ const zhCN: Record<string, string> = {
   "board.mapping.invalidSeed":
     "已保存的值中包含无效值（涉及列：{columns}），正在阻止保存。请将该列编辑为有效名称或清空后重试保存。",
   "board.move.inFlight": "该任务已有移动请求在处理中。",
+  "board.move.unsavedMapping": "请先保存映射，未做任何移动。",
   "board.keyboardMove.hint": "可拖动卡片到列，或聚焦卡片后按 Alt+← / Alt+→ 移到相邻列。",
   "board.issues.groupedTitle": "按阶段状态",
   "board.issues.state.none": "无状态",
