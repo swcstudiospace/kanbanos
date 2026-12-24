@@ -18,12 +18,17 @@ import {
 } from "./node-repl-browser-broker.js";
 
 /** True only for plain data — safe to structuredClone (no functions/class instances). */
-function isPlainData(value: unknown): boolean {
+function isPlainData(value: unknown, seen = new Set<object>()): boolean {
   if (value === null || typeof value !== "object") return typeof value !== "function";
-  if (Array.isArray(value)) return value.every(isPlainData);
+  // F-47: cycle guard (like containsNonPlain) — a circular plain entry is
+  // still plain data; structuredClone handles cycles, so treat revisits as
+  // plain instead of recursing unboundedly.
+  if (seen.has(value)) return true;
+  seen.add(value);
+  if (Array.isArray(value)) return value.every((v) => isPlainData(v, seen));
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) return false;
-  return Object.values(value as Record<string, unknown>).every(isPlainData);
+  return Object.values(value as Record<string, unknown>).every((v) => isPlainData(v, seen));
 }
 
 /** True when any nested value is non-plain (function/class/live handle). Such inputs bypass the prepare memo (F-9): mcpConfigKey is JSON-content only, so a same-JSON handler swap must not serve the cached result. */

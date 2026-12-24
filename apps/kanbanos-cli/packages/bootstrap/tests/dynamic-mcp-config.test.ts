@@ -422,3 +422,31 @@ it("F-9: replacing a non-plain entry with the same JSON fields bypasses the prep
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("F-47/F-48: circular plain entry does not RangeError in resolve or prepare", async () => {
+  const circular: Record<string, unknown> = { type: "http", url: "http://127.0.0.1:9999/" };
+  circular.self = circular;
+  const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { custom: circular as never } });
+  const resolved = effective.configuredServers.custom as unknown as Record<string, unknown>;
+  expect(resolved.self === resolved || resolved.self === circular).toBe(true);
+  const root = await mkdtemp(join(tmpdir(), "mcp-circular-"));
+  const user = join(root, "user.json");
+  await writeFile(user, JSON.stringify({ mcp: { servers: {} } }));
+  const source = await createAppMcpConfigurationSource({
+    options: { pluginStorageRoot: join(root, "plugins") },
+    configResult: { sources: { user: { path: user } } } as ConfigResult,
+    runtimeFeatures: {} as AgentRuntimeConfig["runtimeFeatures"],
+    pluginOutcome: { plugins: [] } as unknown as PluginLoadOutcome,
+    builtInMcpServers: { circ: circular } as never,
+    cliStorageRoot: root,
+    workingDirectory: root,
+    logger: { warn: vi.fn(), debug: vi.fn() } as unknown as Logger,
+  });
+  try {
+    const entry = source!.getSnapshot().servers.circ as unknown as Record<string, unknown>;
+    expect(entry.self === entry || entry.self === circular).toBe(true);
+  } finally {
+    source?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

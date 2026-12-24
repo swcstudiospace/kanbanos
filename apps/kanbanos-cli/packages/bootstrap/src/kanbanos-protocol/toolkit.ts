@@ -111,12 +111,24 @@ export async function receiveSubstrateSteering(
  * terminal statuses, prove unreachable and return false.
  */
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
-  // Fail closed (see doc comment above): isProvablyLiveSubstrateMcpEntry
-  // returns true for 7410/bearer entries and for URL-less non-stdio
-  // projections reporting connected/connecting, so toggle-off and
-  // refreshSessionMcpTrust retry/evict instead of reporting success while
-  // a URL-less entry still defaults to 127.0.0.1:7410.
-  return isProvablyLiveSubstrateMcpEntry(entry);
+  if (isProvablyLiveSubstrateMcpEntry(entry)) return true;
+  // F-49: fail closed — the provable-only predicate above returns false for
+  // a URL-less {status:'connected',transport:'http'} projection, yet such an
+  // entry reaches the defaulted 7410 target and revocation is unproved.
+  // Count it (and connecting) as still live when no distinct target is
+  // proved (no URL, no stdio command); terminal/no-status entries prove
+  // unreachable and return false via the status check.
+  if (entry === null || typeof entry !== "object") return false;
+  const rec = entry as Record<string, unknown>;
+  const status = typeof rec["status"] === "string" ? rec["status"].toLowerCase() : undefined;
+  if (status !== "connected" && status !== "connecting") return false;
+  const transport = (typeof rec["type"] === "string" ? rec["type"] : typeof rec["transport"] === "string" ? rec["transport"] : undefined)?.toLowerCase();
+  if (transport === "stdio") return false;
+  if (typeof rec["command"] === "string" && rec["command"] !== "") return false;
+  const hasDistinctUrl = ["url", "serverUrl", "endpoint", "urlPath"].some(
+    (field) => typeof rec[field] === "string" && (rec[field] as string).trim() !== "",
+  );
+  return !hasDistinctUrl;
 }
 
 export async function toggleToolkitTool(

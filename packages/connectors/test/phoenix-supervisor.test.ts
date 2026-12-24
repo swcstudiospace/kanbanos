@@ -42,7 +42,7 @@ appendFileSync(recordPath, JSON.stringify({
 }) + "\\n");
 if (mode === "crash") process.exit(1);
 const expected = mode === "reject" ? "a-different-bearer-token" : token;
-const server = createServer((request, response) => {
+const handler = (request, response) => {
   if (request.headers.authorization !== undefined) sawBearer = true;
   const nonce = request.headers["x-kanbanos-phoenix-challenge"];
   if (mode === "squatter") {
@@ -88,6 +88,10 @@ const server = createServer((request, response) => {
     response.writeHead(401);
     response.end("unauthorized");
   }
+};
+const server = createServer((request, response) => {
+  if (mode === "slow") setTimeout(() => handler(request, response), 80);
+  else handler(request, response);
 });
 server.listen(port, "127.0.0.1");
 `;
@@ -201,6 +205,17 @@ describe("PhoenixSupervisor", () => {
     }
     expect(supervisor.status().phase).toBe("stopped");
     expect(supervisor.record().bearer.present()).toBe(false);
+  }, 15_000);
+
+  it("F-45: Phoenix responding slower than the probe interval still becomes ready", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "slow", { preferredPort: await freePort() });
+    try {
+      const started = await supervisor.start();
+      expect(started.phase).toBe("listening");
+    } finally {
+      await supervisor.stop();
+    }
   }, 15_000);
 
   it("4041 occupied (scenario 4): serves on a fallback port, health port-collision, occupant untouched", async () => {

@@ -214,12 +214,17 @@ function getConfiguredServerError(
 }
 
 /** True only for plain data (plain objects/arrays/primitives) — safe to structuredClone without losing prototype/methods or throwing DataCloneError. */
-function isPlainData(value: unknown): boolean {
+function isPlainData(value: unknown, seen = new Set<object>()): boolean {
   if (value === null || typeof value !== "object") return typeof value !== "function";
-  if (Array.isArray(value)) return value.every(isPlainData);
+  // F-48: cycle guard — a circular plain entry is still plain data;
+  // structuredClone handles cycles, so treat revisits as plain instead of
+  // recursing unboundedly (RangeError).
+  if (seen.has(value)) return true;
+  seen.add(value);
+  if (Array.isArray(value)) return value.every((v) => isPlainData(v, seen));
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) return false;
-  return Object.values(value as Record<string, unknown>).every(isPlainData);
+  return Object.values(value as Record<string, unknown>).every((v) => isPlainData(v, seen));
 }
 
 /** 用户覆盖插件，宿主身份最后合并；首次加载和热更新共用。 */

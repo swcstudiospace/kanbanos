@@ -62,20 +62,10 @@ export function verifyProductionSteeringSender(
     if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
     return tokenMatches(request.fromAgentToken, snap.steeringToken);
   }
-  // No atomic snapshot (test doubles / older embeddings): fall back to the
-  // status-list + freshness + token reads, still fail-closed on every check
-  // (F-26: refusing outright silently dropped all legitimate steering).
-  const statuses = registry.listStatuses();
-  const target = statuses.find((s) => s.sessionId === request.targetSessionId);
-  if (target === undefined || target.state !== "attached" || target.steeringPaused) return false;
-  if (target.agentId !== undefined && target.agentId === request.fromAgentId) return false;
-  if (registry.hasVerifiedAttach(request.targetSessionId) !== true) return false;
-  const senders = statuses.filter((s) => s.sessionId !== request.targetSessionId && s.state === "attached" && s.agentId === request.fromAgentId);
-  if (senders.length !== 1) return false;
-  const sender = senders[0]!;
-  if (registry.hasVerifiedAttach(sender.sessionId) !== true) return false;
-  if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
-  return tokenMatches(request.fromAgentToken, registry.steeringTokenFor(sender.sessionId));
+  // F-50: no atomic snapshot => fail closed. Separate list/token/freshness
+  // reads are TOCTOU-prone and retained hasVerifiedAttach proof alone must
+  // not authenticate a legacy registry lacking steeringSenderSnapshot.
+  return false;
 }
 
 export function createProductionVerifySteeringSender(

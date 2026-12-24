@@ -385,12 +385,22 @@ export class KanbanOSProtocolAgentServer {
     }
     // F-37: bound the reload at this layer so a hung reload cannot wedge the
     // dedup map entry forever (caller timeout races keep stacking otherwise).
-    await Promise.race([
-      record.app.reloadWorkspaceMcpTrust(),
-      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust timed out for session ${sessionId}`)), 25_000)),
-    ]);
+    const reloadBounded = () =>
+      Promise.race([
+        record.app.reloadWorkspaceMcpTrust(),
+        new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust timed out for session ${sessionId}`)), 25_000)),
+      ]);
+    await reloadBounded();
     if (substrate === undefined) return;
-    if (isTrustedNow()) return;
+    // F-46: trust flipped back to attached during that reload (the attached-
+    // flip caller joins this same in-flight promise via the dedupe above), so
+    // the reload just completed ran with the untrusted snapshot and the
+    // substrate entry is absent. Reload again with the trusted snapshot
+    // before returning instead of leaving it absent until a later read.
+    if (isTrustedNow()) {
+      if (!trustedAtEntry) await reloadBounded();
+      return;
+    }
     // F-12: an expiry-flap flip (attached -> attaching at the 1s deadline)
     // fires this refresh while the #runAttach re-verification is still in
     // flight. The reload above already dropped the entry from the new
@@ -404,10 +414,10 @@ export class KanbanOSProtocolAgentServer {
     if (substrate.isReverifyInFlight?.(sessionId) === true) {
       const deadline = Date.now() + 10_000;
       while (substrate.isReverifyInFlight?.(sessionId) === true && Date.now() < deadline) {
-        if (isTrustedNow()) return;
+        if (isTrustedNow()) { await reloadBounded(); return; } // F-46: re-trust needs a fresh reload
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      if (isTrustedNow()) { await record.app.reloadWorkspaceMcpTrust(); return; } // F-38: re-trust needs a fresh reload so the entry is re-prepared, not absent/stale
+      if (isTrustedNow()) { await reloadBounded(); return; } // F-38: re-trust needs a fresh reload so the entry is re-prepared, not absent/stale
     }
     if (typeof record.app.listMcpServers !== "function") {
       throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate revocation for session ${sessionId}`);
@@ -417,6 +427,8 @@ export class KanbanOSProtocolAgentServer {
     if (isLiveSubstrateMcpEntryStillPresent(entry)) {
       throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after revocation reload for session ${sessionId}`);
     }
+    // F-46: trust flipped back during the live check — reload trusted snapshot.
+    if (!trustedAtEntry && isTrustedNow()) await reloadBounded();
   }
 
   /** F-88: evict a live session whose substrate MCP trust could not be revoked

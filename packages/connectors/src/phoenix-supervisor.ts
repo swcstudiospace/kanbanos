@@ -826,7 +826,10 @@ export class PhoenixSupervisor {
     try {
     while (Date.now() < deadline) {
       if (isExited() || this.#stopRequested) return { kind: "exited" };
-      const budget = () => Math.max(1, Math.min(this.#readyProbeIntervalMs, deadline - Date.now()));
+      // F-45: per-request timeout bounded by remaining deadline only — capping
+      // it at the poll interval aborts every poll from a genuine Phoenix that
+      // consistently responds slower than that interval.
+      const budget = () => Math.max(1, deadline - Date.now());
       try {
         // Spec obligations only: an unauthenticated probe must be 401 (bearer
         // enforced on every route), then an authenticated 2xx is ready and an
