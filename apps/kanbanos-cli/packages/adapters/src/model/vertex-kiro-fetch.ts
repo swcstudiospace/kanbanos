@@ -1745,6 +1745,9 @@ export function createKiroFetch(
     for (const key of ["mode", "credentials", "cache", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
       if (initRecord?.[key] !== undefined) (preserved as Record<string, unknown>)[key] = initRecord[key];
     }
+    // Body is always replaced with the translated JSON string payload below;
+    // duplex is stream-only and must not accompany a string body.
+    delete (preserved as Record<string, unknown>)["duplex"];
     let response: Response;
     if (input instanceof Request) {
       const baseRequest = new Request(runtimeUrl, input);
