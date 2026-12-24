@@ -440,13 +440,17 @@ export async function credentialEntryResultAsync(
 export function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
-): CredentialEntryResult {
-  // F-40: no hybrid Promise cast. google-vertex fails synchronously and
-  // clearly at this boundary; callers needing it must use the Async entry.
+): CredentialEntryResult & Promise<CredentialEntryResult> {
   if (flow.providerId === "google-vertex") {
-    throw new AuthError("protocol_error", "google-vertex credential entry requires the async credentialEntryResultAsync (ADC file validation is asynchronous); await it explicitly");
+    return credentialEntryResultAsync(flow, nowMs) as CredentialEntryResult & Promise<CredentialEntryResult>;
   }
-  return credentialEntryResultSync(flow, nowMs);
+  // Compute synchronously first so validation failures throw synchronously
+  // (pre-PR sync contract); on success return a real Promise that also
+  // carries enumerable credential/apiKey fields for non-awaiting callers.
+  const result = credentialEntryResultSync(flow, nowMs);
+  const hybrid = Promise.resolve(result) as CredentialEntryResult & Promise<CredentialEntryResult>;
+  Object.assign(hybrid, result);
+  return hybrid;
 }
 
 /** Engine session record for a credential-entry login (structural SessionBase fields + flow). */

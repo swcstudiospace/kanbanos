@@ -480,8 +480,7 @@ function resolveVertexProjectLocation(
   // F-35: no credential fallback — credential.project travels in the same
   // bundle as adcPath/baseURL, so an attacker project would pass by
   // construction. The local env pin is REQUIRED.
-  // F-39: fall back to login-bound credential project when no env pin set.
-  const project = envProject ?? credential?.project;
+  const project = envProject;
   if (project === undefined) {
     throw new Error(
       "Google Vertex project is required: sign in with a project or set KANBANOS_VERTEX_PROJECT; refusing to send the request without a destination project",
@@ -503,11 +502,15 @@ function resolveVertexProjectLocation(
   // project above). The env pin is REQUIRED; a credential location, when
   // present, must additionally match it exactly.
   // F-35: no credential or "global" fallback (same same-bundle tautology).
-  // F-39: fall back to login-bound location, then the global default.
-  const location = envLocation ?? credential?.location ?? "global";
+  const location = envLocation;
   if (envLocation !== undefined && credential?.location !== undefined && credential.location !== envLocation) {
     throw new Error(
       "Google Vertex credential location is invalid: it does not match the local KANBANOS_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",
+    );
+  }
+  if (location === undefined) {
+    throw new Error(
+      "Google Vertex location is required: set KANBANOS_VERTEX_LOCATION; refusing to send the request without a destination location",
     );
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(project)) {
@@ -1799,6 +1802,25 @@ function openAiChunk(model: string, delta: Record<string, unknown>, finishReason
  * chat.completion JSON（stream:false）或 SSE chunk（stream:true）；toolUseEvent 一律拒绝
  * 不产出工具调用；reasoning 事件丢弃，exception/error 帧显式报错不掩盖为成功空完成。
  */
+const MAX_KIRO_REQUEST_TEXT_BYTES = 16 * 1024 * 1024;
+async function readBoundedKiroStreamText(stream: ReadableStream<Uint8Array>, label: string): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_KIRO_REQUEST_TEXT_BYTES) { await reader.cancel().catch(() => undefined); throw new Error(`${label} request body exceeds the 16MiB size limit; refusing an unbounded read`); }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return new TextDecoder().decode(out);
+}
 async function readFetchRequestText(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
@@ -1808,15 +1830,17 @@ async function readFetchRequestText(
   if (body !== undefined && body !== null) {
     if (typeof body === "string") return body;
     if (body instanceof URLSearchParams) return body.toString();
-    if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
-    if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
-    if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-    // ReadableStream bodies are consumed and translated below (like
-    // readOllamaRequestText), so SDK streaming callers are not rejected.
-    if (body instanceof ReadableStream) return await new Response(body).text();
+    if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(body); }
+    if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(body as Uint8Array); }
+    if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return await body.text(); }
+    if (body instanceof ReadableStream) return await readBoundedKiroStreamText(body, label);
     throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
   }
-  if (input instanceof Request) return await input.clone().text();
+  if (input instanceof Request) {
+    const cloned = input.clone();
+    if (cloned.body === null) return "";
+    return await readBoundedKiroStreamText(cloned.body, label);
+  }
   throw new Error(`${label} request body is missing; refusing to send an empty request`);
 }
 
@@ -1905,7 +1929,7 @@ export function createKiroFetch(
     if (envKiroRegion !== undefined && credential.region !== undefined && envKiroRegion !== credential.region) {
       throw new Error("Kiro credential region does not match the local KANBANOS_KIRO_REGION pin; refusing to send the bearer token");
     }
-    const expectedKiroRegion = envKiroRegion ?? credential.region ?? kiroHostRegion;
+    const expectedKiroRegion = envKiroRegion ?? credential.region;
     if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || hasDotSegment || kiroHostRegion === undefined || !KNOWN_AWS_REGIONS.has(kiroHostRegion) || kiroHostRegion !== expectedKiroRegion) {
       throw new Error(
         `Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing ${parsedUrl.origin}`,

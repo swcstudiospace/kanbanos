@@ -1190,18 +1190,9 @@ export function createAssistantTextStripFetch(
       initBody.type.toLowerCase().includes("json");
     const isJsonContentType = effectiveContentType.includes("json") || blobIsJsonBody;
     const explicitNonStringBody = initBody !== undefined && initBody !== null && typeof initBody !== "string";
-    // F-34: forward unsupported/non-JSON bodies (FormData, binary Blob,
-    // unknown shapes) unchanged as documented; decodable bodies
-    // (ArrayBuffer/view/Blob/stream/string) proceed to inspection below
-    // regardless of content-type.
-    void hasBody; void blobBinaryBody; void explicitNonStringBody; void isJsonContentType; void isBinaryContentType;
-    if (initBody !== undefined && initBody !== null && typeof initBody !== "string" &&
-      !(initBody instanceof URLSearchParams) && !(initBody instanceof ArrayBuffer) &&
-      !ArrayBuffer.isView(initBody) && !(typeof Blob !== "undefined" && initBody instanceof Blob) &&
-      !(initBody instanceof ReadableStream)) {
-      return underlying(input, init);
-    }
-    if (blobBinaryBody) return underlying(input, init);
+    // Fail closed: unsupported/non-JSON bodies are never forwarded
+    // unstripped (see the content-type check after the read below).
+    void blobBinaryBody;
     // Fail closed on any read error (including readOllamaRequestText's
     // explicit unsupported-body throw for FormData etc.): forwarding the
     // original input/init unchanged would send prior assistant text intact
@@ -1214,10 +1205,26 @@ export function createAssistantTextStripFetch(
       rawBody = await readOllamaRequestText(input, init);
       strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
     } catch (error) { throw error; }
-    // F-32: a Request-held (or explicit non-string) body with a non-JSON content-type — empty or text/plain — whose decoded text is not a JSON object/array is a forged multipart/binary payload the JSON stripper cannot inspect; fail closed instead of forwarding it (replayed or byte-identical). Explicit text/* on a Request-held body likewise fails closed even when parseable, since the endpoint may interpret it under that content-type rather than as examined JSON. String init bodies with a JSON-shaped payload and no content-type keep the existing passthrough.
-    // F-34: string/non-string bodies without a JSON content-type are no
-    // longer hard-failed; the stripper no-ops on non-JSON and the examined
-    // body is forwarded as before.
+    // Fail closed on non-JSON bodies the stripper cannot inspect: explicit
+    // non-string bodies without a JSON content-type, binary/multipart
+    // content-types, and text/* bodies that are not a JSON object/array
+    // (or a bare explicit text/plain on a Request-held body) are refused
+    // rather than forwarded unstripped.
+    if (hasBody && rawBody !== undefined && !isJsonContentType) {
+      const refuseUnstripped = (): never => { throw new Error("assistant-text strip fetch refuses a non-JSON request body; refusing to send an unstripped request"); };
+      if (explicitNonStringBody) refuseUnstripped();
+      else if (isBinaryContentType(effectiveContentType)) refuseUnstripped();
+      else if (effectiveContentType.startsWith("text/")) {
+        let isJsonShape = false;
+        try { const parsed = JSON.parse(rawBody) as unknown; isJsonShape = typeof parsed === "object" && parsed !== null; } catch { isJsonShape = false; }
+        if (!isJsonShape) refuseUnstripped();
+        else if (input instanceof Request && initBody == null) {
+          const mergedRaw = new Headers(input.headers);
+          if (init?.headers !== undefined) for (const [name, value] of new Headers(init.headers)) mergedRaw.set(name, value);
+          if (!(mergedRaw.get("content-type")?.toLowerCase().trim() ?? "").includes(";")) refuseUnstripped();
+        }
+      }
+    }
     // No-op (strippedBody === undefined) still flows through the merged
     // headers / redirect:"error" / content-length deletion below.
     // F-32: the consumed stream may live on the Request itself (read via
@@ -1393,8 +1400,12 @@ function wrapOllamaLoopbackSse(response: Response): Response {
         const sep = m[0] ?? "";
         pending = pending.slice(m.index + sep.length);
         if (!check(frame)) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
-        // F-42: deliver checked frames immediately (streaming TTFT).
-        controller.enqueue(encoder.encode(`${frame}${sep}`));
+        // Hold checked frames until flush succeeds so a later forged frame
+        // cannot leak earlier clean frames already delivered to the SDK.
+        const held = encoder.encode(`${frame}${sep}`);
+        heldBytes += held.byteLength;
+        if (heldBytes > 64 * 1024 * 1024) { failed = true; controller.error(new Error("Ollama loopback SSE response exceeds the 64MiB size limit; refusing to buffer an unbounded stream from the unauthenticated loopback origin")); return; }
+        heldFrames.push(held);
       }
     },
     flush(controller) {
@@ -1402,9 +1413,12 @@ function wrapOllamaLoopbackSse(response: Response): Response {
       pending += decoder.decode();
       if (pending.length > 0) {
         if (!check(pending)) { controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
+        for (const held of heldFrames) controller.enqueue(held);
         controller.enqueue(encoder.encode(pending));
+      } else {
+        for (const held of heldFrames) controller.enqueue(held);
       }
-      void heldFrames; void heldBytes;
+      heldFrames.length = 0; heldBytes = 0;
     },
   }));
   return new Response(stream, { headers, status: response.status, statusText: response.statusText });
