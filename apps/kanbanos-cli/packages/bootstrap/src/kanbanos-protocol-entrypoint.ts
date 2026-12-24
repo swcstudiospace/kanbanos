@@ -2212,6 +2212,46 @@ export async function runKanbanOSProtocolAgent(
         // F-67: start unresolved — never seed from a caller-supplied
         // appOptions.sessionId, which createKanbanOSApp may remap to a
         // different real id; the getter fails closed until creation resolves.
+        // Per-session Realm provisioning (restored): derive the session env
+        // through the startup plan overlay + ultrathink host routing, and
+        // provision a per-session plugin when the session claims Realm
+        // semantics with no startup plugin behind it.
+        if (clearedRealmDisposal !== undefined) await clearedRealmDisposal;
+        const ultrathinkState = (connectorBoot?.snapshot() as { ultrathink?: { status?: { state?: string } } } | undefined)?.ultrathink?.status?.state;
+        const ultrathinkEnabled = ultrathinkState === "ready" || ultrathinkState === "degraded";
+        const preUltrathinkEnv = applyRealmEnvOverlay(
+          { ...telemetryEnv, ...appOptions.env },
+          appRealmEnvPlan,
+          { hasStartupRealmPlugin: realmPlugin !== undefined },
+        );
+        const sessionEnvRaw = resolveUltrathinkHostEnv(preUltrathinkEnv, ultrathinkEnabled);
+        let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
+        let sessionEnv: Record<string, string | undefined> = { ...sessionEnvRaw };
+        let appOptionsWithPerSessionRealmPlugin: typeof appOptions =
+          realmPlugin !== undefined ? { ...appOptions, realmPlugin } : appOptions;
+        if (
+          needsPerSessionRealmPlugin({
+            sessionEnv: sessionEnvRaw,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            hasStartupRealmPlugin: realmPlugin !== undefined,
+          })
+        ) {
+          const pluginEnv = buildPerSessionRealmEnv({
+            sessionEnv: sessionEnvRaw,
+            plan: appRealmEnvPlan,
+            preUltrathinkEnv,
+          });
+          perSessionRealmPlugin = createRealmPlugin({
+            workspaceRoot: options.cwd ?? process.cwd(),
+            env: pluginEnv,
+            logger,
+            honourExplicitReadOnly: true,
+          });
+          sessionRealmPlugins.push(perSessionRealmPlugin);
+          const resolvedMode = await resolvePerSessionRealmPluginMode(perSessionRealmPlugin);
+          sessionEnv = narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv, { resolvedMode });
+          appOptionsWithPerSessionRealmPlugin = { ...appOptions, realmPlugin: perSessionRealmPlugin };
+        }
         let liveSessionId: string | undefined = undefined;
         const createdApp = await createKanbanOSApp({
           ...applyProtocolProviderRegistry(
@@ -2240,7 +2280,23 @@ export async function runKanbanOSProtocolAgent(
             substrateSessionStartHook,
             substrateSteeringHook,
           ],
-          env: { ...sessionEnv, KANBANOS_SUBSTRATE_ENABLED: substrateEnabledFlag ? "1" : "0" },
+          env: (() => {
+            const env: Record<string, string | undefined> = {
+              ...sessionEnv,
+              ...(telemetryDeviceMid ? { KANBANOS_TELEMETRY_DEVICE_MID: telemetryDeviceMid } : {}),
+            };
+            Object.defineProperty(env, "KANBANOS_SUBSTRATE_ENABLED", {
+              configurable: true,
+              enumerable: true,
+              get: () => {
+                if (!substrateEnabledFlag) return "0";
+                const sid = liveSessionId;
+                if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return "0";
+                return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
+              },
+            });
+            return env;
+          })(),
           // dynamic-mcp-config.prepare 据此合并内置 substrate 入口。必须是 live getter：
           // 会话存活期间 toolkit/toggle 改 substrateEnabledFlag 后，prepare 重跑时读到新值。
           // 字面量与 app/dynamic-mcp-config.ts 对齐，勿单方改名。
@@ -2252,33 +2308,6 @@ export async function runKanbanOSProtocolAgent(
             if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return false;
             return substrateRegistry.hasVerifiedAttach(sid);
           },
-          env: (() => {
-            const env = {
-              ...telemetryEnv,
-              ...appOptions.env,
-              ...(telemetryDeviceMid ? { KANBANOS_TELEMETRY_DEVICE_MID: telemetryDeviceMid } : {}),
-            };
-            Object.defineProperty(env, "KANBANOS_SUBSTRATE_ENABLED", {
-              configurable: true,
-              enumerable: true,
-              // F-48: gate on verified attach (register's HMAC responder proof), not the
-              // bare toggle — otherwise a squatter on 7410 becomes a trusted MCP server.
-              // F-62/F-75: without this session's own verified attach, fail closed —
-              // never inherit another session's verified attach (hasVerifiedAttach()
-              // with no argument). An app whose sessionId is not yet resolved
-              // (F-69/F-2) fails closed until the created app supplies its real
-              // id via liveSessionId, then gates on its own verification.
-              get: () => {
-                if (!substrateEnabledFlag) return "0";
-                // Live read of the created app's eventual sessionId (F-2);
-                // unresolved yet => fail closed.
-                const sid = liveSessionId;
-                if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return "0";
-                return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
-              },
-            });
-            return env;
-          })(),
           ...(nodeReplBrowserBroker ? { nodeReplBrowserBroker } : {}),
           ...(mcpConnectionPool
             ? {
@@ -2302,6 +2331,19 @@ export async function runKanbanOSProtocolAgent(
             connection.send({ method: kanbanosProtocolNotifications.toolExecResource, params }),
         });
         liveSessionId = createdApp.sessionId;
+        if (perSessionRealmPlugin !== undefined) {
+          bindPerSessionRealmPluginToAppClose({
+            app: createdApp,
+            sessionRealmPlugins,
+            plugin: perSessionRealmPlugin,
+            onError: (failure) =>
+              logger.warn("Per-session Realm plugin disposal failed", {
+                event: "kanbanos_protocol.realm_plugin.per_session_dispose_failed",
+                module: "bootstrap.kanbanos_protocol",
+                errorType: failure instanceof Error ? failure.name : typeof failure,
+              }),
+          });
+        }
         return createdApp;
       },
       pluginPreparation,

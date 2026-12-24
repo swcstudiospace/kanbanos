@@ -921,9 +921,13 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
   it("F-9: seen requestIds are never evicted at the cap — an early redelivery stays duplicate, new ids drop capacity", async () => {
     const { registry, scheduler } = setup();
     await attachSession(registry, scheduler);
-    for (let i = 0; i < 520; i += 1) registry.receiveSteering(steering({ requestId: `r${i}` }));
-    // Only the first pending-bounded batch applies; the rest filled seen ids.
-    expect(registry.drainSteeringAtTurnBoundary("s1")).toHaveLength(16);
+    // Pending-capacity drops return before seenRequestIds.add, so fill the
+    // seen set in pending-bounded batches (16 accepted, drained/applied,
+    // repeat) until the 512-id seen cap is actually reached.
+    for (let batch = 0; batch < 32; batch += 1) {
+      for (let i = 0; i < 16; i += 1) registry.receiveSteering(steering({ requestId: `r${batch * 16 + i}` }));
+      expect(registry.drainSteeringAtTurnBoundary("s1")).toHaveLength(16);
+    }
     // The earliest applied id must never become acceptable again via eviction.
     expect(registry.receiveSteering(steering({ requestId: "r0" }))).toEqual({ status: "dropped", requestId: "r0", reason: "duplicate" });
     expect(registry.receiveSteering(steering({ requestId: "r-new" }))).toEqual({ status: "dropped", requestId: "r-new", reason: "capacity" });
