@@ -669,6 +669,10 @@ export class SubstrateSessionRegistry {
       // F-3: a retained registered record deciding `attached` must re-verify on schedule,
       // not publish stale verifiedAt as fresh trust with no expiry timer (setEnabled parity).
       else if (record.state === "attached") this.#scheduleAttach(record, this.#reverifyDelayMs(record));
+      // F-2: still no credential — the scheduled retry just cancelled must be
+      // re-armed (handleSessionStart/setEnabled parity), or a credential
+      // supplied later is never discovered.
+      else if (record.state === "needs-credentials") this.#scheduleRetry(record);
     }
   }
 

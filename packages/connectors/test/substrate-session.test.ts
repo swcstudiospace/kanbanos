@@ -154,6 +154,20 @@ describe("Substrate SessionStart hook (specs/phoenix-supervision.md U3b)", () =>
     expect(registry.getStatus("s1")?.state).toBe("attached");
   });
 
+  it("F-2: notifyCredentialAvailable with still no credential re-arms the retry poll", async () => {
+    let credential = false;
+    const { registry, scheduler } = setup({ hasCredential: () => credential, credential: () => (credential ? "test-token" : undefined) });
+    registry.handleSessionStart("s1");
+    expect(scheduler.pendingDelays()).toEqual([10]);
+    registry.notifyCredentialAvailable("s1"); // still no credential: cancelled poll must be re-armed
+    expect(registry.getStatus("s1")?.state).toBe("needs-credentials");
+    expect(scheduler.pendingDelays()).toEqual([10]);
+    credential = true; // supplied later with no further notify: poll alone recovers
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("attached");
+  });
+
   it("401 on register -> needs-credentials, and a later credential re-triggers attach", async () => {
     let registerCalls = 0;
     const register = vi.fn(async ({ sessionId }: { sessionId: string }) => {

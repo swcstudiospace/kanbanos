@@ -14,7 +14,7 @@
  * predicate module (imports nothing; shared never imports connectors, so no cycle); the host
  * validates the health shape against the shared wire schema before it reaches the renderer.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Agent, request as httpRequest } from "node:http";
@@ -964,14 +964,33 @@ export class PhoenixSupervisor {
         // and the same start-time captured for this spawned child, so a
         // squatter binding the port after the genuine child died (or pid
         // reuse) can never pass childSendable() on the fresh-dial path.
+        // F-4: synchronous OS liveness on every platform — /proc on Linux,
+        // `ps` on other POSIX, `tasklist` on Windows. kill(pid,0)+cached exit
+        // flags alone pass zombies/just-exited children whose exit event
+        // libuv has not processed, reopening the fresh-dial harvest race.
         const procStat = (pid: number): { state: string; startTime: string } | null => {
           try {
-            const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
-            const close = raw.lastIndexOf(")");
-            if (close < 0) return null;
-            const rest = raw.slice(close + 2).split(" ");
-            // rest[0]=state(field3); starttime is field22 => rest[19].
-            return { state: rest[0] ?? "", startTime: rest[19] ?? "" };
+            if (process.platform === "linux") {
+              const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+              const close = raw.lastIndexOf(")");
+              if (close < 0) return null;
+              const rest = raw.slice(close + 2).split(" ");
+              // rest[0]=state(field3); starttime is field22 => rest[19].
+              return { state: rest[0] ?? "", startTime: rest[19] ?? "" };
+            }
+            if (process.platform === "win32") {
+              const out = spawnSync("tasklist", ["/FI", `PID eq ${pid}`, "/NH"], { encoding: "utf8", timeout: 2_000 });
+              const text = typeof out.stdout === "string" ? out.stdout : "";
+              if (out.status !== 0 || /no tasks/i.test(text)) return null;
+              const present = text.split(/\r?\n/).some((line) => line.trim().split(/\s+/).includes(String(pid)));
+              return present ? { state: "R", startTime: "" } : null;
+            }
+            const stat = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
+            const state = typeof stat.stdout === "string" ? stat.stdout.trim().split(/\s+/)[0] ?? "" : "";
+            if (stat.status !== 0 || state === "") return null;
+            const started = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
+            const startTime = typeof started.stdout === "string" ? started.stdout.trim() : "";
+            return { state, startTime };
           } catch { return null; }
         };
         const childPid = expectedChild.pid;
@@ -980,11 +999,12 @@ export class PhoenixSupervisor {
           const pid = expectedChild.pid;
           if (pid === undefined) return false;
           try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EPERM") return false; }
+          const now = procStat(pid);
+          if (now === null || now.state.startsWith("Z")) return false;
           if (childStartTime) {
-            const now = procStat(pid);
-            if (now === null || now.state === "Z" || now.startTime !== childStartTime) return false;
-          } else if (process.platform === "linux" && childPid !== undefined && procStat(pid) !== null) {
-            return false; // /proc readable now but start-time capture missed: fail closed
+            if (now.startTime !== childStartTime) return false;
+          } else if (process.platform !== "win32" && childPid !== undefined) {
+            return false; // OS-readable now but start-time capture missed: fail closed (reuse/zombie indistinguishable)
           }
           return true;
         };

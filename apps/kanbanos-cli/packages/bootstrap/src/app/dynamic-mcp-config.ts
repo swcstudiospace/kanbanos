@@ -162,11 +162,14 @@ function identityMemoKey(value: unknown): string | null {
   try {
     fp = fingerprint(value, new Set());
   } catch { return null; }
+  // F-3: retain only hashes in the long-lived cache — fp/key may embed
+  // literal bearer values from caller server maps.
+  const fpHash = createHash("sha256").update(fp).digest("hex");
   const hit = memoKeyCache.get(value);
-  if (hit !== undefined && hit.fp === fp) return hit.key;
+  if (hit !== undefined && hit.fp === fpHash) return hit.key;
   try {
-    const key = mcpConfigKey(value);
-    memoKeyCache.set(value, { fp, key });
+    const key = createHash("sha256").update(mcpConfigKey(value)).digest("hex");
+    memoKeyCache.set(value, { fp: fpHash, key });
     return key;
   } catch { return null; }
 }
@@ -200,6 +203,18 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       seen.set(value, entry);
       let nonPlain = false;
       for (const item of value) { const r = snapshotCallerInput(item, seen); out.push(r.value); nonPlain ||= r.nonPlain; entry.nonPlain = nonPlain; }
+      // F-5: copy extra own keys (non-index/symbol/non-enumerable) like object
+      // keys and flag nonPlain — dropping them lost values downstream and let
+      // later mutation serve a stale memo key computed on the stripped copy.
+      for (const k of Reflect.ownKeys(value)) {
+        if (k === "length" || (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k))) continue;
+        nonPlain = true; entry.nonPlain = true;
+        const desc = Object.getOwnPropertyDescriptor(value, k);
+        const raw = desc !== undefined && "value" in desc ? desc.value : (value as unknown as Record<PropertyKey, unknown>)[k];
+        const r = snapshotCallerInput(raw, seen);
+        Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+        nonPlain ||= r.nonPlain; entry.nonPlain = nonPlain;
+      }
       return { value: out, nonPlain };
     }
     const proto = Object.getPrototypeOf(value);
@@ -387,7 +402,9 @@ export async function createAppMcpConfigurationSource(input: {
           if (servers !== null && typeof servers === "object") ids = Object.entries(servers).map(([n, e]) => `${n}#${e !== null && typeof e === "object" ? memoRefId(e as object) : String(e)}`).join(",");
         }
         const deep = containsNonPlain(v) ? (identityMemoKey(v) ?? "nonplain") : "";
-        return `${key}|${ids}|${deep}`;
+        // F-3: hash before retaining in the long-lived revision string —
+        // mcpConfigKey/fingerprint/ids may embed a literal bearer value.
+        return createHash("sha256").update(`${key}|${ids}|${deep}`).digest("hex");
       };
       return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), envParts.toSorted(), revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers)]); // F-7: hashed token values only
     },

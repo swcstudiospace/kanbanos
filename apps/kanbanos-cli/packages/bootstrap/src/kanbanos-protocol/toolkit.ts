@@ -137,12 +137,15 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
 }
 
 /**
- * F-4: names of live substrate entries in a listMcpServers() map. A URL-less
- * connected/connecting projection proves nothing about its target (real
- * projections carry no URL), so it counts only under the canonical
- * `substrate` key; under any other key only a provable 7410-targeting or
- * SUBSTRATE_TOKEN-bearing entry counts — an unrelated connected HTTP server
- * must not fail revocation/evict the session.
+ * F-4: names of live substrate entries in a listMcpServers() map. Real
+ * projections carry no URL/bearer ({status:'connected',transport:'http',
+ * toolCount}), so under the canonical `substrate` key the fail-closed
+ * `isLiveSubstrateMcpEntryStillPresent` verdict alone counts — requiring
+ * 7410/bearer evidence there would report revocation while the pooled
+ * 7410 connection may still be live. Under any other key a URL-less
+ * projection proves nothing about its target, so only provable
+ * 7410-targeting or SUBSTRATE_TOKEN-bearing entries count — an unrelated
+ * connected HTTP server must not fail revocation/evict the session.
  */
 function has7410OrSubstrateBearer(entry: unknown, seen = new Set<object>()): boolean {
   if (typeof entry === "string") return /substrate_token/i.test(entry) || /(?:\]:7410|:7410)(?:[/\s?#]|$)/.test(entry);
@@ -158,13 +161,15 @@ function has7410OrSubstrateBearer(entry: unknown, seen = new Set<object>()): boo
 }
 export function liveSubstrateMcpEntryNames(live: unknown): string[] {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return [];
-  // F-3/F-4: a URL-less connected/connecting projection under `substrate`
-  // alone proves no 7410 target — a legitimate distinct-port user entry's
-  // projection is likewise URL-less. Require provable 7410/bearer evidence
-  // for every key; the canonical `substrate` key is not evidence by itself.
+  // F-1: under the canonical `substrate` key, a URL-less connected/connecting
+  // remote projection is exactly the real pooled projection and revocation
+  // is not proved while it reports live (distinct-URL entries still prove a
+  // distinct target inside isLiveSubstrateMcpEntryStillPresent). Under any
+  // other key require provable 7410/bearer evidence.
   return Object.entries(live as Record<string, unknown>)
     .filter(([name, entry]) =>
-      isLiveSubstrateMcpEntryStillPresent(entry) && has7410OrSubstrateBearer(entry))
+      isLiveSubstrateMcpEntryStillPresent(entry) &&
+      (name === "substrate" || has7410OrSubstrateBearer(entry)))
     .map(([name]) => name);
 }
 
