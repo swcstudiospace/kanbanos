@@ -94,13 +94,12 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
   // F-13 (review): %0 is the batch script-name positional on the .cmd
   // shim path, so cover %0 too ([0-9] with a non-digit lookahead still
   // lets %20 URL escapes pass the positional check itself).
-  if (/(?<!%)%(?:[0-9](?![0-9])|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
-  // F-11 (review): multi-digit positional forms (%12foo% / %12foo) expand
-  // as %1 followed by literal text, so the (?![0-9]) above must not let
-  // %<digit><digit...><letter> pass. The established %20 URL-escape
-  // carve-out stays exempt (a%20b%20c, solitary %20); every other
-  // %<digits><letter> form rejects, paired or solitary.
-  if (/(?<!%)%(?!20)[0-9]+[A-Za-z_]/.test(value)) return true;
+  // F-16: any %<digit> rejects, incl. %20-style (%2 positional + literal
+  // remainder on the .cmd-shim batch path) — no URL-escape carve-out.
+  if (/(?<!%)%(?:[0-9]|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
+  // F-16: the %20 URL-escape exemption is removed — %20a% / solitary %20
+  // expand as %2 on the .cmd-shim batch path, so %<digit> forms reject
+  // above regardless of following digits/letters.
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -136,7 +135,7 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
       // F-11 (review): digit-start paired inners with a letter (%12foo%)
       // are %1-style positional expansions, not benign literals; only the
       // %20 URL-escape carve-out (inner starting "20") still passes.
-      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner) && !(delimiter === "%" && inner.startsWith("20")))
+      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner))
         return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }

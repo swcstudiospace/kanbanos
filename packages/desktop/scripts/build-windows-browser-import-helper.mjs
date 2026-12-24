@@ -161,7 +161,10 @@ try {
   // (runCommand "failed with code N") is a genuine build error and must
   // surface as such, not be masked as a trust refusal.
   const msg = error?.message ?? String(error);
-  if (/failed with code \d+/.test(msg) || error?.code !== undefined) {
+  // F-17: only runCommand's "failed with code N" is a compilation failure;
+  // a coded raw spawn error (ENOENT etc. from a re-vet/spawn refusal) must
+  // fall through to the trust diagnostic below, not read as compilation.
+  if (/failed with code \d+/.test(msg)) {
     throw new Error(`browser-import helper: csc compilation failed (${msg})`, { cause: error });
   }
   throw new Error(

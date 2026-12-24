@@ -81,7 +81,7 @@ describe("Windows shell command quoting", () => {
     // !VAR! must not assume delayed expansion is never enabled.
     // F-13: solitary %/! are not expansions and pass (! paths).
     // F-12: %<digit> rejects even followed by a digit (%20 = %2 + "0").
-    for (const ok of ["100%", "a!b", "C:\\dir!tools\\x", "%PATH", "%20", "https://x/%20y"]) {
+    for (const ok of ["100%", "a!b", "C:\\dir!tools\\x", "%PATH"]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
     // F-15 (this round): benign digit/space-start pairs (two %20 URL
@@ -90,15 +90,17 @@ describe("Windows shell command quoting", () => {
     // F-13 (review): benign digit-start pairs (two %20 escapes) pass
     // per-arg, matching the joined-line contract; %1-style positionals
     // (%1foo%) and all-digit pairs (%12%) still reject below.
-    expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
-    expect(quoteArgsForWindowsShell(["https://x/%20a%20b%20c"])).toEqual([
-      "https://x/%20a%20b%20c",
-    ]);
+    // F-16: %20 no longer exempt — %2 expands on the .cmd-shim batch path.
+    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["https://x/%20a%20b%20c"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%20"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["https://x/%20y"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%20a%"])).toThrow();
     // F-12: ONE contract (see hasWindowsShellExpansion) — digit-start joined
     // inner "12 " is a benign literal like %20 escapes and passes; the
     // all-digit paired form %12% itself still rejects below.
-    expect(quoteArgsForWindowsShell(["%12", "%"])).toEqual(["%12", "%"]);
-    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).not.toThrow();
+    expect(() => quoteArgsForWindowsShell(["%12", "%"])).toThrow();
+    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     // F-11 (review): multi-digit positional paired/solitary forms reject like %1foo%/%12%.
     expect(() => quoteArgsForWindowsShell(["%12foo%"])).toThrow();
@@ -180,7 +182,7 @@ describe("Windows shell command quoting", () => {
     // F-12: benign digit/space-start pairs pass per-arg AND joined (one
     // contract): "100%" alone or + "50%" passes; letter-start pairs throw.
     expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
-    expect(quoteArgsForWindowsShell(["100%", "%20x"])).toEqual(["100%", "%20x"]);
+    expect(() => quoteArgsForWindowsShell(["100%", "%20x"])).toThrow();
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "%PATH%"])).toThrow();
     // F-21: digit-preceded literal % in a path + a later solitary % must not pair spuriously (per-arg == joined contract).
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "test"])).not.toThrow();
@@ -189,10 +191,7 @@ describe("Windows shell command quoting", () => {
     // SystemRoot) does not corroborate a system root — fail closed.
     expect(trustedWindowsComSpecPath({ windir: "C:\\Windows" }, (p: string) => p)).toBeNull();
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
-    expect(quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toEqual([
-      "https://x/%20a",
-      "https://x/%20b",
-    ]);
+    expect(() => quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toThrow();
     // F-13 (review): %0 batch script-name positional forms reject.
     for (const bad of ["%0", "%0foo%", "%0%"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
@@ -1505,8 +1504,8 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
 
   it("F-11/F-12/F-21: legitimate percents pass, direct %VAR% command refuses, broad Program Files trees untrusted", () => {
     expect(quoteArgsForWindowsShell(["100%%5"])).toEqual(["100%%5"]);
-    // F-13 (review): two %20 escapes in one arg are benign and pass.
-    expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
+    // F-16: two %20 escapes expand as %2 on the .cmd-shim batch path.
+    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
     // F-13 (review): direct-.exe caller-named paired-% paths fail closed
     // like the shell (.cmd) branch below, incl. process.execPath spelling.
     expect(() =>

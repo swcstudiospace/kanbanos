@@ -41,10 +41,9 @@ if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
   else {
-    // F-14 (review round): fail loud (exit 1), never SKIP+exit 0 — the
-    // headline command chains this leg on every host, so on a host with no
-    // AppImage/NSIS leg (e.g. macOS) the headline must fail rather than go
-    // green with zero platform evidence. Platform evidence comes only from
+    // F-14: standalone --platform-leg fails loud (exit 1) off-platform;
+    // the headline chains --platform-leg-if-supported instead (SKIP+exit 0
+    // off-platform, no platform evidence claimed). Platform evidence comes only from
     // a Linux/win32 --platform-leg run or the standalone fail-loud
     // :appimage/:nsis scripts on their runners.
     console.error(
