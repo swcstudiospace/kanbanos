@@ -952,4 +952,38 @@ assert.equal(
   0,
   "F-17/F-18: no executable resolver access in template-joined code (string-data mentions allowed)",
 );
+// F-18 (review): cross-module coverage — follow autoUpdater.ts's relative
+// import graph and assert no imported module carries a credential/provider
+// surface (requestHeaders/Authorization/Bearer/resolver invocation/
+// setFeedURL), closing the textual-only gap for provider construction
+// moved outside applyGitHubUpdateProvider or into a helper module. The
+// behavioral smoke's executed packaged-feed capture remains the runtime
+// backstop for the packaged path.
+{
+  const visited = new Set();
+  const queue = [resolve(desktopDir, "src/main/autoUpdater.ts")];
+  while (queue.length) {
+    const file = queue.shift();
+    if (visited.has(file)) continue;
+    visited.add(file);
+    let content;
+    try { content = readFileSync(file, "utf8"); } catch { continue; }
+    if (!file.endsWith("autoUpdater.ts")) {
+      assert.doesNotMatch(
+        stripComments(content, true),
+        /requestHeaders|\bAuthorization\b|\bBearer\b|resolveKanbanOSJwtToken\s*\(|\.resolveKanbanOSJwtToken\b|setFeedURL\s*\(/,
+        `F-18: imported module ${file} must carry no credential/provider surface`,
+      );
+    }
+    for (const m of content.matchAll(/(?:from\s+|import\s*\(?\s*|require\s*\(\s*)["'](\.[^"']+)["']/g)) {
+      const base = resolve(file, "..", m[1]);
+      const candidates = ["", ".ts", ".mts", ".mjs", ".js", ".json"].flatMap((e) => [base + e, resolve(base, "index" + e)]);
+      if (m[1].endsWith(".js")) candidates.push(base.slice(0, -3) + ".ts");
+      for (const cand of candidates) {
+        try { readFileSync(cand, "utf8"); queue.push(cand); break; } catch {}
+      }
+    }
+  }
+  assert.ok(visited.size >= 2, "F-18: autoUpdater import graph must be walked (found only itself)");
+}
 console.log(`PASS auto-update-source-security-smoke (${variant})`);

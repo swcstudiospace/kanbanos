@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertNoJoinedWindowsShellExpansion,
   isTrustedWindowsCscCandidate,
   isTrustedWindowsPnpmPath as isTrustedWindowsPnpmPathRaw,
   quoteArgsForWindowsShell,
@@ -162,8 +163,10 @@ describe("Windows shell command quoting", () => {
     // F-12 (review): benign digit/space-start pairs formed only across
     // args on the joined line ("100%"+"50%", two "%20" URL escapes) pass;
     // a space-start pair inside a single arg still rejects.
-    expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
-    expect(quoteArgsForWindowsShell(["100%", "%20x"])).toEqual(["100%", "%20x"]);
+    expect(() => quoteArgsForWindowsShell(["100%", "50%"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["100%", "%20x"])).toThrow();
+    expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "%PATH%"])).toThrow();
+    expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
     expect(quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toEqual([
       "https://x/%20a",
       "https://x/%20b",
@@ -933,9 +936,10 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
     expect(() => resolveWindowsShellSpawn("electron-rebuild.cmd", { env: {} })).toThrow(
       /refusing/,
     );
-    // F-14 (review round): bare generic names keep legacy PATH contract without a trusted candidate.
+    // F-14 (review): bare generic names fail closed in the resolver without
+    // a trusted where.exe candidate (runCommand keeps the legacy contract).
     for (const bare of ["git", "tar", "node"]) {
-      expect(resolveWindowsShellSpawn(bare, { env: {} }).command).toBe(bare);
+      expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing/);
     }
   });
   // F-11/F-13/F-14: absolute untrusted tool paths fail closed (never the
@@ -1258,9 +1262,10 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // untrusted' — any failure is the spawn itself (e.g. ENOENT), never
     // the trust gate. Absolute .cmd still goes through the pinned
     // ComSpec gate, and relative spellings stay fail-closed.
+    // F-15 (review): runCommand no longer auto-enables allowCallerNamedPath.
     expect(
       () => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never),
-    ).not.toThrow(/refusing untrusted/);
+    ).toThrow(/refusing untrusted/);
     expect(
       () => runCommand("C:\\Tools\\evil.cmd", [], { env: {} } as never),
     ).toThrow(/refusing|ComSpec/);
@@ -1270,7 +1275,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
   });
   it("F-11/F-14 (review round): digit/plus/underscore-start bare names keep legacy PATH contract without a trusted candidate", () => {
     for (const bare of ["7z", "g++", "_tool"]) {
-      expect(resolveWindowsShellSpawn(bare, { env: {} }).command).toBe(bare);
+      expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing/);
     }
     // F-13 (round-2): bare .exe spellings throw without a trusted candidate.
     for (const bare of ["7z.exe", "g++.exe", "_tool.exe"]) {

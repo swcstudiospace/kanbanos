@@ -133,7 +133,11 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
       // `50%`, two `%20` URL escapes) are benign literals and pass.
       // Per-arg checks below stay strict (incl. %0-start pairs, F-13).
       if (joinedLine) {
-        if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
+        // F-13 (review): reject every cross-token pair whose inner does NOT
+        // start with a digit — incl. space-start ("% path%") / punctuation-
+        // start pairs cmd.exe attempts to expand — not only letter-start.
+        // Digit-start pairs stay benign (two %20 URL escapes).
+        if (inner !== "" && !/^[0-9]/.test(inner)) return true;
         continue;
       }
       if (inner !== "" && /^[0-9]/.test(inner)) return true;
@@ -385,8 +389,11 @@ export function isTrustedWindowsCscCandidate(
   // junction at the canonical csc.exe location. Only enforced with the
   // real fs resolver (injected test resolvers use fake paths lstat cannot
   // see); a missing/unstat-able canonical entry fails closed there.
-  // Residual: replacement of the canonical file itself needs admin write
-  // to that tree, so the returned canonical spelling is the residual risk.
+  // Residual TOCTOU (F-22): lstat+realpath here do NOT pin a handle, so a
+  // swap of the canonical file between this check and spawnSync could still
+  // redirect execution; replacement needs admin write to that tree, and
+  // callers should re-vet immediately before spawning (the build script
+  // does). This check narrows, not eliminates, that race.
   // F-16 (round-2): enforce the lstat reuse check for wrapped resolvers
   // too — (p)=>realpathSync(p) is not === realpathSync, so the old gate
   // skipped it and a junction at the canonical path passed. When the
@@ -1270,7 +1277,15 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // spawn the bare spelling via PATH as existing callers expect when
     // SystemRoot/toolchain corroboration is unavailable (e.g. minimal
     // CI envs). A trusted candidate is still preferred when resolvable.
-    if (!genericCandidates.length) return { command };
+    // F-14 (review): fail closed — no trusted where.exe / no candidate must
+    // never PATH-spawn the bare spelling (a planted earlier-PATH binary
+    // would run unchecked). runCommand restores the legacy bare-name direct
+    // contract at its own layer (see resolveForRunCommand); this resolver
+    // API stays fail-closed.
+    if (!genericCandidates.length)
+      throw new Error(
+        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
     // F-13 (this round): trust-check every where candidate in order (exe
     // preferred, see matchGenericBare) — an untrusted first shim/alias must
     // not shadow a later trusted install, unlike the pnpm/npm and
@@ -1298,7 +1313,9 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // .exe spawn involves no shell interpretation. Only .cmd/.bat
     // candidates (shell code) still fail closed here.
     if (!trustedGenericHit) {
-      if (genericCandidates.some((c) => /\.exe$/i.test(c))) return { command };
+      // F-14 (review): where found candidates but none trusted — fail closed
+      // even for .exe candidates (previously returned the bare spelling for
+      // PATH spawn, executing a planted earlier-PATH binary unchecked).
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
@@ -1410,11 +1427,43 @@ function resolveWindowsSpawnForRunCommand(command, options) {
   const isToolBasename = stem === "pnpm" || stem === "npm";
   const isAbsoluteWindowsPath =
     typeof command === "string" && /^[a-zA-Z]:[\\/]/.test(command);
-  return resolveWindowsShellSpawn(command, {
-    ...options,
-    allowCallerNamedPath:
-      options.allowCallerNamedPath ?? (isAbsoluteWindowsPath && !isToolBasename),
-  });
+  // F-15 (review): never auto-enable allowCallerNamedPath — an absolute
+  // path is not provenance. Callers that vet a path (e.g. the csc build via
+  // isTrustedWindowsCscCandidate) pass the opt-in explicitly; everyone else
+  // goes through the trusted-root checks. An explicit caller option wins.
+  let resolved;
+  try {
+    resolved = resolveWindowsShellSpawn(command, {
+      ...options,
+      allowCallerNamedPath: options.allowCallerNamedPath ?? false,
+    });
+  } catch (e) {
+    // F-16 (review): restore the legacy bare-name contract at the runCommand
+    // layer only — a bare generic name (no separator, not .cmd/.bat, not a
+    // pnpm/npm tool) that the fail-closed resolver refuses (no trusted
+    // where.exe on minimal CI envs) spawns directly via PATH as before this
+    // hardening, with raw args and no shell. The resolver API itself stays
+    // fail-closed (F-14); shell spellings and absolute paths never fall back.
+    const bare = typeof command === "string" && /^([a-z0-9_+][a-z0-9_+-]*(?:\.exe)?)$/i.test(command);
+    const stem = bare ? command.toLowerCase().replace(/\.exe$/, "") : "";
+    if (bare && stem !== "pnpm" && stem !== "npm" && /refusing/.test(String(e?.message ?? e))) {
+      return { command };
+    }
+    throw e;
+  }
+  return resolved;
+}
+
+// F-12 (review): cmd.exe expands %VAR% on the single joined cmd /c line, so
+// a solitary %/! in the (quoted) command token can pair with one in an arg
+// and substitute the executable. Per-token checks cannot see that pairing;
+// re-check the whole joined line on every shell spawn.
+export function assertNoJoinedWindowsShellExpansion(tokens) {
+  if (hasWindowsShellExpansion(tokens.join(" "), true)) {
+    throw new Error(
+      `refusing Windows shell spawn forming a paired %VAR% cmd expansion across command+args on the joined line: ${JSON.stringify(tokens)}`,
+    );
+  }
 }
 
 export function runCommand(command, args, options = {}) {
@@ -1464,11 +1513,10 @@ export function runCommand(command, args, options = {}) {
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
     if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
-    // F-17 (round-2): no joined command+args re-check — quoteWindowsShellCommand
-    // already vets the command alone and quoteArgsForWindowsShell vets the
-    // joined args alone; pairing a solitary % in the quoted command path
-    // with a % in an arg (separate spawnSync tokens) false-refused legit
-    // quoted paths such as C:\100%tools\pnpm.cmd.
+    // F-12 (review): re-check command+args as ONE joined cmd line — a
+    // solitary %/! in the quoted command (e.g. C:\100%tools\pnpm.cmd) paired
+    // with one in an arg forms a %VAR% cmd.exe would expand.
+    if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]);
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     stdio: "inherit",
@@ -1523,7 +1571,7 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
     if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
-    // F-17 (round-2): no joined command+args re-check (see runCommand).
+    if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]);
   }
   const result = spawnSync(spawnCommand, spawnArgs, {
     encoding: "utf8",

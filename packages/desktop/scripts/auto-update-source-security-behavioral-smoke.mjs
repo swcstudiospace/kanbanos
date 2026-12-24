@@ -47,10 +47,12 @@ if (process.argv.includes("--platform-leg")) {
     // stays green after the source + generic legs pass. A SKIP is
     // never platform evidence; cite only a Linux/win32 platform-leg
     // run or the standalone fail-loud :appimage/:nsis scripts.
-    console.log(
-      `SKIP auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — no platform evidence on this host; run on a linux or win32 runner for AppImage/NSIS evidence`,
+    // F-11 (review): fail loud, never SKIP+exit 0 — a green headline run
+    // must prove the host's AppImage/NSIS leg actually executed.
+    console.error(
+      `FAIL auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — no platform evidence on this host; run on a linux or win32 runner for AppImage/NSIS evidence`,
     );
-    process.exit(0);
+    process.exit(1);
   }
 }
 const variant =
@@ -551,8 +553,10 @@ function mockNativeAndPowerShellVerify() {
       const [file, rawArgs] = invocation;
       const args = Array.isArray(rawArgs) ? rawArgs : [];
       const callback = typeof invocation[invocation.length - 1] === "function" ? invocation[invocation.length - 1] : null;
-      const base = String(file);
-      if (base.endsWith("kanbanos-update-signature.exe")) {
+      // F-17 (review): normalize spelling (quotes/path/case) to basename so a
+      // differently-spelled helper path cannot bypass the mock.
+      const base = String(file).replace(/^"|"$/g, "").split(/[\\/]/).pop().toLowerCase();
+      if (base === "kanbanos-update-signature.exe") {
         globalThis.__mockVerifyCalls.native.push(args[0]);
         const v = globalThis.__mockNativeVerdict;
         if (!v || !callback) return Reflect.apply(target, receiver, invocation);
@@ -562,7 +566,7 @@ function mockNativeAndPowerShellVerify() {
         });
         return;
       }
-      if (base === "powershell.exe" || base.endsWith("powershell.exe")) {
+      if (base === "powershell.exe") {
         const v = globalThis.__mockPsVerdict;
         if (!v || !callback) return Reflect.apply(target, receiver, invocation);
         const ei = args.indexOf("-EncodedCommand");
@@ -585,7 +589,12 @@ function mockNativeAndPowerShellVerify() {
   // F-12 (review round): install an accessor so every later property read
   // (destructured require or esbuild ESM-interop snapshot taken after this
   // banner) resolves to the Proxy, not a stale plain assignment value.
-  Object.defineProperty(cp, "execFile", { configurable: true, enumerable: true, get: () => execFileProxy });
+  // F-17 (review): setter records any assignment (a later mock bypass) and
+  // a restore hook returns the original execFile; previously a getter-only
+  // accessor silently broke/replaced assignments and was never restored.
+  let assignedExecFile = null;
+  Object.defineProperty(cp, "execFile", { configurable: true, enumerable: true, get: () => assignedExecFile ?? execFileProxy, set: (v) => { assignedExecFile = v; globalThis.__mockExecFileAssigned = true; } });
+  globalThis.__restoreMockExecFile = () => { Object.defineProperty(cp, "execFile", { configurable: true, enumerable: true, writable: true, value: orig }); };
   }
   // F-14: both specifiers must resolve through the single patched object.
   globalThis.__mockExecFileVerifiedSpecs = ["node:child_process", "child_process"].filter((spec) => {

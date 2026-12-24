@@ -144,7 +144,10 @@ async function settleStartupCheck(predicate) {
   // (dropping it resets both clocks), not merely be true at exit.
   // F-16: serverInFlight excluded from the signature (held check below
   // already requires it to be 0 continuously).
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + requests.length + '|' + wireHeaders.length + '|' + responsesFinished + '|' + lastResponseFinishedAt + '|' + (globalThis.__smokeTokenCalls || 0);
+  // F-19 (review): lastResponseFinishedAt stays OUT of the signature (its
+  // finish is already counted by responsesFinished) — including the raw
+  // timestamp reset stableSince on every poll-adjacent finish.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + requests.length + '|' + wireHeaders.length + '|' + responsesFinished + '|' + (globalThis.__smokeTokenCalls || 0);
   let last = null;
   let stableSince = Date.now();
   const deadline = Date.now() + 15000;
@@ -167,7 +170,7 @@ async function settleStartupCheck(predicate) {
     // F-19: a held drop resets BOTH clocks, so exit requires continuous
     // hold AND continuous stability for 1500ms.
     else if (!held) { predicateHeldSince = null; stableSince = now; }
-    if (now - stableSince >= 1500 && held && predicateHeldSince !== null && now - predicateHeldSince >= 1500 && (lastResponseFinishedAt === 0 || now - lastResponseFinishedAt >= 1500)) break;
+    if (now - stableSince >= 1500 && held && predicateHeldSince !== null && now - predicateHeldSince >= 1500) break;
     if (now > deadline) throw new Error('updater state never settled; last=' + last);
     await new Promise((done) => setTimeout(done, 50));
   }
@@ -221,6 +224,9 @@ async function clickInstall() {
     // F-19 (round-2): settle a full window before snapshotting tokenCalls —
     // a lazy resolver call landing after the pending-notes wait (but before
     // exit) must be counted, not missed by the phase-A snapshot.
+    await settleStartupCheck();
+    // F-19 (review): second full window before snapshotting tokenCalls, so a
+    // lazy resolver call landing just after the first window is not missed.
     await settleStartupCheck();
     installStubs();
     result = { phaseA: getAutoUpdaterState().kind, pendingPersisted: settings.pendingPostUpdateReleaseNotes?.version ?? null, tokenCalls: globalThis.__smokeTokenCalls || 0 };

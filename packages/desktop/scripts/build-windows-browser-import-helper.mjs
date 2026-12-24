@@ -64,17 +64,39 @@ const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, process.env
 // only) bypassed isTrustedWindowsCscCandidate and let a planted
 // canonical-shaped tree on a writable drive run via the
 // allowCallerNamedPath opt-in below in a sanitized/spoofed env.
-const cscCandidates = (
-  trustedWindowsRoot
-    ? [
-        process.env.KANBANOS_CSC_PATH,
-        `${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`,
-        `${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`,
-      ]
-    : []
-)
-  .map((candidate) => isTrustedCscCandidate(candidate))
-  .filter(Boolean);
+// F-21 (review): when no corroborated SystemRoot is available (e.g.
+// SystemRoot set without SystemDrive corroboration in a sanitized env),
+// fall back only to the well-known C: Framework locations — never to an
+// env-named tree on a writable drive: the candidate must normalize to
+// exactly a canonical C:\Windows\...\v4.0.30319\csc.exe spelling AND its
+// realpath must equal that spelling.
+const vetWellKnownCscCandidate = (candidate) => {
+  if (typeof candidate !== "string" || candidate.includes("%")) return null;
+  const normalized = candidate.replace(/\//g, "\\").toLowerCase();
+  if (!/^c:\\windows\\microsoft\.net\\framework(64)?\\v4\.0\.30319\\csc\.exe$/.test(normalized))
+    return null;
+  try {
+    const resolved = realpathSync(candidate).replace(/\//g, "\\").toLowerCase();
+    return resolved === normalized && existsSync(resolved) ? resolved : null;
+  } catch {
+    return null;
+  }
+};
+const cscCandidates = trustedWindowsRoot
+  ? [
+      process.env.KANBANOS_CSC_PATH,
+      `${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`,
+      `${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`,
+    ]
+      .map((candidate) => isTrustedCscCandidate(candidate))
+      .filter(Boolean)
+  : [
+      process.env.KANBANOS_CSC_PATH,
+      "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
+      "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe",
+    ]
+      .map((candidate) => vetWellKnownCscCandidate(candidate))
+      .filter(Boolean);
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
 if (targetArch !== "x64" && targetArch !== "arm64") {
   throw new Error(`Unsupported Windows browser import helper architecture: ${targetArch}`);
@@ -87,7 +109,7 @@ if (targetArch === "arm64" && !process.env.KANBANOS_CSC_PATH) {
 if (!cscPath) {
   throw new Error(
     trustedWindowsRoot === null
-      ? "Windows C# compiler not found and no corroborated SystemRoot is available (fail closed: no inferred drive is trusted without corroboration, including an explicitly env-named KANBANOS_CSC_PATH); prerequisite: set SystemRoot (or windir) AND SystemDrive to the canonical system root/drive"
+      ? "Windows C# compiler not found and no corroborated SystemRoot is available; the well-known C:\\Windows\\Microsoft.NET\\Framework(v4.0.30319)\\csc.exe fallback (realpath-vetted, env-named candidates honored only at that canonical C: spelling) found nothing; prerequisite: install .NET Framework csc.exe there or set SystemRoot (or windir) AND SystemDrive to the canonical system root/drive"
       : "Windows C# compiler not found; set KANBANOS_CSC_PATH to a trusted csc.exe under the corroborated system root",
   );
 }
@@ -115,6 +137,12 @@ writeFileSync(
   "utf8",
 );
 try {
+  // F-22 (review): re-vet immediately before spawning to narrow the
+  // check-to-spawn TOCTOU window (no handle pinning is available here).
+  const recheckedCsc = isTrustedCscCandidate(cscPath) ?? vetWellKnownCscCandidate(cscPath);
+  if (!recheckedCsc || recheckedCsc !== cscPath.toLowerCase()) {
+    throw new Error(`browser-import helper: csc candidate ${cscPath} failed pre-spawn re-vet (possible TOCTOU swap); refusing to spawn`);
+  }
   runCommand(
     cscPath,
     [
