@@ -79,7 +79,9 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowEnvExpansionChars: true })).toThrow();
     expect(() => quoteArgsForWindowsShell(["C:\\Tools%PATH%\\x"], { allowEnvExpansionChars: true })).toThrow();
     expect(() => quoteArgsForWindowsShell(["!PATH!\\x"], { allowEnvExpansionChars: true })).toThrow();
-    expect(() => quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toThrow();
+    // F-1 (round-4): solitary %/! are not expansion and pass even with the
+    // (ignored) old option object; only paired %VAR%/!VAR! throws above.
+    expect(quoteArgsForWindowsShell(["100%", "a!b"], { allowEnvExpansionChars: true })).toEqual(["100%", "a!b"]);
   });
 
   it("参数含双引号或换行时必须拒绝，含空格参数应加引号且结尾反斜杠拒绝而非翻倍", () => {

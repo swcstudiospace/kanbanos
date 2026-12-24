@@ -46,11 +46,14 @@ export function resolveSpawnRuntimeOptions(command, platform = process.platform)
 // A trailing backslash is unsafe only when the arg will be quoted (it would
 // escape the closing quote); unquoted trailing-backslash paths pass through.
 const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f"`]/;
-// F-7 (round-3): also catch %% / %1..%9 / %* / %~ positional forms and an
-// unterminated %VAR[:~n,m] / !VAR at end-of-string, which cmd.exe can still
+// F-7 (round-3) + F-1 (round-4): also catch %% / %1..%9 (not followed by a
+// digit, so the %20 in a URL escape stays literal) / %* / %~ positional forms
+// and an unterminated %VAR[:~n,m] at end-of-string, which cmd.exe can still
 // expand in batch/call contexts; a solitary % (100%) or %20 URL escape and a
-// lone ! (a!b) remain literal and pass.
-const windowsShellExpansionPattern = /%%|%[1-9*~]|%[^%\s][^%]*%|![^!\s][^!]*!|%[A-Za-z_][A-Za-z0-9_]*(?::[^%\s]*)?$|![A-Za-z_][^!\s]*$/;
+// lone ! (a!b, C:\dir!tools\x — no closing !) remain literal and pass. The
+// former trailing `![A-Za-z_]...$` clause overmatched those literal-! cases
+// and is removed: only paired !VAR! rejects.
+const windowsShellExpansionPattern = /%%|%[1-9](?!\d)|%[*~]|%[^%\s][^%]*%|![^!\s][^!]*!|%[A-Za-z_][A-Za-z0-9_]*(?::[^%\s]*)?$/;
 const hasWindowsShellExpansion = (value) => windowsShellExpansionPattern.test(value);
 // Quote (don't reject) only what cmd.exe tokenizes/interprets bare:
 // whitespace and & | < > ^. ';' ',' '(' ')' and a leading '-' need no quoting
@@ -81,14 +84,16 @@ export function quoteWindowsShellCommand(command) {
   if (!command || hasUnsafeWindowsShellChars(command)) {
     throw new Error(`refusing to run unsafe Windows shell command path: ${JSON.stringify(command)}`);
   }
-  // F-29/F-6: metacharacters in a command path are quoted, not rejected (same
-  // rule as args above): only embedded quotes, control chars and paired
-  // %VAR%/!VAR! expansion reject; a trailing backslash rejects only when the
-  // path will be quoted. No opt-in re-enables expansion.
+  // F-29/F-6 + F-2 (round-4): metacharacters in a command path are quoted, not
+  // rejected (same rule as args above): only embedded quotes, control chars and
+  // paired %VAR%/!VAR! expansion reject. No opt-in re-enables expansion. A
+  // command path ending in a backslash always rejects (it names a directory,
+  // and would escape a closing quote when quoting is needed) — unlike args,
+  // where an unquoted trailing-backslash path legitimately passes through.
+  if (/\\$/.test(command)) {
+    throw new Error(`refusing to run Windows shell command path ending with a backslash: ${JSON.stringify(command)}`);
+  }
   if (windowsShellNeedsQuotePattern.test(command)) {
-    if (/\\$/.test(command)) {
-      throw new Error(`refusing to run Windows shell command path ending with a backslash: ${JSON.stringify(command)}`);
-    }
     return `"${command}"`;
   }
   return command;
@@ -116,13 +121,16 @@ function normalizeWindowsAbsolutePath(value) {
   const segments = [];
   for (const rawSeg of v.slice(2).split("\\")) {
     if (rawSeg === "" || rawSeg === ".") continue;
-    // F-9: reject NTFS alternate data streams (segment:stream), 8.3 short
-    // names (NAME~1), and reserved device names; canonicalize the way Win32
-    // does by stripping trailing dots/spaces per segment so root/depth
-    // matching sees the resolved form (e.g. "pnpm..." -> "pnpm", ".. " parent).
+    // F-9 + F-3 (round-4): reject NTFS alternate data streams
+    // (segment:stream), 8.3 short names (NAME~1), reserved device names, and
+    // any segment with a trailing dot/space. Win32 strips those, so
+    // canonicalizing "scoop..." -> "scoop" would bless a spelling the caller
+    // never literally wrote as trusted; fail closed instead (also rejects
+    // ".. " / "..." parent spellings outright).
     if (rawSeg.includes(":")) return null;
     if (/^[^\\]{1,8}~\d/i.test(rawSeg)) return null;
-    const seg = rawSeg.replace(/[. ]+$/, "");
+    if (/[. ]$/.test(rawSeg)) return null;
+    const seg = rawSeg;
     if (seg === "" || seg === "." || seg === "..") return null;
     if (windowsReservedDeviceNames.has(seg.toLowerCase().split(".")[0])) return null;
     segments.push(seg.toLowerCase());

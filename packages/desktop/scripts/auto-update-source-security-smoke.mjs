@@ -61,12 +61,18 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
   const tokenKind = process.env.KANBANOS_SMOKE_TOKEN_SCENARIO || "logout";
   const secret = { present: "tok-secret-alpha", switch: "tok-secret-beta", illegal: "tok-secret-bad", throw: "tok-secret-throw" }[tokenKind] || "";
   let tokenCalls = 0;
+  // F-5 (round-4): the credential kind is mutable within this one process so
+  // the present -> switch -> logout -> illegal -> throw(via per-phase secret
+  // below) -> present-recovery sequence runs in-process, not as separate
+  // launches; per-phase assertions below pin tokenCalls and header leaks.
+  let credKind = tokenKind;
   const resolveKanbanOSJwtToken = async () => {
     tokenCalls += 1;
-    if (tokenKind === "throw") throw new Error("credential read failed " + secret);
-    if (tokenKind === "illegal") return "  tok-secret-bad\\u00e9n\\nBearer x  ";
-    if (tokenKind === "present") return "  tok-secret-alpha  ";
-    if (tokenKind === "switch") return "tok-secret-beta";
+    const s = { present: "tok-secret-alpha", switch: "tok-secret-beta", illegal: "tok-secret-bad", throw: "tok-secret-throw" }[credKind] || "";
+    if (credKind === "throw") throw new Error("credential read failed " + s);
+    if (credKind === "illegal") return "  tok-secret-bad\\u00e9n\\nBearer x  ";
+    if (credKind === "present") return "  tok-secret-alpha  ";
+    if (credKind === "switch") return "tok-secret-beta";
     return null;
   };
   // Packaged feed overrides: argv/env/direct/deep-link style inputs ignored.
@@ -112,6 +118,31 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
   if (secret) {
     assert.equal(JSON.stringify({ feeds, requests }).includes(secret), false, "credential never reaches feed/request");
     assert.equal(globalThis.__smokeLogs.join("\\n").includes(secret), false, "credential-read failure/value never logged");
+  }
+  // F-5 (round-4): within-process credential sequence. Each phase issues a
+  // fresh check request at the updater boundary and asserts: no
+  // Authorization/Bearer in that phase's request slice or in the headers
+  // computeRequestHeaders() would send, the phase credential appears nowhere
+  // in the slice, and tokenCalls is unchanged — the public-GitHub path must
+  // never resolve the credential at all, so a startup-cached or
+  // throw-poisoned resolver cannot leak through a later phase.
+  const tokenPhases = [];
+  const phaseSecret = { present: "tok-secret-alpha", switch: "tok-secret-beta", illegal: "tok-secret-bad", throw: "tok-secret-throw", logout: null };
+  for (const phaseKind of ["present", "switch", "logout", "illegal", "throw", "present"]) {
+    credKind = phaseKind;
+    const beforeCalls = tokenCalls;
+    const beforeReqs = globalThis.__smokeRequests.length;
+    await fake.checkForUpdates();
+    const slice = globalThis.__smokeRequests.slice(beforeReqs);
+    assert.ok(slice.length >= 1, "phase check request recorded: " + phaseKind);
+    assert.deepEqual(headerLeaks(slice), [], "no Authorization/Bearer in phase " + phaseKind);
+    if (typeof fake.computeRequestHeaders === "function") {
+      assert.deepEqual(headerLeaks([{ headers: fake.computeRequestHeaders() }]), [], "computeRequestHeaders clean in phase " + phaseKind);
+    }
+    const phSecret = phaseSecret[phaseKind];
+    if (phSecret) assert.equal(JSON.stringify(slice).includes(phSecret), false, "phase credential absent: " + phaseKind);
+    assert.equal(tokenCalls, beforeCalls, "GitHub path never resolves credential (phase " + phaseKind + ")");
+    tokenPhases.push(phaseKind);
   }
   const sigAttempts = [];
   if (${JSON.stringify(mode === "nsis")}) {
@@ -162,7 +193,7 @@ const headerLeaks = (reqs) => reqs.flatMap((r) => Object.entries(r.headers || {}
   }
   console.log("SMOKE_RESULT=" + JSON.stringify({
     mode: ${JSON.stringify(mode)}, feeds, requests, logs: globalThis.__smokeLogs, order,
-    events: globalThis.__smokeEvents, sigAttempts, tokenCalls,
+    events: globalThis.__smokeEvents, sigAttempts, tokenCalls, tokenPhases,
     fakeKind: fake.kind, autoDownload: fake.autoDownload, autoInstallOnAppQuit: fake.autoInstallOnAppQuit,
   }));
   app.exit(0);
@@ -178,6 +209,7 @@ function updaterPluginContents() {
     "class Base extends EventEmitter {",
     "  constructor(kind) { super(); this.kind = kind; this.channel = null; this.allowPrerelease = false; this.autoDownload = true; this.autoInstallOnAppQuit = true; this.requestHeaders = undefined; this.currentFeed = null; this.installerPath = kind === 'appimage' ? '/smoke/KanbanOS.AppImage' : 'C:\\\\smoke\\\\update.exe'; }",
     "  setFeedURL(f) { this.currentFeed = f; globalThis.__smokeFeeds.push(f); }",
+    "  computeRequestHeaders() { return { ...(this.requestHeaders || {}) }; }",
     "  async checkForUpdates() { globalThis.__smokeRequests.push({ type: 'check', feed: this.currentFeed, headers: { ...(this.requestHeaders || {}) } }); return null; }",
     "  async downloadUpdate() { globalThis.__smokeRequests.push({ type: 'download', feed: this.currentFeed, headers: { ...(this.requestHeaders || {}) } }); }",
     "  quitAndInstall() { globalThis.__smokeEvents.push('quitAndInstall'); }",
@@ -309,6 +341,11 @@ async function runOne(entryPath, extraEnv, label) {
         assert.equal(JSON.stringify({ feeds: result.feeds, requests: result.requests, logs: result.logs }).includes(secret), false, label + ": secret absent everywhere");
       }
     }
+    // F-5 (round-4): host-side assertion of the within-process sequence —
+    // every phase ran in the fixture process and the credential resolver was
+    // never called by the GitHub-provider path.
+    assert.deepEqual(result.tokenPhases, ["present", "switch", "logout", "illegal", "throw", "present"], label + ": within-process token phases");
+    assert.equal(result.tokenCalls, 0, label + ": token resolver never called");
     assert.equal(result.autoDownload, false, label + ": autoDownload false");
     assert.equal(result.autoInstallOnAppQuit, false, label + ": autoInstallOnAppQuit false");
     console.log("PASS auto-update-source-security", label);
