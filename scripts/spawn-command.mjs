@@ -967,8 +967,67 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       trustedGenericHit = trustedGeneric;
       break;
     }
-    if (!trustedGenericHit) return { command: bareName };
+    // F-12: trust is not advisory when where.exe actually ran and returned
+    // candidates: if none passed the trusted-root check, never fall back to
+    // PATH-resolving the bare name (a planted earlier-PATH binary would run).
+    // The no-trusted-where.exe case (genericCandidates collapsed to [])
+    // keeps the legacy bare-name contract, as does where finding nothing.
+    if (!trustedGenericHit) {
+      if (genericCandidates.length)
+        throw new Error(
+          `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+        );
+      return { command: bareName };
+    }
     effective = trustedGenericHit;
+  } else if (
+    (/^[a-zA-Z]:/.test(command) || /[\\/]/.test(command)) &&
+    !command.split(/[\\/]/).pop().replace(/^[a-zA-Z]:/, "").includes(".")
+  ) {
+    // F-11: extensionless path spellings (C:\Temp\evil\pnpm, .\tools\pnpm)
+    // must not fall through to a direct spawn: Windows appends .exe (and
+    // cmd.exe searches PATHEXT), so an unchecked extensionless tool path
+    // runs exactly like the gated .exe/.cmd spellings. Apply the same
+    // realpath trusted-root check to the suffixed candidates; tool
+    // basenames fail closed even under allowCallerNamedPath.
+    const stem = command
+      .split(/[\\/]/)
+      .pop()
+      .replace(/^[a-zA-Z]:/, "")
+      .toLowerCase();
+    const basenames = toolBasenames(stem);
+    const isAbsolute = /^[a-zA-Z]:[\\/]/.test(command);
+    const checkSuffixed = (ext, allowed) =>
+      isAbsolute
+        ? resolveTrustedWindowsPnpmPath(
+            `${command}.${ext}`,
+            env,
+            process.execPath,
+            resolveReal,
+            allowed,
+          )
+        : null;
+    if (basenames) {
+      const trustedExe = checkSuffixed("exe", basenames);
+      if (trustedExe) return directExe(trustedExe);
+      const trustedCmd = checkSuffixed("cmd", basenames);
+      if (trustedCmd) effective = trustedCmd;
+      else
+        throw new Error(
+          `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+        );
+    } else {
+      const trustedExe = checkSuffixed("exe", [`${stem}.exe`]);
+      if (trustedExe) return directExe(trustedExe);
+      const trustedCmd =
+        checkSuffixed("cmd", [`${stem}.cmd`]) ?? checkSuffixed("bat", [`${stem}.bat`]);
+      if (trustedCmd) effective = trustedCmd;
+      else if (options.allowCallerNamedPath && /[\\/]/.test(command)) return { command };
+      else
+        throw new Error(
+          `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+        );
+    }
   } else if (options.allowCallerNamedPath && /^[a-zA-Z]:[\\/]/.test(command)) {
     // F-12/F-11: explicit-path contract for other caller-named paths, but
     // absolute-only here — this branch spawns through the pinned ComSpec,

@@ -262,6 +262,22 @@ assert.ok(
 );
 if (variant === "nsis")
   assert.ok(nsisMatch, "--nsis variant: NsisUpdater signature-verification branch");
+// F-13: this source-text PASS is not runtime NSIS evidence. The runtime
+// scenarios (packaged signature checks + PowerShell fallback on the same
+// file + verify -> prepare -> install ordering through
+// quitAndInstallUpdate) live in the behavioral fixture's --nsis leg;
+// assert they still exist there so deleting them cannot pass silently.
+if (variant === "nsis") {
+  const behavioralSrc = readFileSync(
+    resolve(desktopDir, "scripts/auto-update-source-security-behavioral-smoke.mjs"),
+    "utf8",
+  );
+  assert.match(
+    behavioralSrc,
+    /nsisRuntime/,
+    "F-13: --nsis runtime scenarios must exist in auto-update-source-security-behavioral-smoke.mjs (this source PASS alone is not NSIS evidence)",
+  );
+}
 // F-35: brace-bounded startup-config resolver — packaged must return before
 // argv/env are read, the "--" break must live in readSwitchValue's own body,
 // and the isPackaged ternary must feed the generic setFeedURL in providerBody.

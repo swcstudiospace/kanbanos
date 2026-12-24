@@ -865,6 +865,31 @@ describe("F-15: generic bare commands keep their pre-trust spawn contract", () =
       /refusing untrusted/,
     );
   });
+  it("F-11: extensionless tool/generic paths fail closed (Windows appends .exe)", () => {
+    for (const bad of [
+      "C:\\Temp\\evil\\pnpm",
+      "C:\\Temp\\evil\\npm",
+      "C:\\Temp\\evil\\node",
+      ".\\tools\\pnpm",
+      ".\\tools\\node",
+    ]) {
+      expect(() => resolveWindowsShellSpawn(bad, { env: {} })).toThrow(/refusing untrusted/);
+    }
+    // Tool basenames never bypass the trusted-root check via the opt-in.
+    expect(() =>
+      resolveWindowsShellSpawn("C:\\Temp\\evil\\pnpm", {
+        env: {},
+        allowCallerNamedPath: true,
+      } as never),
+    ).toThrow(/refusing/);
+    // Generic extensionless paths keep only the explicit opt-in contract.
+    expect(
+      resolveWindowsShellSpawn(".\\tools\\node", {
+        env: {},
+        allowCallerNamedPath: true,
+      } as never).command,
+    ).toBe(".\\tools\\node");
+  });
 });
 
 describe("F-11/F-12/F-15 (review round): profile-root, temp junction, non-string args", () => {

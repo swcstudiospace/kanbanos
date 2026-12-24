@@ -8,10 +8,15 @@
 // resolver secret never reaches the wire (check or download), logs, or
 // URLs, and the resolver is never consulted on this generic-feed path.
 // --appimage asserts the AppImageUpdater binding at runtime; --nsis
-// asserts only that the native NsisUpdater verifyUpdateCodeSignature
-// surface is bound untouched in this unpackaged fixture (the product
-// win32+packaged override is never installed here; full signature
-// verification remains the packaged-Windows acceptance).
+// (win32 only) also executes the runtime packaged-install scenarios
+// (F-13): through the real IPC quitAndInstallUpdate entry with
+// isPackaged mocked, an unsigned fixture installer must be rejected by
+// product signature verification (native helper absent here, so the
+// PowerShell fallback runs on the same file) with no prepare/install,
+// and a signed system binary must pass verification and reach
+// prepare -> install in order. The native NsisUpdater
+// verifyUpdateCodeSignature surface is additionally asserted bound
+// untouched in this unpackaged fixture.
 // The source-text smoke (auto-update-source-security-smoke.mjs) is only a
 // supplementary check and must not be cited in place of this gate.
 import assert from "node:assert/strict";
@@ -49,7 +54,7 @@ await writeFile(resolve(root, "KanbanOS-3.19.1.AppImage"), "behavioral-fixture-p
 await writeFile(resolve(root, "update.exe"), "behavioral-fixture-unsigned-installer");
 
 const FIXTURE_SHELL = String.raw`
-import { app } from 'electron';
+import { app, ipcMain } from 'electron';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
@@ -131,6 +136,11 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis') {
   } catch (e) { nsisVerifyCallOutcome = 'rejected:' + String(e?.message ?? e).slice(0, 200); }
 }
 globalThis.__smokeLogs = [];
+// F-13: capture IPC handlers so the nsis runtime leg can drive the real
+// quit-and-install entry (quitAndInstallUpdate) like the renderer does.
+globalThis.__smokeInstallHandlers = new Map();
+const __origIpcHandle = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, handler) => { globalThis.__smokeInstallHandlers.set(channel, handler); return __origIpcHandle(channel, handler); };
 await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
 async function settle(predicate) {
   let last = JSON.stringify(getAutoUpdaterState()); let since = Date.now();
@@ -187,6 +197,11 @@ try {
   const packagedBefore = tokenCalls;
   mode = 'present';
   await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
+  // F-14: settle/poll for the background work triggered by init (packaged
+  // check + header generation still in flight when init returns, unlike
+  // the stubbed setFeedURL wire) before reading tokenCalls/feed, so a
+  // late resolver invocation cannot be missed by an immediate snapshot.
+  await settle();
   packagedTokenCalls = tokenCalls - packagedBefore;
   packagedGitHubFeed = capturedFeed;
   packagedVerifyIsOverride = String(autoUpdater.verifyUpdateCodeSignature ?? '').includes('async () => null');
@@ -194,6 +209,36 @@ try {
   try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
 } catch (e) {
   packagedGitHubFeed = { error: String(e?.message ?? e).slice(0, 200) };
+}
+// F-13: runtime NSIS scenarios through the real IPC install entry
+// (quitAndInstallUpdate) with isPackaged mocked: unsigned fixture must
+// be rejected (native helper absent in this unpackaged fixture, so the
+// PowerShell fallback verifies the same file) with no prepare/install;
+// a signed system binary must then pass and reach prepare -> install.
+let nsisRuntime = null;
+if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === 'win32') {
+  nsisRuntime = { invalid: null, valid: null };
+  const runtimeOrder = [];
+  try { Object.defineProperty(app, 'isPackaged', { value: true, configurable: true }); } catch {}
+  await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl, onBeforeQuitAndInstall: async () => { runtimeOrder.push('prepare'); } });
+  await settle();
+  autoUpdater.quitAndInstall = () => { runtimeOrder.push('install'); };
+  const setInstallerPath = (p) => { try { Object.defineProperty(autoUpdater, 'installerPath', { value: p, configurable: true, writable: true }); } catch { autoUpdater.installerPath = p; } };
+  const clickInstall = async () => { const h = globalThis.__smokeInstallHandlers.get('kanbanos:quit-and-install-update'); if (!h) return 'no-install-handler'; try { await h(); return null; } catch (e) { return String((e && e.message) || e); } };
+  const refreshDownloaded = async () => { mode = 'present'; try { await autoUpdater.checkForUpdates(); } catch {} await settle(); if (getAutoUpdaterState().kind === 'update-available') { try { await downloadAvailableUpdate('smoke-nsis-runtime'); } catch {} await settle(); } };
+  await refreshDownloaded();
+  setInstallerPath(resolve(root, 'update.exe'));
+  runtimeOrder.length = 0; globalThis.__smokeLogs.length = 0;
+  const invalidRejected = await clickInstall();
+  await settle();
+  nsisRuntime.invalid = { installOrder: runtimeOrder.join(','), rejected: invalidRejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs] };
+  await refreshDownloaded();
+  setInstallerPath('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  runtimeOrder.length = 0; globalThis.__smokeLogs.length = 0;
+  const validRejected = await clickInstall();
+  await settle();
+  nsisRuntime.valid = { installOrder: runtimeOrder.join(','), rejected: validRejected, verificationKind: getAutoUpdaterState().installVerification?.kind ?? null, logs: [...globalThis.__smokeLogs] };
+  try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
 }
 const result = {
   variant: process.env.KANBANOS_BEHAVIORAL_VARIANT,
@@ -206,6 +251,7 @@ const result = {
   init: initSnapshot,
   startupConfigCases,
   nsisVerifyCallOutcome,
+  nsisRuntime,
   packagedGitHubFeed,
   packagedTokenCalls,
   packagedVerifyIsOverride,
@@ -545,5 +591,44 @@ if (variant === "nsis") {
     assert.fail(
       `--nsis requires a win32 host for NSIS signature verification evidence (platform=${result.platform}); run this variant on Windows`,
     );
+}
+// F-13: runtime NSIS evidence (win32 --nsis only) — both scenarios must
+// have executed through quitAndInstallUpdate, not merely been asserted
+// as source snippets.
+if (variant === "nsis" && result.platform === "win32") {
+  assert.ok(
+    result.nsisRuntime?.invalid && result.nsisRuntime?.valid,
+    "--nsis on win32: runtime packaged signature scenarios must run (invalid + valid)",
+  );
+  assert.equal(
+    result.nsisRuntime.invalid.installOrder,
+    "",
+    "--nsis runtime: unsigned fixture must not reach prepare/install",
+  );
+  assert.match(
+    (result.nsisRuntime.invalid.logs ?? []).join("\n"),
+    /trying Windows PowerShell signature verification once/,
+    "--nsis runtime: PowerShell fallback must run on the unsigned fixture",
+  );
+  assert.ok(
+    result.nsisRuntime.invalid.verificationKind === "invalid" ||
+      /signature/i.test(String(result.nsisRuntime.invalid.rejected ?? "")),
+    "--nsis runtime: unsigned fixture must be rejected as invalid",
+  );
+  assert.equal(
+    result.nsisRuntime.valid.installOrder,
+    "prepare,install",
+    "--nsis runtime: signed fixture must reach prepare -> install in order after verification",
+  );
+  assert.equal(
+    result.nsisRuntime.valid.rejected,
+    null,
+    "--nsis runtime: signed fixture install must be admitted",
+  );
+  assert.match(
+    (result.nsisRuntime.valid.logs ?? []).join("\n"),
+    /trying Windows PowerShell signature verification once/,
+    "--nsis runtime: PowerShell fallback must run on the signed fixture",
+  );
 }
 console.log(`PASS auto-update-source-security-behavioral-smoke (${variant})`);
