@@ -100,6 +100,8 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
     // keyboard/programmatic (re)selection of the same id does clear.
     if (previousSelectionRef.current === selectedTemplateId) return;
     previousSelectionRef.current = selectedTemplateId;
+    // F-12: any deselection clears a leaked click marker.
+    if (selectedTemplateId === null) clickHandledSelectionRef.current = undefined;
     if (clickHandledSelectionRef.current === selectedTemplateId) {
       clickHandledSelectionRef.current = undefined;
       return;
@@ -382,6 +384,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
             className="h-10 flex-1"
             disabled={saving}
             onClick={() => {
+              clickHandledSelectionRef.current = undefined;
               setSelectedTemplateId(null);
               setApiKeyValue("");
               setBaseUrlValue("");

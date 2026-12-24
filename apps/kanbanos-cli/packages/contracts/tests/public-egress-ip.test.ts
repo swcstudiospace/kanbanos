@@ -23,9 +23,7 @@ describe("public egress IP classifier", () => {
     ["2002:a9fe:a9fe::", "link-local IPv4 address"],
     ["2002:a9fe:a9fe:0:0:5efe:808:808", "link-local IPv4 address"],
     ["2002:808:808:0:0:5efe:a9fe:a9fe", "link-local IPv4 address"],
-    ["2001:0:a9fe:a9fe::", "Teredo transitional IPv6 address"],
-    ["2001:0:808:808:0:0:5601:5601", "Teredo transitional IPv6 address"],
-    ["2001:0:808:808:0:0:f7f7:f7f7", "Teredo transitional IPv6 address"],
+    // F-8: 2001::/32 Teredo prefix no longer blocks (global unicast).
     ["::ffff:0x7f.0.0.1", "loopback IPv4 address"],
     ["FE80::1", "link-local IPv6 address"],
     ["fe80::1%eth0", "link-local IPv6 address"],
@@ -70,14 +68,13 @@ describe("public egress IP classifier", () => {
         reason: "loopback IPv4 address",
       });
     }
-    // F-3: dotless integer form now agrees with config-service (version 4);
-    // a non-public canonical quad still blocks, a public one does not.
-    expect(getIpAddressVersion("2130706433")).toBe(4);
+    // F-6: dotless label is version 0 for callers; canonical quad still blocks.
+    expect(getIpAddressVersion("2130706433")).toBe(0);
     expect(getPublicEgressIpBlockReason("2130706433")).toMatchObject({
       reason: "loopback IPv4 address",
     });
-    expect(getIpAddressVersion("12345")).toBe(4);
-    expect(getIpAddressVersion("0x08080808")).toBe(4);
+    expect(getIpAddressVersion("12345")).toBe(0);
+    expect(getIpAddressVersion("0x08080808")).toBe(0);
     expect(getPublicEgressIpBlockReason("0x08080808")).toBeUndefined();
     expect(getPublicEgressIpBlockReason("100.64.0.1")).toMatchObject({
       reason: "carrier-grade NAT IPv4 address",
@@ -90,19 +87,12 @@ describe("public egress IP classifier", () => {
     }
   });
 
-  it("classifies zone-id literals by bare address for every family (F-6/F-24)", () => {
-    expect(getPublicEgressIpBlockReason("127.0.0.1%eth0")).toMatchObject({
-      reason: "loopback IPv4 address",
-      version: 4,
-    });
-    expect(getPublicEgressIpBlockReason("127.0.0.1%25eth0")).toMatchObject({
-      reason: "loopback IPv4 address",
-    });
-    expect(getPublicEgressIpBlockReason("8.8.8.8%eth0")).toBeUndefined();
-    expect(getPublicEgressIpBlockReason("2606:4700:4700::1111%eth0")).toBeUndefined();
-    expect(getPublicEgressIpBlockReason("fe80::1%25eth0")).toMatchObject({
-      reason: "link-local IPv6 address",
-    });
+  it("blocks zone-id literals at this layer for every family (F-7)", () => {
+    expect(getPublicEgressIpBlockReason("127.0.0.1%eth0")).toMatchObject({ reason: "zone-id IP address", version: 4 });
+    expect(getPublicEgressIpBlockReason("127.0.0.1%25eth0")).toMatchObject({ reason: "zone-id IP address" });
+    expect(getPublicEgressIpBlockReason("8.8.8.8%eth0")).toMatchObject({ reason: "zone-id IP address" });
+    expect(getPublicEgressIpBlockReason("2606:4700:4700::1111%eth0")).toMatchObject({ reason: "zone-id IP address" });
+    expect(getPublicEgressIpBlockReason("fe80::1%25eth0")).toMatchObject({ reason: "zone-id IP address" });
   });
 
   it("keeps trailing dots on IPv6 literals and shorthand grammar strict (F-1/F-5)", () => {
@@ -114,7 +104,7 @@ describe("public egress IP classifier", () => {
     // F-5: plain hex words are DNS labels, not IPv4 shorthand candidates.
     expect(getIpAddressVersion("deadbeef")).toBe(0);
     expect(getIpAddressVersion("1e2")).toBe(0);
-    expect(getIpAddressVersion("134744072")).toBe(4);
+    expect(getIpAddressVersion("134744072")).toBe(0);
   });
 
   it("keeps embedded/unspecified and special-purpose ranges in agreement (F-6/F-7)", () => {

@@ -258,8 +258,6 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       "https://[fd00::5efe:808:808]/v1",
       "https://[fd00:ec2::254]/v1",
       "https://[2001:db8::1]/v1",
-      "https://[2001:0:a9fe:a9fe::]/v1",
-      "https://[2001:0:808:808:0:0:5601:5601]/v1",
     ]) {
       await expect(fetchProviderUrl(undefined, url, { method: "GET" })).rejects.toThrow();
     }

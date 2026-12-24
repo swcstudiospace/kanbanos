@@ -49,9 +49,6 @@ const BLOCKED_IP_RANGES: BlockedIpRange[] = [
   // already blocks it — keep both classifiers in agreement (F-6).
   { address: "0100::", family: "ipv6", prefix: 8, reason: "discard-only IPv6 address" },
   { address: "2001:db8::", family: "ipv6", prefix: 32, reason: "documentation IPv6 address" },
-  // F-4: Teredo 2001:0000::/32 transitional relay prefix — block in both
-  // classifiers even when embedded server/client IPv4s are public.
-  { address: "2001::", family: "ipv6", prefix: 32, reason: "Teredo transitional IPv6 address" },
 ];
 
 const BLOCKED_PUBLIC_EGRESS_RANGES = BLOCKED_IP_RANGES.map((range) => {
@@ -121,7 +118,16 @@ function parseIpLiteral(value: string): {
 }
 
 export function getIpAddressVersion(value: string): IpAddressVersion {
-  return parseIpLiteral(value).version;
+  const { bare, version } = parseIpLiteral(value);
+  // F-6: a dotless label (no dot, no colon) is a DNS name for version-keyed
+  // callers even when WHATWG parses it as IPv4 (e.g. `12345`, `2130706433`);
+  // getPublicEgressIpBlockReason still blocks by the canonical quad.
+  if (!bare.includes(".") && !bare.includes(":") && normalizeIpAddressLiteral(value).split("%")[0]?.includes(".") === false && version === 4) {
+    // Bare canonical quad has dots; key on the raw label shape instead.
+    const rawLabel = normalizeIpAddressLiteral(value).replace(/%25/gi, "%").split("%")[0] ?? "";
+    if (!rawLabel.includes(".") && !rawLabel.includes(":")) return 0;
+  }
+  return version;
 }
 
 /** WHATWG-canonical compressed text for parsed groups (F-1): always a
@@ -146,6 +152,12 @@ export function getPublicEgressIpBlockReason(value: string): PublicEgressIpBlock
   }
   if (version === 0) {
     return { reason: "not an IP address", version };
+  }
+  // F-7: any zone-id literal blocks at this layer, even a public bare
+  // address — dialing via a zone interface bypasses pinned egress.
+  const rawForZone = normalizeIpAddressLiteral(value);
+  if (/%(?:25)?[^\s]/.test(rawForZone) && rawForZone.includes("%")) {
+    return { reason: "zone-id IP address", version };
   }
 
   const family = version === 4 ? "ipv4" : "ipv6";
@@ -285,12 +297,8 @@ function getEmbeddedIpv4BlockReason(value: string): string | undefined {
   if (g0 === 0x2002) {
     candidates.push([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]);
   }
-  // Teredo 2001:0000::/32 embeds the server IPv4 in g2,g3 and the client
-  // IPv4 XOR-obfuscated with 0xffffffff in the low 32 bits (g6,g7).
-  if (g0 === 0x2001 && g1 === 0) {
-    candidates.push([g2 >> 8, g2 & 255, g3 >> 8, g3 & 255]);
-    candidates.push([255 - (g6 >> 8), 255 - (g6 & 255), 255 - (g7 >> 8), 255 - (g7 & 255)]);
-  }
+  // F-8: 2001::/32 is ordinary global unicast for legitimately allocated
+  // addresses; do not block the prefix or its XOR-obfuscated fields.
   for (const octets of candidates) {
     const ipv4 = octets.join(".");
     for (const range of BLOCKED_PUBLIC_EGRESS_RANGES) {

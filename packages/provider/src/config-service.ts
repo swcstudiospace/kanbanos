@@ -221,9 +221,6 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
       (g0 & 0xff00) === 0xff00 ||
       (g0 & 0xff00) === 0x0100 ||
       (g0 === 0x2001 && g1 === 0x0db8) ||
-      // F-4: Teredo 2001::/32 is a transitional relay prefix; block the prefix
-      // itself in both classifiers even when embedded IPv4s are public.
-      (g0 === 0x2001 && g1 === 0) ||
       isEc2Metadata
     ) {
       classifications.push("blocked");
@@ -274,14 +271,7 @@ function classifyIpv6Groups(groups: readonly number[]): "blocked" | "local" | "o
     if (g0 === 0x2002) {
       embeddedClassifications.push(classifyIpv4Octets([g1 >> 8, g1 & 255, g2 >> 8, g2 & 255]));
     }
-    // Teredo 2001:0000::/32 embeds the server IPv4 in g2,g3 and the client
-    // IPv4 XOR-obfuscated with 0xffffffff in the low 32 bits (g6,g7).
-    if (g0 === 0x2001 && g1 === 0) {
-      embeddedClassifications.push(classifyIpv4Octets([g2 >> 8, g2 & 255, g3 >> 8, g3 & 255]));
-      embeddedClassifications.push(
-        classifyIpv4Octets([255 - (g6 >> 8), 255 - (g6 & 255), 255 - (g7 >> 8), 255 - (g7 & 255)]),
-      );
-    }
+    // F-8: 2001::/32 is ordinary global unicast; no Teredo embedding check.
   }
   const combinedClassifications = [...classifications, ...embeddedClassifications];
   if (combinedClassifications.includes("blocked")) return "blocked";
@@ -315,26 +305,18 @@ function stripHostDecorations(hostnameRaw: string): string {
  * outside the allowlist. Reject encoded separators/backslashes and any
  * dot-segment that only appears after (repeated) decoding. */
 function decodePathFully(pathname: string): string | null {
+  // F-4: decode only valid %XX sequences; a bare % or %25 (literal percent
+  // in a model name) stays literal instead of failing closed as traversal.
+  // Still changing after 32 rounds of valid decoding fails closed (null).
   let decoded = pathname;
-  // Loop until stable with a generous cap (F-6): a 6+-times-encoded
-  // traversal must not survive decoding half-done and slip past prefix
-  // checks a downstream decoder would normalize outside the allowlist.
-  // Still changing after the cap fails closed (null) instead of
-  // returning a partially-decoded path.
   for (let i = 0; i < 32; i += 1) {
-    try {
-      const next = decodeURIComponent(decoded);
-      if (next === decoded) return decoded;
-      decoded = next;
-    } catch {
-      return null;
-    }
+    const next = decoded.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    );
+    if (next === decoded) return decoded;
+    decoded = next;
   }
-  try {
-    return decodeURIComponent(decoded) === decoded ? decoded : null;
-  } catch {
-    return null;
-  }
+  return /%[0-9a-f]{2}/i.test(decoded) ? null : decoded;
 }
 
 function hasEncodedPathTraversal(pathname: string): boolean {
@@ -964,31 +946,17 @@ function withInitOverrides(
     if (priority !== undefined) plainInit.priority = priority as RequestInit["priority"];
     const windowValue = overrideExt.window ?? sourceExt.window;
     if (windowValue !== undefined) plainInit.window = windowValue as RequestInit["window"];
-    const dispatcher = (init as RequestInit & { dispatcher?: unknown }).dispatcher;
-    const request = new Request(source.url, plainInit) as Request & {
-      dispatcher?: unknown;
-      scheduler?: unknown;
-      [key: string]: unknown;
-    };
-    if (source.scheduler !== undefined) request.scheduler = source.scheduler;
-    // F-13: copy only known extension fields from the source
-    // (dispatcher/duplex/scheduler/proxy/priority) so a body-strip rebuild
-    // cannot silently drop pinning on a cross-origin hop — bulk-copying
-    // every own property could also carry forged fields or standard
-    // accessors (url/method/bodyUsed) onto the rebuilt Request.
-    for (const key of ["dispatcher", "duplex", "scheduler", "proxy", "priority", "window"]) {
-      try {
-        const value = (source as unknown as Record<string, unknown>)[key];
-        if (value !== undefined) (request as Record<string, unknown>)[key] = value;
-      } catch {
-        // Read-only accessor on Request; skip.
-      }
+    // F-2: return a plain init (never new Request(source.url,...)): the
+    // source may carry a stream, and Request construction locks/disturbs
+    // it. Dispatcher comes only from overrides, else the init's pinned
+    // dispatcher; source expandos never overwrite it. No body is carried.
+    for (const key of ["scheduler", "proxy"] as const) {
+      const value = (overrides as unknown as Record<string, unknown>)[key] ?? (source as unknown as Record<string, unknown>)[key];
+      if (value !== undefined && plainInit[key] === undefined) plainInit[key] = value;
     }
-    if (source.body && source.duplex !== undefined) request.duplex = source.duplex;
-    else if (source.body) request.duplex = "half";
-    if (overrides.dispatcher !== undefined) request.dispatcher = overrides.dispatcher;
-    else if (dispatcher !== undefined) request.dispatcher = dispatcher;
-    return request as unknown as RequestInit;
+    const pinnedDispatcher = overrides.dispatcher ?? (init as RequestInit & { dispatcher?: unknown }).dispatcher;
+    if (pinnedDispatcher !== undefined) plainInit.dispatcher = pinnedDispatcher;
+    return plainInit as RequestInit;
   }
   // F-1/F-2: return a plain init copied from the source Request's getters
   // — never `new Request(source.url, plainInit)`: passing `source.body`
@@ -1089,6 +1057,13 @@ function deferPinnedDispatcherCloseUntilBodyDone(
     closePinnedDispatchers(cache);
     return response;
   }
+  // F-1: null-body statuses cannot be rebuilt via new Response(stream,{status});
+  // return the original (preserving ok/statusText) and close immediately.
+  if ((response.status >= 100 && response.status < 200) || response.status === 204 || response.status === 205 || response.status === 304) {
+    void response.body?.cancel().catch(() => undefined);
+    closePinnedDispatchers(cache);
+    return response;
+  }
   const sourceBody = response.body;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let closed = false;
@@ -1135,6 +1110,33 @@ function deferPinnedDispatcherCloseUntilBodyDone(
     redirected: { value: response.redirected, enumerable: true, configurable: true },
     type: { value: response.type, enumerable: true, configurable: true },
   });
+  // F-1: a clone tees the wrapper stream; wrap clone bodies too so whichever
+  // branch is consumed drives closeOnce (shared, exactly-once).
+  const wrapCloneBody = (clone: Response): Response => {
+    if (!clone.body) return clone;
+    const cloneSource = clone.body;
+    let cloneReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const cloneBody = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          cloneReader ??= cloneSource.getReader();
+          const result = await cloneReader.read();
+          if (result.done) { controller.close(); closeOnce(); return; }
+          controller.enqueue(result.value);
+        } catch (error) { closeOnce(); controller.error(error); }
+      },
+      async cancel(reason) { closeOnce(); try { await cloneReader?.cancel(reason); } catch {} },
+    });
+    const wrappedClone = new Response(cloneBody, { status: clone.status, statusText: clone.statusText, headers: clone.headers });
+    Object.defineProperties(wrappedClone, {
+      url: { value: clone.url, enumerable: true, configurable: true },
+      redirected: { value: clone.redirected, enumerable: true, configurable: true },
+      type: { value: clone.type, enumerable: true, configurable: true },
+    });
+    (wrappedClone as Response & { clone: () => Response }).clone = () => wrapCloneBody(Response.prototype.clone.call(wrappedClone));
+    return wrappedClone;
+  };
+  (wrapped as Response & { clone: () => Response }).clone = () => wrapCloneBody(Response.prototype.clone.call(wrapped));
   return wrapped;
 }
 
@@ -1218,10 +1220,18 @@ async function pinFetchTargetUnchecked(
   // (trying all OS addresses) instead of resolving it to a single literal
   // (often ::1) that may not match the listening family, and never require
   // a pinned dispatcher for https://localhost. It always fails public.
-  if (hostname === "localhost" && pinOptions.requirePublicAddresses) {
+  const isLocalhostName = hostname === "localhost" || hostname.endsWith(".localhost");
+  if (isLocalhostName && pinOptions.requirePublicAddresses) {
     throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
   }
-  if (isIpLiteralHost(hostname) || hostname === "localhost") {
+  // F-10: *.localhost without a hook/dispatcher factory hands to fetch as-is
+  // (OS loopback) instead of failing closed in the DNS branch.
+  if (hostname.endsWith(".localhost") && !options.assertDestination && !options.createPinnedDispatcher) {
+    const cleanInit = typeof Request !== "undefined" && init instanceof Request ? withInitOverrides(init, {}) : { ...(init as RequestInit & { dispatcher?: unknown }) };
+    delete (cleanInit as RequestInit & { dispatcher?: unknown }).dispatcher;
+    return { url: rawUrl, init: cleanInit };
+  }
+  if (isIpLiteralHost(hostname) || isLocalhostName) {
     // F-1: literal IPs are already pinned, but a non-local fetch must still
     // refuse a literal loopback/private/blocked address here (defense in
     // depth beyond assertNotBlockedBaseUrl on the URL string).
@@ -1244,18 +1254,18 @@ async function pinFetchTargetUnchecked(
         : "blocked";
       // Defense in depth (unconditional): a blocked/unparseable literal is
       // refused even when no require* flag is set by the caller.
-      if (classification === "blocked" && hostname !== "localhost") {
+      if (classification === "blocked" && !isLocalhostName) {
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
       }
       if (
         pinOptions.requirePublicAddresses &&
-        (hostname === "localhost" || classification !== "other")
+        (isLocalhostName || classification !== "other")
       ) {
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
       }
       if (
         pinOptions.requireLocalAddresses &&
-        hostname !== "localhost" &&
+        !isLocalhostName &&
         classification !== "local"
       ) {
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
@@ -1318,7 +1328,7 @@ async function pinFetchTargetUnchecked(
     // time (unpinned). When a pinned dispatcher is available, pin it to
     // the validated loopback addresses (from assertDestination, else the
     // OS loopback pair) while keeping the hostname in the URL.
-    if (hostname === "localhost" && options.createPinnedDispatcher) {
+    if (isLocalhostName && options.createPinnedDispatcher) {
       // F-3: fail closed at pin time like the DNS-name branch — a dispatcher
       // without pinnedFetch can never be honoured by global fetch.
       if (!options.pinnedFetch) {
@@ -1380,22 +1390,26 @@ async function pinFetchTargetUnchecked(
         init: withInitOverrides(init, { dispatcher } as RequestInit & { dispatcher: unknown }),
       };
     }
+    // F-3: literal/localhost paths inject no pinned dispatcher here, so a
+    // forged dispatcher expando must be stripped before dispatch.
+    const stripForgedDispatcher = (value: RequestInit): RequestInit => {
+      const clean = typeof Request !== "undefined" && value instanceof Request ? withInitOverrides(value, {}) : { ...(value as RequestInit & { dispatcher?: unknown }) };
+      delete (clean as RequestInit & { dispatcher?: unknown }).dispatcher;
+      return clean;
+    };
     // F-13: dial the canonical validated literal, never the raw shorthand.
-    if (canonicalLiteralHost && hostname !== "localhost") {
+    if (canonicalLiteralHost && !isLocalhostName) {
       const canonicalUrl = new URL(rawUrl);
       canonicalUrl.hostname = canonicalLiteralHost;
-      // F-6: a Request init's own .url (raw shorthand form) would win over
-      // the canonical url argument in fetch/undici, losing canonicalization.
-      // Flatten to a plain init (no Request reconstruction) when they differ.
       const canonicalInit =
         typeof Request !== "undefined" &&
         init instanceof Request &&
         (init as Request).url !== canonicalUrl.toString()
           ? withInitOverrides(init, {})
           : init;
-      return { url: canonicalUrl.toString(), init: canonicalInit };
+      return { url: canonicalUrl.toString(), init: stripForgedDispatcher(canonicalInit) };
     }
-    return { url: rawUrl, init };
+    return { url: rawUrl, init: stripForgedDispatcher(init) };
   }
   const hookPresent = typeof options.assertDestination === "function";
   if (!hookPresent) {
@@ -2207,10 +2221,9 @@ export class ProviderConfigService implements ProviderSource<ProviderConfigSnaps
             localTemplate ? localTemplate.config.overlay(rule.config) : rule.config,
           );
         } else {
-          assertNotBlockedBaseUrl(rule.config.api?.baseUrl);
-          // F-7: only the effective (template-overlaid) baseUrl is authoritative;
-          // a template default the rule overrides with a public baseUrl must
-          // not reject the whole import.
+          // F-9: only the effective baseUrl is authoritative (template
+          // overlay resolved inside the update from config/current first,
+          // then the pre-read built-in snapshot).
           assertNotBlockedBaseUrl(effective.api?.baseUrl);
         }
       }

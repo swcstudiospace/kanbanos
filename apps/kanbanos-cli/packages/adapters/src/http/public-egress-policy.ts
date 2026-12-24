@@ -146,15 +146,21 @@ function normalizeHostname(hostname: string): string {
   // `evil%2elocal` -> `evil.local`) cannot diverge from the suffix/zone
   // checks below while a downstream decoder expands them further.
   let normalized = normalizeIpAddressLiteral(hostname);
-  for (let i = 0; i < 8; i += 1) {
-    const folded = normalized.replace(/%25/gi, "%");
-    try {
-      const decoded = decodeURIComponent(folded);
-      if (decoded === normalized) break;
-      normalized = decoded;
-    } catch {
-      if (folded === normalized) break;
-      normalized = folded;
+  // F-5: match the 32-round path bound; decode %uXXXX too and decode only
+  // valid %XX sequences so a bare % stays (and blocks via the % check).
+  for (let i = 0; i < 32; i += 1) {
+    const unfolded = normalized
+      .replace(/%u([0-9a-f]{4})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/%25/gi, "%");
+    const decoded = unfolded.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    );
+    if (decoded === normalized) break;
+    normalized = decoded;
+    if (i === 31 && /%[0-9a-f]{2}|%u[0-9a-f]{4}/i.test(normalized)) {
+      // Still-encoded after the cap: keep the % so getBlockedHostnameReason
+      // fails closed instead of classifying a half-decoded suffix.
+      break;
     }
   }
   return normalizeIpAddressLiteral(normalized);

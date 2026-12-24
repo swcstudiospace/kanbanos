@@ -392,9 +392,13 @@ export class AiSdkModelExecution {
             integrity: init.integrity ?? input.integrity,
             keepalive: init.keepalive ?? input.keepalive,
           };
-          for (const [key, value] of Object.entries(init)) {
-            if (!(key in mergedInit)) mergedInit[key] = value;
+          // F-3: never copy arbitrary/forged init expandos (dispatcher);
+          // only allowlisted extension fields ride along.
+          for (const key of ["scheduler", "priority", "window", "proxy"] as const) {
+            const value = (init as unknown as Record<string, unknown>)[key];
+            if (value !== undefined && !(key in mergedInit)) mergedInit[key] = value;
           }
+          delete mergedInit.dispatcher;
           if (mergedBody instanceof ReadableStream) mergedInit.duplex = "half";
           effectiveInit = mergedInit as RequestInit;
         } else {
@@ -976,21 +980,16 @@ function hasHeader(headers: Record<string, string> | undefined, name: string): b
 }
 
 function decodePathFullyForPin(pathname: string): string | null {
+  // F-4: decode only valid %XX; bare % / %25 literal percent stays literal.
   let decoded = pathname;
   for (let i = 0; i < 32; i += 1) {
-    try {
-      const next = decodeURIComponent(decoded);
-      if (next === decoded) return decoded;
-      decoded = next;
-    } catch {
-      return null;
-    }
+    const next = decoded.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    );
+    if (next === decoded) return decoded;
+    decoded = next;
   }
-  try {
-    return decodeURIComponent(decoded) === decoded ? decoded : null;
-  } catch {
-    return null;
-  }
+  return /%[0-9a-f]{2}/i.test(decoded) ? null : decoded;
 }
 
 function hasEncodedTraversalForPin(pathname: string): boolean {
