@@ -113,6 +113,8 @@ describe("linearMoveTrust", () => {
         currentTrusted: {},
       }),
     ).toEqual({});
+    // F-1/F-2 (round 2): clean reseed drops trust the external change
+    // altered — Move must not execute the stale trusted name.
     expect(
       trustedOverridesAfterExternalChange({
         scopeChanged: false,
@@ -120,7 +122,7 @@ describe("linearMoveTrust", () => {
         persisted: { done: "Other" },
         currentTrusted: { done: "Shipped" },
       }),
-    ).toEqual({ done: "Shipped" });
+    ).toEqual({});
     // F-25: a dirty draft preserves in-session confirmed trust (no silent reversion).
     expect(
       trustedOverridesAfterExternalChange({
@@ -130,7 +132,7 @@ describe("linearMoveTrust", () => {
         currentTrusted: { done: "Shipped" },
       }),
     ).toEqual({ done: "Shipped" });
-    // A clean change keeps only in-session confirmed trust, never the external map.
+    // Clean change keeps trust only where it still equals persisted.
     expect(
       trustedOverridesAfterExternalChange({
         scopeChanged: false,
@@ -138,7 +140,7 @@ describe("linearMoveTrust", () => {
         persisted: { done: "Shipped", running: "Other" },
         currentTrusted: { done: "Shipped", running: "Shipping" },
       }),
-    ).toEqual({ done: "Shipped", running: "Shipping" });
+    ).toEqual({ done: "Shipped" });
     expect(
       trustedOverridesAfterExternalChange({
         scopeChanged: true,
@@ -282,7 +284,8 @@ describe("linearMoveTrust", () => {
     // F-4: no storage at all (SSR/no-window) is the legacy no-op success;
     // only an existing-but-unusable storage (missing setItem below) fails.
     expect(writeSafeLocalStorage("k", "v")).toBe(true);
-    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(true);
+    // F-6 (round 2): the persistence-required writer fails with no storage.
+    expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
     vi.stubGlobal("window", { localStorage: { getItem: () => null } });
     expect(writeSafeLocalStorage("k", "v")).toBe(false);
   });
@@ -599,7 +602,7 @@ describe("linearColumnStatePreference (F-9)", () => {
     );
     expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
   });
-  it("F-23: writing one scope preserves invalid seeds in other scopes verbatim", () => {
+  it("F-7 (round 2): writing one scope sanitizes invalid seeds in other scopes instead of preserving them forever", () => {
     const { store } = installStorage({
       [KEY]: JSON.stringify({
         [linearColumnStateScopeKey("/a")]: { done: "x".repeat(101), running: 42 },
@@ -607,15 +610,9 @@ describe("linearColumnStatePreference (F-9)", () => {
       }),
     });
     expect(writeLinearColumnStateOverrides("/b", undefined, { done: "Closed" })).toBe(true);
-    expect(readInvalidLinearColumnStateOverrides("/a")).toMatchObject({
-      done: "x".repeat(101),
-      running: 42,
-    });
+    expect(readInvalidLinearColumnStateOverrides("/a")).toEqual({});
     const raw = JSON.parse(store.get(KEY) ?? "{}") as Record<string, unknown>;
-    expect(raw[linearColumnStateScopeKey("/a")]).toEqual({
-      done: "x".repeat(101),
-      running: 42,
-    });
+    expect(raw[linearColumnStateScopeKey("/a")]).toBeUndefined();
     expect(readLinearColumnStateOverrides("/b")).toEqual({ done: "Closed" });
   });
   it("F-24: same-tab direct setItem on the same storage object is picked up on next read", () => {

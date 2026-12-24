@@ -63,6 +63,11 @@ export const BoardMainView = memo(function BoardMainView({
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<BoardColumnId | null>(null);
   const [moveFeedback, setMoveFeedback] = useState<{ ok: boolean; messageId: string } | null>(null);
+  // F-3 (review round 2): ok AND partial both landed writes — bump the
+  // TaskWindow key so its issue list refetches instead of staying stale.
+  // BoardPage forwards partial unchanged (attemptLinearColumnMove), so
+  // this is the drag/keyboard path's refresh for partial writes.
+  const [issueRefreshTick, setIssueRefreshTick] = useState(0);
   // 同一时刻只允许一个移动请求在途（不限任务）：拖拽/键盘路径绕过
   // LinearMoveControl 的 scope guard，若按任务放行，两个不同任务的移动会
   // 用同一用户 token 并发发出。generation 只让最新一次移动的结算写反馈，
@@ -92,6 +97,7 @@ export const BoardMainView = memo(function BoardMainView({
             if (generation !== moveGenerationRef.current) return;
             // cancelled（零写入）静默清反馈；partial（部分写入）必须展示。
             setMoveFeedback(result.cancelled ? null : result);
+            if (result.ok || result.partial) setIssueRefreshTick((tick) => tick + 1);
           },
           () => {
             if (generation !== moveGenerationRef.current) return;
@@ -323,7 +329,7 @@ export const BoardMainView = memo(function BoardMainView({
         <TaskWindow
           // 按任务+workspace 定键：切换任务整体重挂载，窗口内派生状态（含列映射覆盖）
           // 不会带着上一任务的值先渲染一帧（F-2）。
-          key={`${selectedTask.taskId}\0${linearColumnStateScopeKey(selectedTask.workspacePath, selectedTask.workspaceIdentity)}`}
+          key={`${selectedTask.taskId}\0${linearColumnStateScopeKey(selectedTask.workspacePath, selectedTask.workspaceIdentity)}\0${issueRefreshTick}`}
           task={selectedTask}
           column={
             view.columns.find((entry) =>

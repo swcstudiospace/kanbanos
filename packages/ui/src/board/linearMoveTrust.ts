@@ -163,7 +163,23 @@ export function trustedOverridesAfterExternalChange(params: {
   currentTrusted: LinearColumnStateOverrides;
 }): LinearColumnStateOverrides {
   if (params.scopeChanged) return {};
-  return normalizeLinearColumnStateOverrides(params.currentTrusted);
+  const trusted = normalizeLinearColumnStateOverrides(params.currentTrusted);
+  // Dirty draft: Move is disabled and the draft is preserved, so in-session
+  // trust stays until the edit is saved/discarded.
+  if (params.dirty) return trusted;
+  // Clean reseed: the draft/seed now display the new persisted map, so any
+  // trusted column the external change altered/deleted must drop trust —
+  // otherwise Move executes the stale trusted name while inputs show the
+  // new one (displayed-vs-executed mismatch; the seed warning's effective
+  // target must fall back to the column default, as plan.targetState does).
+  // Columns whose trusted value still equals the persisted value keep trust.
+  const persisted = normalizeLinearColumnStateOverrides(params.persisted ?? {});
+  const kept: Record<string, string> = {};
+  for (const column of MOVABLE_LINEAR_COLUMNS) {
+    const value = trusted[column];
+    if (value !== undefined && persisted[column] === value) kept[column] = value;
+  }
+  return normalizeLinearColumnStateOverrides(kept);
 }
 
 /**

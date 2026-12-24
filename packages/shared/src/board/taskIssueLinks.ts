@@ -368,11 +368,18 @@ export function planLinearColumnMove(
       for (const movable of MOVABLE_LINEAR_COLUMNS) {
         if (movable === column) continue;
         const otherRaw = raw[movable];
-        // A raw other-column case/NFC variant of its own default is dropped
-        // by normalization precisely because it resolves to that default, so
-        // it still occupies the default name here (see effective check below).
+        // Only a VALID raw other-column value occupies its raw name. An
+        // invalid raw value (>100/control/non-string) is dropped by
+        // normalization to that column's default, so it occupies the
+        // DEFAULT name here — using its raw key instead could falsely
+        // conflict (raw key ≠ default) or miss the real conflict with the
+        // effective default (the effective check below). A raw case/NFC
+        // variant of its own default is likewise dropped to the default,
+        // whose key the variant shares, so both paths agree.
         const otherKey =
-          typeof otherRaw === "string" && otherRaw.trim() !== ""
+          typeof otherRaw === "string" &&
+          otherRaw.trim() !== "" &&
+          !isInvalidRawOverride(otherRaw)
             ? linearStateNameKey(otherRaw)
             : linearStateNameKey(LINEAR_COLUMN_STATE[movable]);
         if (otherKey === targetKey) return { ok: false, reason: "state-conflict" };

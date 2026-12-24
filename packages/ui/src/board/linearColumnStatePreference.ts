@@ -3,7 +3,11 @@ import {
   type LinearColumnStateOverrides,
 } from "@kanbanos/shared";
 import { useSyncExternalStore } from "react";
-import { readSafeLocalStorage, writeSafeLocalStorage } from "@/lib/browserEnvironment.js";
+import {
+  getSafeLocalStorage,
+  readSafeLocalStorage,
+  writeSafeLocalStorage,
+} from "@/lib/browserEnvironment.js";
 import { isInvalidOverrideValue, MOVABLE_LINEAR_COLUMNS } from "@/board/linearMoveTrust.js";
 
 /** 看板列→Linear 状态名覆盖表（按 workspace 存于 localStorage；渲染端本地偏好，非服务端事实）。 */
@@ -88,7 +92,14 @@ function readRawAll(): Record<string, unknown> {
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return empty();
     const result = empty();
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      result[key] = value;
+      // F-7 (review round 2): never carry attacker-planted invalid/
+      // non-string seeds in OTHER scopes forward verbatim forever — a
+      // write sanitizes every preserved scope to its valid normalized
+      // entries (dropping scopes that become empty), so pollution cannot
+      // permanently block later saves. The scope being written is
+      // overwritten/deleted by the caller right after this read.
+      const sanitized = normalizeLinearColumnStateOverrides(value);
+      if (Object.keys(sanitized).length > 0) result[key] = sanitized;
     }
     return result;
   } catch {
@@ -128,6 +139,11 @@ export function writeLinearColumnStateOverrides(
     const v = (overrides as Record<string, unknown>)[column];
     if (v !== undefined && (typeof v !== "string" || isInvalidOverrideValue(v))) return false;
   }
+  // F-6 (review round 2): this caller requires persistence — the SSR/
+  // no-storage no-op success of writeSafeLocalStorage must not be
+  // reported as "saved" (trusted overrides + saved feedback) when
+  // nothing was persisted and the mapping would vanish on reload.
+  if (getSafeLocalStorage() === null) return false;
   const all = readRawAll();
   const key = workspaceKey(workspacePath, workspaceIdentity);
   const normalized = normalizeLinearColumnStateOverrides(overrides);
@@ -241,14 +257,19 @@ function hookSnapshotFor(
   workspacePath: string,
   workspaceIdentity?: string,
 ): LinearColumnStateOverrides {
-  ensureCurrentSnapshot();
+  // F-5 (review round 2): getSnapshot must be stable within a commit —
+  // do NOT re-read/reparse storage here (that mutates the module cache
+  // during render and can tear between the overrides/invalid hooks).
+  // The cache is refreshed before notify (writer/storage event); only
+  // the very first snapshot parses. Imperative readers still re-read.
+  if (cachedAll === undefined) ensureCurrentSnapshot();
   return cachedAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_OVERRIDES;
 }
 function hookSnapshotInvalidFor(
   workspacePath: string,
   workspaceIdentity?: string,
 ): Readonly<Record<string, unknown>> {
-  ensureCurrentSnapshot();
+  if (cachedInvalidAll === undefined) ensureCurrentSnapshot();
   return cachedInvalidAll![workspaceKey(workspacePath, workspaceIdentity)] ?? EMPTY_INVALID;
 }
 export function useLinearColumnStateOverrides(
