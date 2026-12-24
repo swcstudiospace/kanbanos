@@ -46,7 +46,7 @@ import {
   runKanbanOSProtocolAgent,
   withPerSessionRealmPlugin,
 } from "../src/kanbanos-protocol-entrypoint.js";
-import { resolveRealmEnvOverlay } from "@kanbanos/realm-client";
+import { applyRealmEnvOverlay, resolveRealmEnvOverlay } from "@kanbanos/realm-client";
 
 describe("collectConnectorDisableAttempts (F-8 case variants)", () => {
   it("lower-cases bulk and flag ids so REALM variants audit as realm", () => {
@@ -1019,6 +1019,21 @@ describe("needsPerSessionRealmPlugin (F-4)", () => {
         hasStartupRealmPlugin: false,
       }),
     ).toBe(true);
+  });
+});
+
+describe("honoured-off entrypoint wiring (F-3/F-4)", () => {
+  it("caller read_only survives the entrypoint overlay call, so needs/build provision a per-session plugin", () => {
+    const plan = resolveRealmEnvOverlay({ KANBANOS_REALM: "off", KANBANOS_RUNTIME_ENV: "development" });
+    expect(plan.offHonoured).toBe(true);
+    // Entrypoint composition: no startup plugin exists in a honoured-off
+    // startup, so hasStartupRealmPlugin is false at the overlay call.
+    const sessionEnv = applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, plan, { hasStartupRealmPlugin: false });
+    expect(sessionEnv.KANBANOS_REALM).toBe("read_only");
+    expect(needsPerSessionRealmPlugin({ sessionEnv, offHonoured: plan.offHonoured, hasStartupRealmPlugin: false })).toBe(true);
+    expect(buildPerSessionRealmEnv({ sessionEnv, startupEnv: {}, plan }).KANBANOS_REALM).toBe("read_only");
+    // Guard contrast: with a startup plugin the overlay would keep off.
+    expect(applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, plan, { hasStartupRealmPlugin: true }).KANBANOS_REALM).toBe("off");
   });
 });
 

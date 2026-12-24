@@ -1413,10 +1413,11 @@ export async function runKanbanOSProtocolAgent(
         const appEnv = applyRealmEnvOverlay(
           { ...telemetryEnv, ...appOptions.env },
           appRealmEnvPlan,
-          // A honoured-off startup never creates `realmPlugin`, so
-          // `realmPlugin !== undefined` alone makes the overlay's
-          // honoured-off guard dead there; the plan itself is the guard.
-          { hasStartupRealmPlugin: realmPlugin !== undefined || appRealmEnvPlan?.offHonoured === true },
+          // A honoured-off startup never creates `realmPlugin`; passing
+          // only `realmPlugin !== undefined` lets a caller `read_only`
+          // narrowing survive the overlay so a per-session plugin is
+          // provisioned for it below.
+          { hasStartupRealmPlugin: realmPlugin !== undefined },
         );
         // Record per-session Realm-disable attempts from the raw caller env
         // (before/without relying on the stripped session env, mirroring
