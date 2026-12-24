@@ -175,7 +175,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     const shim = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
     await expect(shim("https://evil.example.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/openai\.azure\.com/);
     const unpinned = createAzureOpenAIResponsesFetch(underlying, "azure-key");
-    await expect(unpinned("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/pinned tenant/);
+    await expect(unpinned("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/tenant host pinned/);
     await expect(shim("http://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/openai\.azure\.com/);
     await expect(shim("/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/invalid/);
     // APIM gateway names are customer-registrable; never send the real key there.
@@ -296,8 +296,9 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     delete process.env["KANBANOS_AZURE_TENANT_HOST"];
     try {
       const resolved = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
-      await expect(generateText({ model: resolved.model, prompt: "hello" })).rejects.toThrow(/pinned tenant/);
-      expect(seenApiKey).toBeNull();
+      // F-32: configured baseUrl pin (passed by model-execution) admits the bare-key provider without an env pin.
+      expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("azure-ok");
+      expect(seenApiKey).toBe("azure-key");
       process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
       const pinned = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
       expect((await generateText({ model: pinned.model, prompt: "hello" })).text).toBe("azure-ok");
@@ -318,20 +319,21 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
       // request host by construction; the local env pin admits it.
       const loginKey = JSON.stringify({ apiKey: "login-key", tenantHost: "example.openai.azure.com" });
       const shim = createAzureOpenAIResponsesFetch(underlying, loginKey);
-      await expect(shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/pinned tenant/);
-      expect(underlying).not.toHaveBeenCalled();
-      process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
+      // F-32: login-bound credential tenantHost admits when no env/options pin is present.
       await shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
       expect(underlying).toHaveBeenCalledTimes(1);
+      process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
+      await shim("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" });
+      expect(underlying).toHaveBeenCalledTimes(2);
       delete process.env["KANBANOS_AZURE_TENANT_HOST"];
       // A request to a different tenant than the login pin is refused.
       await expect(shim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/login-pinned tenant host|only sent to/);
-      expect(underlying).toHaveBeenCalledTimes(1);
+      expect(underlying).toHaveBeenCalledTimes(2);
       process.env["KANBANOS_AZURE_TENANT_HOST"] = "example.openai.azure.com";
       const attackerKey = JSON.stringify({ apiKey: "attacker-key", tenantHost: "attacker.openai.azure.com" });
       const attackerShim = createAzureOpenAIResponsesFetch(underlying, attackerKey);
       await expect(attackerShim("https://attacker.openai.azure.com/openai/v1/responses", { method: "POST", body: "{}" })).rejects.toThrow(/does not match the login credential/);
-      expect(underlying).toHaveBeenCalledTimes(1);
+      expect(underlying).toHaveBeenCalledTimes(2);
     } finally {
       if (previousPin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
       else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousPin;

@@ -351,12 +351,11 @@ export class AiSdkModelExecution {
               ? createAzureOpenAIResponsesFetch(
                   createOpenAIResponsesJsonCompatFetch(optionFetch),
                   apiKey,
-                  // No pin is derived from providerConfig.baseURL or the
-                  // credential's tenantHost here: both come from the same
-                  // (possibly imported/shared) config, so either pin would
-                  // hold by construction for an attacker tenant bundle. The
-                  // shim pins only to the local KANBANOS_AZURE_TENANT_HOST
-                  // env var, else fails closed.
+                  // F-32: pass the configured baseURL as the trusted pin so
+                  // existing bare apiKey+baseUrl providers keep working (a
+                  // local env pin, when set, still must agree with it and
+                  // with the login credential tenantHost in the shim).
+                  { expectedBaseUrl: providerConfig.baseURL },
                 )
               : providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
             apiKey &&
@@ -955,7 +954,7 @@ export function createDestinationPinnedFetch(
     if (options.expectedBaseUrl !== undefined) {
       let expected: URL;
       try { expected = new URL(options.expectedBaseUrl); } catch { throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`); }
-      if (expected.protocol !== "https:" || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
+      if (!(expected.protocol === "https:" || expected.protocol === "http:") || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
         throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`);
       }
       expectedOrigin = normalizedOrigin(expected);
@@ -1011,7 +1010,10 @@ export function createDestinationPinnedFetch(
     // Plain http is refused outright (no TLS peer authentication); a
     // configured http loopback endpoint no longer admits by construction
     // (F-20) — operators pin such endpoints via the https env pin.
-    const schemeOk = parsed.protocol === "https:";
+    // F-34: http is admitted only via the branches below that bind it to
+    // the configured baseUrl origin (canonical/env-pin origins are https,
+    // so a plain-http request can only match the configured-baseUrl branch).
+    const schemeOk = parsed.protocol === "https:" || parsed.protocol === "http:";
     // F-14: when an env pin is set it is EXCLUSIVE — canonical membership
     // no longer admits a different origin beside the pin — and the
     // request must stay under the pin's canonical path prefix.
@@ -1028,7 +1030,7 @@ export function createDestinationPinnedFetch(
       canonicalRequestPath !== undefined &&
       !pathnameHasEncodedDotSegment(parsed.pathname) &&
       (multiTenant || pathTenanted
-        ? envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath)
+        ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath)) || (envPinOrigin === undefined && expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath))
         : envPinOrigin !== undefined
           ? parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && underPrefix(canonicalEnvPinPath) && (expectedOrigin === undefined || envPinOrigin !== expectedOrigin || (parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath)))
           // F-10: the configured baseUrl never admits by itself (the SDK
@@ -1046,7 +1048,11 @@ export function createDestinationPinnedFetch(
           // admits — a configured baseUrl (origin + path prefix) must be
           // present and match exactly, so an omitted baseUrl (SDK default
           // or imported config) cannot admit a canonical-looking origin.
-          : isCanonicalOrigin && expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && canonicalExpectedPath !== undefined && underPrefix(canonicalExpectedPath);
+          // F-34: configured baseUrl alone admits its exact origin (any
+          // scheme incl. http loopback/LiteLLM, canonical or custom gateway)
+          // so existing providers keep working; an omitted baseUrl admits
+          // only the canonical SDK-default origin.
+          : (expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin) || (expectedOrigin === undefined && isCanonicalOrigin && parsed.protocol === "https:");
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }

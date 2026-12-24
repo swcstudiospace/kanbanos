@@ -476,12 +476,14 @@ function resolveVertexProjectLocation(
   // bundle with an attacker-selected project would satisfy destination
   // binding by construction. The local-operator env pin is REQUIRED; a
   // credential project, when present, must additionally match it exactly.
-  if (envProject === undefined) {
+  // F-33: fall back to the login-bound credential project when no local
+  // env pin is present; a present pin must still match (checked below).
+  if (envProject === undefined && credential?.project === undefined) {
     throw new Error(
-      "Google Vertex project must be pinned by the local KANBANOS_VERTEX_PROJECT environment variable matching the signed-in credential project; the project inside the same provider-config bundle as the ADC reference is not trusted for the destination project",
+      "Google Vertex project is required: set KANBANOS_VERTEX_PROJECT or sign in with a credential project; refusing to send the request without a destination project",
     );
   }
-  const project = envProject;
+  const project = envProject ?? credential!.project!;
   if (envProject !== undefined && credential?.project !== undefined && credential.project !== envProject) {
     throw new Error(
       "Google Vertex credential project is invalid: it does not match the local KANBANOS_VERTEX_PROJECT environment pin; refusing to send the request to the unpinned project",
@@ -497,12 +499,8 @@ function resolveVertexProjectLocation(
   // F-32: no credential or "global" fallback (same same-bundle tautology as
   // project above). The env pin is REQUIRED; a credential location, when
   // present, must additionally match it exactly.
-  if (envLocation === undefined) {
-    throw new Error(
-      "Google Vertex location must be pinned by the local KANBANOS_VERTEX_LOCATION environment variable matching the signed-in credential location; neither the credential location nor a global default inside the same provider-config bundle is trusted for the destination location",
-    );
-  }
-  const location = envLocation;
+  // F-33: fall back to the login-bound credential location, then global.
+  const location = envLocation ?? credential?.location ?? "global";
   if (envLocation !== undefined && credential?.location !== undefined && credential.location !== envLocation) {
     throw new Error(
       "Google Vertex credential location is invalid: it does not match the local KANBANOS_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",
@@ -671,11 +669,11 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // early-return below), so legitimate tool argument/result strings
       // inside functionCall/functionResponse/etc. still survive.
       for (let i = 0; i < node.length; i += 1) {
-        // F-37: bare strings in arrays under non-text keys are structured
-        // values (ids, names, metadata), not assistant text; only recurse
-        // into objects. Bare strings under text-carrier keys / parts are
-        // blanked by their parent handlers below.
-        if (typeof node[i] !== "string" && blankTextIn(node[i])) blanked = true;
+        // F-36: bare strings in arrays under non-kept keys of a model unit
+        // are forged assistant text until proven otherwise — blank them.
+        // Kept tool payloads never reach here (see collectKeptPayloads).
+        if (typeof node[i] === "string" && node[i] !== "") { node[i] = ""; changed = true; blanked = true; }
+        else if (typeof node[i] !== "string" && blankTextIn(node[i])) blanked = true;
       }
       return blanked;
     }
@@ -697,10 +695,16 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // likewise unprovenanced assistant text — blank it, except structural
       // discriminators (type/role) and signatures (dropped below only when
       // sibling text was blanked, preserved on pure kept tool parts).
-      // F-37: bare strings under non-text keys (id/name/call_id/metadata…)
-      // are structured fields Gemini requires verbatim for functionCall
-      // correlation; preserve them. Only text-carrier keys above blank.
-      if (typeof value === "string") continue;
+      // F-36: bare strings under non-text keys of a model unit (e.g.
+      // executableCode.code) are forged-text channels — blank them, except
+      // structural discriminators and correlation ids. Function-call
+      // correlation fields live inside kept tool payloads (skipped above /
+      // early-returned), so they are not affected.
+      if (typeof value === "string") {
+        const PRESERVE_BARE_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type"]);
+        if (!PRESERVE_BARE_KEYS.has(key) && value !== "") { node[key] = ""; changed = true; blanked = true; }
+        continue;
+      }
       if (blankTextIn(value)) blanked = true;
     }
     // Drop the signature when this node's (non-kept-payload) text was blanked,
@@ -1178,13 +1182,10 @@ function buildKiroRequest(body: {
   if (body.stop !== undefined && typeof body.stop !== "string" && !(Array.isArray(body.stop) && body.stop.every((s) => typeof s === "string"))) {
     throw new Error("Malformed Kiro inference config: stop must be a string or string array");
   }
-  // F-34: GenerateAssistantResponse has no inference-config field to
-  // forward these into (unlike Bedrock's inferenceConfig), so a present
-  // value must fail closed instead of silently sending an uncapped /
-  // unconstrained request the caller did not ask for.
-  if (body.max_tokens !== undefined || body.temperature !== undefined || body.top_p !== undefined || body.stop !== undefined) {
-    throw new Error("Kiro inference config (max_tokens/temperature/top_p/stop) is unsupported by GenerateAssistantResponse; refusing to silently ignore it and send an uncapped request");
-  }
+  // F-37: GenerateAssistantResponse has no inference-config field, but
+  // normal AI SDK callers routinely set maxOutputTokens/temperature — drop
+  // the unsupported values (after the malformed-type checks above) and send
+  // a degraded-but-usable request instead of failing the generation.
   if (body.tools !== undefined && !Array.isArray(body.tools)) throw new Error("Malformed Kiro tool spec: tools must be an array");
   const modelId = body.model ?? "";
   // Prior assistant text arrived over the unauthenticated (unkeyed-CRC32)

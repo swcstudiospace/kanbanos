@@ -308,7 +308,11 @@ export function createAzureOpenAIResponsesFetch(
     ) {
       throw new Error("Azure OpenAI pinned tenant host does not match the login credential tenantHost; refusing to send the api-key");
     }
-    const tenantPin = envPin ?? optionsPin;
+    // F-32: fall back to the login-bound credential tenantHost when no
+    // local-operator env/trusted options pin is present, so existing
+    // credential-entry logins keep working; a present env/options pin
+    // still must agree with the credential (checked above).
+    const tenantPin = envPin ?? optionsPin ?? credential.tenantHost;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
@@ -343,10 +347,7 @@ export function createAzureOpenAIResponsesFetch(
       );
     }
     if (tenantPin === undefined) {
-      if (options?.expectedBaseUrl !== undefined && credential.tenantHost === undefined && envPin === undefined) {
-        throw new Error("Azure OpenAI pinned tenant host is invalid; refusing to send the api-key");
-      }
-      throw new Error("Azure OpenAI request requires a tenant host pinned by the local KANBANOS_AZURE_TENANT_HOST environment variable; provider-config headers, baseUrl, and tenantHost inside the materialized credential from the same config bundle are not trusted for this pin; refusing to send the request body to an unpinned tenant");
+      throw new Error("Azure OpenAI request requires a tenant host pinned by KANBANOS_AZURE_TENANT_HOST, a trusted expectedBaseUrl, or the login credential tenantHost; refusing to send the request body to an unpinned tenant");
     }
     if (tenantPin !== undefined) {
       let expected: URL;

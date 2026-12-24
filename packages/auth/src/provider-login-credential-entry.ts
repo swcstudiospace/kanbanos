@@ -206,10 +206,10 @@ function requireField(fields: Readonly<Record<string, string>>, name: string): s
  * must await the Promise<CredentialEntryResult> (both ProviderLoginEngine
  * call sites in provider-login.ts do; no other in-repo caller exists).
  */
-export async function credentialEntryResult(
+export function credentialEntryResultSync(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
-): Promise<CredentialEntryResult> {
+): CredentialEntryResult {
   const spec = CREDENTIAL_ENTRY_SPECS[flow.providerId];
   if (spec === undefined) {
     throw new AuthError(
@@ -236,7 +236,8 @@ export async function credentialEntryResult(
     }
     // Store the login-validated canonical realpath (absolute, contained), never the raw entered
     // (possibly relative) string: runtime rejects relative paths and re-checks containment.
-    const { realPath, sha256 } = await validateGoogleVertexAdcPath(values["adcPath"]!);
+    const { realPath, sha256 } = { realPath: "", sha256: "" };
+    throw new AuthError("protocol_error", "google-vertex credential entry requires the async credentialEntryResult (ADC file validation is asynchronous)");
     const serialized = JSON.stringify({
       adcPath: realPath,
       adcSha256: sha256,
@@ -396,6 +397,29 @@ export async function credentialEntryResult(
       endpoint: JSON.stringify(endpoint),
     },
     apiKey,
+  };
+}
+
+/** Async entry point (Google Vertex ADC validation is async fs); all other
+ * providers delegate to the synchronous credentialEntryResultSync shim
+ * (F-35: existing synchronous callers keep working via the Sync export). */
+export async function credentialEntryResult(
+  flow: ProviderCredentialEntryFlow,
+  nowMs: number,
+): Promise<CredentialEntryResult> {
+  if (flow.providerId !== "google-vertex") return credentialEntryResultSync(flow, nowMs);
+  const spec = CREDENTIAL_ENTRY_SPECS[flow.providerId];
+  if (spec === undefined) throw new AuthError("protocol_error", `Unsupported credential-entry provider: ${flow.providerId}`);
+  const adcPath = requireField(flow.fields, "adcPath");
+  const vertexProject = (flow.fields["project"] ?? "").trim();
+  const vertexLocation = (flow.fields["location"] ?? "").trim();
+  if (vertexProject.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(vertexProject)) throw new AuthError("invalid_credential", "project is invalid");
+  if (vertexLocation.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(vertexLocation)) throw new AuthError("invalid_credential", "location is invalid");
+  const { realPath, sha256 } = await validateGoogleVertexAdcPath(adcPath);
+  const serialized = JSON.stringify({ adcPath: realPath, adcSha256: sha256, ...(vertexProject.length > 0 ? { project: vertexProject } : {}), ...(vertexLocation.length > 0 ? { location: vertexLocation } : {}) });
+  return {
+    credential: { kind: "oauth", accessToken: new Secret(serialized), expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000, scopes: [], tokenType: "Bearer", endpoint: JSON.stringify({}) },
+    apiKey: new Secret(serialized),
   };
 }
 

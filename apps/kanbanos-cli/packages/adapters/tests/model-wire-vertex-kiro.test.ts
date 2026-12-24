@@ -778,7 +778,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
       process.env["GOOGLE_VERTEX_LOCATION"] = "us-central1";
       delete process.env["KANBANOS_VERTEX_LOCATION"];
       const ambientProject = createGoogleVertexFetch(underlying, { apiKey: JSON.stringify({ adcPath: "/nonexistent/adc.json", adcSha256: "0".repeat(64) }), tokenFetch });
-      await expect(ambientProject("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/project must be pinned/);
+      await expect(ambientProject("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" })).rejects.toThrow(/project is required/);
     } finally {
       for (const [name, value] of savedProjectEnv) {
         if (value === undefined) delete process.env[name];
@@ -1015,12 +1015,16 @@ describe("google-vertex / kiro-api wire mapping", () => {
     const shim = createGoogleVertexFetch(underlying, { apiKey: credential, tokenFetch });
     const url = "https://aiplatform.googleapis.com/v1/models/m:generateContent";
     delete process.env["KANBANOS_VERTEX_PROJECT"];
-    await expect(shim(url, { method: "POST", body: "{}" })).rejects.toThrow(/project must be pinned by the local KANBANOS_VERTEX_PROJECT/);
-    process.env["KANBANOS_VERTEX_PROJECT"] = "kanbanos-proj";
     delete process.env["KANBANOS_VERTEX_LOCATION"];
-    await expect(shim(url, { method: "POST", body: "{}" })).rejects.toThrow(/location must be pinned by the local KANBANOS_VERTEX_LOCATION/);
-    expect(tokenFetch).not.toHaveBeenCalled();
-    expect(underlying).not.toHaveBeenCalled();
+    // F-33: login-bound credential project/location admit without env pins.
+    await shim(url, { method: "POST", body: "{}" });
+    expect(tokenFetch).toHaveBeenCalledTimes(1);
+    expect(underlying).toHaveBeenCalledTimes(1);
+    // A present env pin that disagrees with the credential still fails closed.
+    process.env["KANBANOS_VERTEX_PROJECT"] = "other-proj";
+    await expect(shim(url, { method: "POST", body: "{}" })).rejects.toThrow(/does not match/);
+    expect(tokenFetch).toHaveBeenCalledTimes(1);
+    expect(underlying).toHaveBeenCalledTimes(1);
   });
 
   it("vertex rejects project/location with path separators or traversal before minting", async () => {
