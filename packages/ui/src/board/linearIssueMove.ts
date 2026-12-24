@@ -113,8 +113,9 @@ export async function moveLinkedLinearIssues(
     if (params.isCancelled?.())
       return written === 0 && uncertainWrites === 0 ? { status: "cancelled" } : { status: "partial" };
     uncertainWrites += 1;
+    let response: Awaited<ReturnType<typeof fetchImpl>>;
     try {
-      const response = await fetchImpl(LINEAR_API_URL, {
+      response = await fetchImpl(LINEAR_API_URL, {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -122,6 +123,20 @@ export async function moveLinkedLinearIssues(
           variables: { id: target.id, stateId: target.stateId },
         }),
       });
+    } catch (error) {
+      // F-5: a fetch throw cannot distinguish pre-dispatch (nothing landed)
+      // from post-dispatch; counting it uncertain misreports a total
+      // failure as partial. Only confirmed prior writes make it partial.
+      uncertainWrites -= 1;
+      if (written > 0) {
+        logger.warn("[board] Linear move partially applied before failure", {
+          error: String(error),
+        });
+        return { status: "partial" };
+      }
+      throw error;
+    }
+    try {
       if (!response.ok) {
         uncertainWrites -= 1;
         throw new Error(`Linear request failed with status ${response.status}`);

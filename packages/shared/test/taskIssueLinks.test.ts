@@ -581,6 +581,8 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
         { allowColumnStateOverrides: true },
       ),
     ).toMatchObject({ ok: true, targetState: "Shipped" });
+    // F-7: invalid other raw drops to its default and never executes, so
+    // its canonical intent matching the target no longer blocks.
     expect(
       planLinearColumnMove(
         "done",
@@ -588,7 +590,7 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
         { done: "In Progress", failed: "In\u0009Progress" },
         { allowColumnStateOverrides: true },
       ),
-    ).toEqual({ ok: false, reason: "state-conflict" });
+    ).toMatchObject({ ok: true, targetState: "In Progress" });
     expect(
       planLinearColumnMove(
         "running",
@@ -596,6 +598,10 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
         { failed: "In\u0009Progress" },
         { allowColumnStateOverrides: true },
       ),
+    ).toMatchObject({ ok: true, targetState: "In Progress" });
+    // F-1: control-whitespace-only target override fails closed (not a clear).
+    expect(
+      planLinearColumnMove("done", [linear], { done: "\t" }, { allowColumnStateOverrides: true }),
     ).toEqual({ ok: false, reason: "state-conflict" });
     expect(
       planLinearColumnMove("done", [linear], { done: 42 } as never, { allowColumnStateOverrides: true }),
@@ -665,6 +671,13 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
     // as conflict detection), so they match a real "In Progress" state.
     expect(pickLinearStateId([{ id: "s2", name: "In Progress" }], "In\u00A0Progress")).toBe("s2");
     expect(pickLinearStateId([{ id: "s2", name: "In\u00A0Progress" }], "In Progress")).toBe("s2");
+    // F-6: exact whitespace wins over an earlier canonical-only match.
+    const variants = [
+      { id: "nbsp", name: "In\u00A0Progress" },
+      { id: "space", name: "In Progress" },
+    ];
+    expect(pickLinearStateId(variants, "In Progress")).toBe("space");
+    expect(pickLinearStateId(variants, "In\u00A0Progress")).toBe("nbsp");
   });
 
   it("groups issues by state keeping first-seen order", () => {

@@ -90,11 +90,14 @@ export const BoardMainView = memo(function BoardMainView({
   onMoveTaskRef.current = onMoveTask;
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
+  // F-8: only bump refresh tick when the moved task is the open one.
+  const selectedTaskIdRef = useRef(selectedTaskId);
+  selectedTaskIdRef.current = selectedTaskId;
   // Moves for a different task arriving while one is in flight are queued
   // (latest per task) and drained on settle, not dropped.
   const pendingMovesRef = useRef(new Map<string, { task: KanbanOSTaskMeta; column: BoardColumnId }>());
   const moveCard = useCallback(
-    (task: KanbanOSTaskMeta, column: BoardColumnId) => {
+    (task: KanbanOSTaskMeta, column: BoardColumnId, preserveFeedback = false) => {
       const latestOnMoveTask = onMoveTaskRef.current;
       if (latestOnMoveTask === undefined) return;
       if (moveInFlightRef.current !== null) {
@@ -115,7 +118,10 @@ export const BoardMainView = memo(function BoardMainView({
       const generation = ++moveGenerationRef.current;
       moveInFlightRef.current = generation;
       moveSettledRef.current = null;
-      setMoveFeedback(null);
+      // F-2: a drained move must not erase the just-settled (esp. failed)
+      // feedback of the previous move in the same tick.
+      if (!preserveFeedback) setMoveFeedback(null);
+      let settledFeedback: { ok: boolean; messageId: string } | null = null;
       // 用 Promise 链包住调用：同步抛错也转成拒绝，不会把任务留在在途集合里。
       void Promise.resolve()
         .then(() => latestOnMoveTask(task, column))
@@ -127,14 +133,20 @@ export const BoardMainView = memo(function BoardMainView({
             moveSettledRef.current = generation;
             if (movePhantomGenerationRef.current === generation) movePhantomGenerationRef.current = null;
             // cancelled（零写入）静默清反馈；partial（部分写入）必须展示。
+            settledFeedback = result.cancelled ? null : result;
             setMoveFeedback(result.cancelled ? null : result);
-            if (result.ok || result.partial) setIssueRefreshTick((tick) => tick + 1);
+            if (
+              (result.ok || result.partial) &&
+              selectedTaskIdRef.current === task.taskId
+            )
+              setIssueRefreshTick((tick) => tick + 1);
           },
           () => {
             if (generation !== moveGenerationRef.current) return;
             moveSettledRef.current = generation;
             if (movePhantomGenerationRef.current === generation) movePhantomGenerationRef.current = null;
-            setMoveFeedback({ ok: false, messageId: "board.move.failed" });
+            settledFeedback = { ok: false, messageId: "board.move.failed" };
+            setMoveFeedback(settledFeedback);
           },
         )
         .finally(() => {
@@ -169,7 +181,7 @@ export const BoardMainView = memo(function BoardMainView({
               const freshTask =
                 tasksRef.current.find((candidate) => candidate.taskId === next.task.taskId) ??
                 next.task;
-              moveCard(freshTask, next.column);
+              moveCard(freshTask, next.column, settledFeedback !== null);
             }
           }
         });

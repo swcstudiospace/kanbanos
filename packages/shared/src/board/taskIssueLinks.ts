@@ -342,7 +342,10 @@ function isInvalidRawOverride(value: unknown): boolean {
   if (value === undefined) return false;
   if (typeof value !== "string") return true;
   const trimmed = value.trim();
-  if (trimmed === "") return false;
+  // F-1: a raw value blank only because trim removed control whitespace
+  // (e.g. "\t", "\n") is invalid-but-intended, not an intentional clear
+  // (spaces-only), so it fails closed instead of falling back to the default.
+  if (trimmed === "") return /[\u0000-\u001F\u007F-\u009F]/.test(value);
   return trimmed.length > 100 || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed);
 }
 
@@ -392,20 +395,12 @@ export function planLinearColumnMove(
           ? linearStateNameConflictKey(otherRaw)
           : linearStateNameConflictKey(LINEAR_COLUMN_STATE[movable]);
       if (otherKey === targetKey) return { ok: false, reason: "state-conflict" };
-      // F-1: fail closed symmetrically for an invalid STRING other-column
-      // raw value: normalization drops it to its default (checked above
-      // and by the effective check), but its raw intended name can
-      // canonicalize to the target key despite the invalidity (e.g.
-      // "In\u0009Progress" — control char, canonical key "in progress").
-      // The target-only invalid check must not let that intent slip
-      // through while the other column executes its default.
-      if (
-        typeof otherRaw === "string" &&
-        otherRaw.trim() !== "" &&
-        isInvalidRawOverride(otherRaw) &&
-        linearStateNameConflictKey(otherRaw) === targetKey
-      )
-        return { ok: false, reason: "state-conflict" };
+      // F-7: no symmetric invalid-other branch: an invalid other raw is
+      // dropped to its own default above (and by the effective check), so
+      // its raw intended name — even if it canonicalizes to the target —
+      // never executes for this move. Blocking on that dropped intent
+      // would enforce a global per-board conflict for issues whose team
+      // workflow may have no such collision.
     }
   }
   const normalized =
@@ -457,9 +452,15 @@ export function pickLinearStateId(
   states: readonly LinearWorkflowState[],
   targetName: string,
 ): string | null {
-  const key = linearStateNameKey;
-  const wanted = key(targetName);
-  const match = states.find((state) => key(state.name) === wanted);
+  // F-6: exact key first (NFC + trim + case-fold, internal whitespace
+  // preserved) so whitespace-variant states (NBSP vs space, double space)
+  // pick the intended one; canonical collapsed key only as fallback.
+  const exactKey = (value: string): string => value.normalize("NFC").trim().toLowerCase();
+  const wantedExact = exactKey(targetName);
+  const exact = states.find((state) => exactKey(state.name) === wantedExact);
+  if (exact) return exact.id;
+  const wanted = linearStateNameKey(targetName);
+  const match = states.find((state) => linearStateNameKey(state.name) === wanted);
   return match ? match.id : null;
 }
 

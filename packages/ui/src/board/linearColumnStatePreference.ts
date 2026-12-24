@@ -80,12 +80,11 @@ export function linearColumnStateScopeKey(
   return workspaceKey(workspacePath, workspaceIdentity);
 }
 
-/** Stored record sanitized on write (null-prototype): every scope is
- * rewritten through normalizeLinearColumnStateOverrides, so invalid-but-
- * intended seeds (which parseAllDetailed normalizes away of the valid
- * map) are dropped instead of preserved forever; a scope left with no
- * valid entries is deleted. The scope being written is then overwritten/
- * deleted by the caller. */
+/** Stored record on write (null-prototype): other scopes are preserved
+ * verbatim, including invalid-but-intended seeds (F-4) — sanitizing them
+ * here would silently delete another workspace's F-34 invalid-seed
+ * warning/block when an unrelated scope is saved. The scope being
+ * written is then overwritten/deleted by the caller. */
 function readRawAll(): Record<string, unknown> {
   const empty = (): Record<string, unknown> =>
     Object.create(null) as Record<string, unknown>;
@@ -95,12 +94,10 @@ function readRawAll(): Record<string, unknown> {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return empty();
     const result = empty();
-    // Every scope is sanitized on write (see doc comment above): invalid
-    // entries are dropped by normalization and a scope left with no valid
-    // entries is omitted, so invalid seeds do not survive unrelated writes.
+    // F-4: preserve every other scope verbatim (incl. invalid seeds);
+    // only the caller's scope is replaced/deleted below.
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      const normalized = normalizeLinearColumnStateOverrides(value);
-      if (Object.keys(normalized).length > 0) result[key] = normalized;
+      result[key] = value;
     }
     return result;
   } catch {

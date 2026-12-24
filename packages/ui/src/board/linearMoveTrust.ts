@@ -33,7 +33,8 @@ export function isInvalidOverrideValue(value: unknown): boolean {
   if (value === undefined) return false;
   if (typeof value !== "string") return true;
   const trimmed = value.trim();
-  if (trimmed === "") return false;
+  // F-1: blank only via control whitespace ("\t") is invalid-intended, not a clear.
+  if (trimmed === "") return /[\u0000-\u001F\u007F-\u009F]/.test(value);
   return trimmed.length > 100 || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed);
 }
 

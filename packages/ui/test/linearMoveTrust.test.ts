@@ -494,6 +494,8 @@ describe("linearMoveTrust", () => {
     expect(isInvalidOverrideValue(undefined)).toBe(false);
     expect(isInvalidOverrideValue(42)).toBe(true);
     expect(isInvalidOverrideValue("x".repeat(101))).toBe(true);
+    expect(isInvalidOverrideValue("\t")).toBe(true);
+    expect(isInvalidOverrideValue("   ")).toBe(false);
     expect(invalidUneditedSeedColumns({ done: "x".repeat(101) }, new Set())).toEqual(["done"]);
     expect(invalidUneditedSeedColumns({ done: "x".repeat(101) }, new Set(["done"]))).toEqual([]);
     const linear = [{ source: "linear" as const, id: "SPE-1", identifier: "SPE-1" }];
@@ -620,7 +622,7 @@ describe("linearColumnStatePreference (F-9)", () => {
     );
     expect(writeLinearColumnStateOverrides("/a", undefined, { done: "Shipped" })).toBe(false);
   });
-  it("F-7 (round 2): writing one scope sanitizes invalid seeds in other scopes instead of preserving them forever", () => {
+  it("F-4: writing one scope preserves invalid seeds in other scopes verbatim", () => {
     const { store } = installStorage({
       [KEY]: JSON.stringify({
         [linearColumnStateScopeKey("/a")]: { done: "x".repeat(101), running: 42 },
@@ -628,9 +630,12 @@ describe("linearColumnStatePreference (F-9)", () => {
       }),
     });
     expect(writeLinearColumnStateOverrides("/b", undefined, { done: "Closed" })).toBe(true);
-    expect(readInvalidLinearColumnStateOverrides("/a")).toEqual({});
+    expect(readInvalidLinearColumnStateOverrides("/a")).toEqual({
+      done: "x".repeat(101),
+      running: 42,
+    });
     const raw = JSON.parse(store.get(KEY) ?? "{}") as Record<string, unknown>;
-    expect(raw[linearColumnStateScopeKey("/a")]).toBeUndefined();
+    expect(raw[linearColumnStateScopeKey("/a")]).toEqual({ done: "x".repeat(101), running: 42 });
     expect(readLinearColumnStateOverrides("/b")).toEqual({ done: "Closed" });
   });
   it("F-24: same-tab direct setItem on the same storage object is picked up on next read", () => {

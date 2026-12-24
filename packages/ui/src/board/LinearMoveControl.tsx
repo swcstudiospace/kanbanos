@@ -154,6 +154,7 @@ export function LinearMoveControl({
     column: BoardColumnId;
     taskLinkKey: string;
     trustedSerialized: string;
+    dirty: boolean;
   };
   const committedMoveInputsRef = useRef<MoveInputsSnapshot | null>(null);
   const activeMoveInputsRef = useRef<MoveInputsSnapshot | null>(null);
@@ -168,8 +169,8 @@ export function LinearMoveControl({
     latestOnMovedRef.current = onMoved;
   }, [onMoved]);
   useIsomorphicLayoutEffect(() => {
-    committedMoveInputsRef.current = { scopeKey, column, taskLinkKey, trustedSerialized };
-  }, [scopeKey, column, taskLinkKey, trustedSerialized]);
+    committedMoveInputsRef.current = { scopeKey, column, taskLinkKey, trustedSerialized, dirty };
+  }, [scopeKey, column, taskLinkKey, trustedSerialized, dirty]);
   useIsomorphicLayoutEffect(() => {
     dirtyRef.current = dirty;
   }, [dirty]);
@@ -362,7 +363,7 @@ export function LinearMoveControl({
     const capturedOnMoved = onMoved;
     inFlightMoveGenerationRef.current = generation;
     activeMoveScopeRef.current = scopeKey;
-    const moveInputs: MoveInputsSnapshot = { scopeKey, column, taskLinkKey, trustedSerialized };
+    const moveInputs: MoveInputsSnapshot = { scopeKey, column, taskLinkKey, trustedSerialized, dirty };
     activeMoveInputsRef.current = moveInputs;
     setBusy(true);
     setFeedback(null);
@@ -391,7 +392,8 @@ export function LinearMoveControl({
             committed.scopeKey !== moveInputs.scopeKey ||
             committed.column !== moveInputs.column ||
             committed.taskLinkKey !== moveInputs.taskLinkKey ||
-            committed.trustedSerialized !== moveInputs.trustedSerialized
+            committed.trustedSerialized !== moveInputs.trustedSerialized ||
+            committed.dirty !== moveInputs.dirty
           );
         },
         getToken: () => load(TRACKER_CREDENTIALS.linear),
@@ -421,7 +423,8 @@ export function LinearMoveControl({
         (committedNow.scopeKey !== moveInputs.scopeKey ||
           committedNow.column !== moveInputs.column ||
           committedNow.taskLinkKey !== moveInputs.taskLinkKey ||
-          committedNow.trustedSerialized !== moveInputs.trustedSerialized)
+          committedNow.trustedSerialized !== moveInputs.trustedSerialized ||
+          committedNow.dirty !== moveInputs.dirty)
       ) {
         setFeedback(null);
         return;
