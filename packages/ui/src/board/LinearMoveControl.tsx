@@ -368,6 +368,10 @@ export function LinearMoveControl({
     setBusy(true);
     setFeedback(null);
     let result: Awaited<ReturnType<typeof attemptLinearColumnMove>> | null = null;
+    // A throw cannot distinguish pre-dispatch failure from a write that
+    // already landed but was never confirmed/returned as partial, so any
+    // throw is treated as may-have-written and still refreshes below.
+    let mayHaveWritten = false;
     try {
       // 移动只用已保存的映射：未保存的草稿必须先按 Enter 或点「保存映射」确认，
       // 避免半截输入或误触 Enter 就带着未确认的本地覆盖发出真实移动。
@@ -410,32 +414,36 @@ export function LinearMoveControl({
         else setFeedback(result);
       }
     } catch (error) {
+      mayHaveWritten = true;
       // attemptLinearColumnMove normally converts failures (including a
       // missing token) into feedback, but never let an unexpected throw —
       // e.g. TrackerNotConfiguredError from a duplicate module instance
       // failing instanceof — escape as an unhandled rejection with no
-      // user-visible reason (F-10).
-      if (generation !== moveGenerationRef.current) return;
-      // F-3: cancellation (incl. committed-inputs mismatch) is not a failure.
-      const committedNow = committedMoveInputsRef.current;
-      if (
-        committedNow &&
-        (committedNow.scopeKey !== moveInputs.scopeKey ||
-          committedNow.column !== moveInputs.column ||
-          committedNow.taskLinkKey !== moveInputs.taskLinkKey ||
-          committedNow.trustedSerialized !== moveInputs.trustedSerialized ||
-          committedNow.dirty !== moveInputs.dirty)
-      ) {
-        setFeedback(null);
-        return;
+      // user-visible reason (F-10). Stale/cancelled throws must NOT return
+      // here: finally still runs, but the guarded refresh below would be
+      // skipped and the board would stay stale if a write already landed.
+      if (generation === moveGenerationRef.current) {
+        // F-3: cancellation (incl. committed-inputs mismatch) is not a failure.
+        const committedNow = committedMoveInputsRef.current;
+        const cancelled =
+          committedNow !== null &&
+          (committedNow.scopeKey !== moveInputs.scopeKey ||
+            committedNow.column !== moveInputs.column ||
+            committedNow.taskLinkKey !== moveInputs.taskLinkKey ||
+            committedNow.trustedSerialized !== moveInputs.trustedSerialized ||
+            committedNow.dirty !== moveInputs.dirty);
+        if (cancelled) {
+          setFeedback(null);
+        } else {
+          const notConfigured =
+            error instanceof TrackerNotConfiguredError ||
+            (error instanceof Error && error.name === "TrackerNotConfiguredError");
+          setFeedback({
+            ok: false,
+            messageId: notConfigured ? "board.move.notConfigured" : "board.move.failed",
+          });
+        }
       }
-      const notConfigured =
-        error instanceof TrackerNotConfiguredError ||
-        (error instanceof Error && error.name === "TrackerNotConfiguredError");
-      setFeedback({
-        ok: false,
-        messageId: notConfigured ? "board.move.notConfigured" : "board.move.failed",
-      });
     } finally {
       // F-7: only the flight-token owner clears scope/inputs — a stale
       // finally after A→B→A must not clear a new move's refs (scope-string
@@ -445,7 +453,11 @@ export function LinearMoveControl({
         activeMoveScopeRef.current = null;
         if (activeMoveInputsRef.current === moveInputs) activeMoveInputsRef.current = null;
         setBusy(false);
-      } else if (generation === moveGenerationRef.current) setBusy(false);
+      } else if (generation === moveGenerationRef.current && inFlightMoveGenerationRef.current === null) {
+        // Never clear busy while a newer move owns the flight: busy must
+        // stay set until that owner clears it in its own finally.
+        setBusy(false);
+      }
     }
     // F-18/F-21: onMoved (TaskWindow retry) runs outside the move try/catch,
     // guarded separately. A synchronous throw or a rejected promise must be
@@ -459,7 +471,7 @@ export function LinearMoveControl({
     // F-4: genuine unmount (not scope reuse) — never fire the refresh on an
     // unmounted instance; latestOnMovedRef would otherwise invoke a stale
     // parent retry after unmount.
-    if ((result?.ok || result?.partial) && isMountedRef.current) {
+    if (((result?.ok || result?.partial) || mayHaveWritten) && isMountedRef.current) {
       try {
         // F-1: never fire stale captured onMoved after scope change; refresh
         // via current scope's latest onMoved when still mounted/reused.
@@ -467,12 +479,19 @@ export function LinearMoveControl({
         await refresh();
       } catch (error) {
         console.error("LinearMoveControl: board refresh after a successful move failed", error);
-        if (generation === moveGenerationRef.current) {
+        // Only a landed move claims refreshFailed; a throwing attempt
+        // already surfaced its own failure feedback in catch above.
+        if ((result?.ok || result?.partial) && generation === moveGenerationRef.current) {
           setFeedback({ ok: false, messageId: "board.move.refreshFailed" });
         }
       }
     }
   };
+
+  // Gate mapping controls on the in-flight ref, not lagging `busy` alone:
+  // a stale finally must not re-enable Save/inputs while a newer move
+  // still owns the flight (saveMapping also rejects synchronously).
+  const mappingDisabled = busy || inFlightMoveGenerationRef.current !== null;
 
   return (
     <form
@@ -635,7 +654,7 @@ export function LinearMoveControl({
                 {intl.formatMessage({ id: COLUMN_LABEL_ID[option] })}
                 <input
                   type="text"
-                  disabled={busy}
+                  disabled={mappingDisabled}
                   value={mappingDraft[option] ?? ""}
                   placeholder={LINEAR_COLUMN_STATE[option]}
                   onKeyDown={(event) => {
@@ -686,7 +705,7 @@ export function LinearMoveControl({
               type="button"
               variant="outline"
               size="sm"
-              disabled={busy}
+              disabled={mappingDisabled}
               onClick={saveMapping}
               data-testid="board-linear-mapping-save"
             >
