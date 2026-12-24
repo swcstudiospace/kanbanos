@@ -54,9 +54,15 @@ export interface SubstrateTokenMatchOptions {
 function tokenValueMatches(value: string, opts?: SubstrateTokenMatchOptions): boolean {
   if (opts?.tokenValues) for (const t of opts.tokenValues) if (t && value.includes(t)) return true;
   if (opts?.envVarValues) {
+    const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     for (const [name, v] of Object.entries(opts.envVarValues)) {
       if (!v || !(opts.tokenValues && [...opts.tokenValues].includes(v))) continue;
-      if (value.includes(name) || value.includes(`\${${name}}`) || value.includes(`$${name}`)) return true;
+      // F-5: alias names match only as $NAME/${NAME} expansions or (len>=6)
+      // whole-identifier words — never bare substrings, so short/common
+      // aliases ('A','API','TOKEN') cannot over-classify unrelated strings.
+      if (value === name || value.includes(`\${${name}}`)) return true;
+      if (new RegExp(`\\$\\{?${escapeRe(name)}(?![A-Za-z0-9_])`).test(value)) return true;
+      if (name.length >= 6 && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(value)) return true;
     }
     if (opts.tokenValues) for (const t of opts.tokenValues) if (t) for (const v of Object.values(opts.envVarValues)) if (v === t && value.includes(v)) return true;
   }

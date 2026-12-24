@@ -134,6 +134,18 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
   );
 }
 
+/** F-4: names of every live substrate-shaped entry in a listMcpServers() map (any key, not only 'substrate'). */
+export function liveSubstrateMcpEntryNames(live: unknown): string[] {
+  if (live === null || typeof live !== "object" || Array.isArray(live)) return [];
+  return Object.entries(live as Record<string, unknown>)
+    .filter(([, entry]) => isLiveSubstrateMcpEntryStillPresent(entry))
+    .map(([name]) => name);
+}
+
+export function hasLiveSubstrateMcpEntry(live: unknown): boolean {
+  return liveSubstrateMcpEntryNames(live).length > 0;
+}
+
 export async function toggleToolkitTool(
   context: KanbanOSProtocolAgentServerContext,
   rawParams: unknown,
@@ -175,13 +187,8 @@ export async function toggleToolkitTool(
             throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
           }
           const live = await record.app.listMcpServers();
-          const entry =
-            live !== null && typeof live === "object"
-              ? (live as Record<string, unknown>)["substrate"]
-              : undefined;
-          // Fail closed: URL-less connected/connecting projections count as
-          // still-live (see isLiveSubstrateMcpEntryStillPresent) and evict.
-          if (isLiveSubstrateMcpEntryStillPresent(entry)) {
+          // F-4: scan every key — a renamed 7410/token-bearing entry is live too.
+          if (hasLiveSubstrateMcpEntry(live)) {
             throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {
               provablyLive: true as const,
             });

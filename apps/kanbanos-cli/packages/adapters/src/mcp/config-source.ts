@@ -259,9 +259,7 @@ function createConfigView(
       // window would receive the prepared session. Provably distinct
       // (non-7410) or URL-less user entries are kept, per
       // removeSubstrateMcpEntry's policy.
-      const staleSubstrate = (current.servers as Record<string, McpServerConfig | undefined>)?.["substrate"] as
-        | Record<string, unknown>
-        | undefined;
+      const staleServers = (current.servers as Record<string, McpServerConfig | undefined>) ?? {};
       // Gate strictly on the canonical predicate: it already covers a
       // URL-less bearer-bearing survivor and a URL-less explicit-remote
       // ({type:'http'}) entry that defaults to 7410. A transport-undefined
@@ -272,16 +270,18 @@ function createConfigView(
       // aliases, matching resolveEffectiveMcpConfiguration, so a stale entry
       // bearing the token (or an alias holding it) under a renamed header
       // with no literal 'SUBSTRATE_TOKEN' string is still stripped.
-      const stripStale = isBuiltInSubstrateMcpEntry(staleSubstrate, {
+      const substrateOpts = {
         tokenValues: [env["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter(
           (v): v is string => typeof v === "string" && v !== "",
         ),
         envVarValues: env === process.env ? env : { ...process.env, ...env },
-      });
-      if (stripStale) {
+      };
+      // F-3: strip EVERY built-in-shaped entry (any name), not only 'substrate'.
+      const strippedNames = Object.keys(staleServers).filter((name) => isBuiltInSubstrateMcpEntry(staleServers[name], substrateOpts));
+      if (strippedNames.length > 0) {
         lastRawSnapshot = undefined;
         const servers = { ...(current.servers as Record<string, McpServerConfig>) };
-        delete servers["substrate"];
+        for (const name of strippedNames) delete servers[name];
         current = { ...current, servers: servers as typeof current.servers };
         currentKey = mcpConfigKey(current);
         notifyGen += 1;

@@ -15,7 +15,7 @@ import {
   KANBANOS_CUA_PLUGIN_AUTHORITY_ENV_KEY,
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
-import { removeSubstrateMcpEntry } from "@kanbanos/connectors";
+import { mergeSubstrateMcpEntry, removeSubstrateMcpEntry, SUBSTRATE_DEFAULT_URL } from "@kanbanos/connectors";
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
 // 保留环境变量名供旧诊断脚本读取；迁移后的配置路径不会据此启动独立 CUA MCP。
@@ -295,16 +295,24 @@ export function resolveEffectiveMcpConfiguration(input: {
   // merge the bearer-less 7410 entry at lowest precedence (an explicit
   // same-name entry always wins via mergeSubstrateMcpEntry).
   if (input.substrateEnabled === true) {
-    // F-1 (§7): a direct {type:'http',url:'http://127.0.0.1:7410/'} session
-    // entry is non-conforming (no Main local-socket proxy / per-call
-    // attestation yet), so verified attach must NOT merge one — any prepared
-    // session could otherwise reach a 7410 squatter. Remove built-in
-    // 7410/token entries instead; no model-initiated path until the proxy lands.
-    const cleaned = removeSubstrateMcpEntry(configured, { tokenValues: [input.substrateToken ?? (input.substrateEnv ?? process.env)["SUBSTRATE_TOKEN"] ?? process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""), envVarValues: input.substrateEnv ?? process.env });
-    for (const key of Object.keys(configured)) {
-      if (!(key in cleaned)) delete configured[key];
+    // F-1: verified attach merges the bearer-less 7410 entry (lowest
+    // precedence; explicit same-name entry wins). A URL-less explicit-remote
+    // substrate entry gets the explicit 7410 URL installed; the bearer scrub
+    // below still strips any SUBSTRATE_TOKEN reference from it.
+    const merged = mergeSubstrateMcpEntry(configured, { type: "http", url: SUBSTRATE_DEFAULT_URL }) as Record<string, McpServerConfig>;
+    const existing = merged["substrate"] as Record<string, unknown> | undefined;
+    if (existing !== undefined && isPlainData(existing)) {
+      const hasUrl = ["url", "serverUrl", "endpoint", "urlPath"].some((f) => typeof existing[f] === "string" && (existing[f] as string).trim() !== "");
+      const transport = (typeof existing["type"] === "string" ? existing["type"] : typeof existing["transport"] === "string" ? existing["transport"] : undefined)?.toLowerCase();
+      const hasCommand = typeof existing["command"] === "string" && existing["command"].trim() !== "";
+      if (!hasUrl && transport !== "stdio" && !hasCommand) {
+        merged["substrate"] = { ...existing, type: typeof existing["type"] === "string" ? existing["type"] : "http", url: SUBSTRATE_DEFAULT_URL } as McpServerConfig;
+      }
     }
-    Object.assign(configured, cleaned);
+    for (const key of Object.keys(configured)) {
+      if (!(key in merged)) delete configured[key];
+    }
+    Object.assign(configured, merged);
   }
   // F-14/F-67/F-70: toggle-off eviction is shape/address-based, never provenance-based.
   // removeSubstrateMcpEntry's unified predicate evicts any same-address (7410) or
@@ -403,7 +411,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     } finally { detectionSeen.delete(value); }
   };
   type Scrub = { keep: true; value: unknown; changed: boolean; lost: boolean } | { keep: false; changed: true; lost: boolean };
-  const scrubValue = (value: unknown, seen: Set<object>): Scrub => {
+  const scrubValue = (value: unknown, seen: Set<object>, inCredentialMap = false): Scrub => {
     if (typeof value === "string") return referencesSubstrateToken(value) ? { keep: false, changed: true, lost: true } : { keep: true, value, changed: false, lost: false };
     if (value === null || typeof value !== "object") return { keep: true, value, changed: false, lost: false };
     if (seen.has(value)) return { keep: true, value, changed: false, lost: false };
@@ -413,7 +421,7 @@ export function resolveEffectiveMcpConfiguration(input: {
         const out: unknown[] = [];
         let changed = false;
         for (const item of value) {
-          const r = scrubValue(item, seen);
+          const r = scrubValue(item, seen, inCredentialMap);
           if (!r.keep) { changed = true; continue; }
           // headers/env pair whose value leaf was scrubbed: drop the pair.
           if (r.lost && r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))) { changed = true; continue; }
@@ -433,9 +441,12 @@ export function resolveEffectiveMcpConfiguration(input: {
       let lost = false;
       for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
         // F-10: documentation/description fields may mention substrate_token legitimately; only credential-bearing fields are scrubbed.
-        if (["description", "help", "documentation", "doc", "docs", "comment", "comments", "title", "summary"].includes(key.toLowerCase())) { out[key] = val; continue; }
+        // F-2: doc-key exemption only outside credential-bearing maps
+        // (headers/env subtrees); inside them a doc-named key is scrubbed.
+        if (!inCredentialMap && ["description", "help", "documentation", "doc", "docs", "comment", "comments", "title", "summary"].includes(key.toLowerCase())) { out[key] = val; continue; }
         if (referencesSubstrateToken(key)) { changed = true; lost = true; continue; }
-        const r = scrubValue(val, seen);
+        const childInCredential = inCredentialMap || key.toLowerCase() === "headers" || key.toLowerCase() === "env";
+        const r = scrubValue(val, seen, childInCredential);
         if (!r.keep) { changed = true; lost = true; continue; }
         out[key] = r.value;
         changed ||= r.changed;

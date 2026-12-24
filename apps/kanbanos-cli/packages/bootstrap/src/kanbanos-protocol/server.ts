@@ -97,7 +97,9 @@ import {
 import {
   getSubstrateAttachStatus,
   getToolkitSnapshot,
+  hasLiveSubstrateMcpEntry,
   isLiveSubstrateMcpEntryStillPresent,
+  liveSubstrateMcpEntryNames,
   pauseSubstrateSteering,
   receiveSubstrateSteering,
   toggleToolkitTool,
@@ -399,10 +401,21 @@ export class KanbanOSProtocolAgentServer {
     // reporting success over a connection that was never dropped.
     let disconnectError: unknown;
     if (substrate !== undefined && !trustedAtEntry) {
+      // F-4: disconnect every live substrate-shaped entry (any key), discovered
+      // best-effort from the pre-reload live map; fall back to 'substrate'.
+      let names = ["substrate"];
       try {
-        await record.app.disconnectMcpServer?.("substrate");
-      } catch (error) {
-        disconnectError = error;
+        if (typeof record.app.listMcpServers === "function") {
+          const found = liveSubstrateMcpEntryNames(await record.app.listMcpServers());
+          if (found.length > 0) names = found;
+        }
+      } catch { /* fall back to the literal key */ }
+      for (const name of names) {
+        try {
+          await record.app.disconnectMcpServer?.(name);
+        } catch (error) {
+          disconnectError ??= error;
+        }
       }
     }
     // F-37: bound the reload at this layer so a hung reload cannot wedge the
@@ -462,8 +475,8 @@ export class KanbanOSProtocolAgentServer {
       throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate revocation for session ${sessionId}`);
     }
     const live = await record.app.listMcpServers();
-    const entry = live !== null && typeof live === "object" ? (live as Record<string, unknown>)["substrate"] : undefined;
-    if (isLiveSubstrateMcpEntryStillPresent(entry)) {
+    // F-4: scan every key — a renamed 7410/token-bearing entry still live fails proof.
+    if (hasLiveSubstrateMcpEntry(live)) {
       // F-8: a re-verify may have started/flipped trust to attached after the
       // checks above but during the listMcpServers await — never evict a
       // now-trusted session on the stale untrusted judgement.
