@@ -112,17 +112,14 @@ export async function continueRun(
     const storedIsOlder = stored.updatedAt < snapshot.updatedAt;
     const latest = {
       ...(storedIsOlder ? snapshot : stored),
-      // Stored/scheduler entries win for overlapping phases: they are the
-      // newest persisted budgets (e.g. a critic-hold verdict), while
-      // `snapshot` here is the pre-phase-run snapshot.
       critics: {
-        ...snapshot.critics,
         ...(storedIsOlder ? {} : stored.critics),
+        ...snapshot.critics,
         ...schedulerSnapshot?.critics,
       },
       errorStreaks: {
-        ...snapshot.errorStreaks,
         ...(storedIsOlder ? {} : stored.errorStreaks),
+        ...snapshot.errorStreaks,
         ...schedulerSnapshot?.errorStreaks,
       },
     };

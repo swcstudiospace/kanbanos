@@ -126,16 +126,7 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
     writeArtifact: async (...args) => { await interruptedRunsHeld; return workflowStore.writeArtifact(...args); },
     writeReport: async (...args) => { await interruptedRunsHeld; return workflowStore.writeReport(...args); },
     writeSnapshot: async (...args) => { await interruptedRunsHeld; return workflowStore.writeSnapshot(...args); },
-    // Optional on the port: only expose it when the underlying store has
-    // CAS, so callers' presence check falls back instead of throwing.
-    ...(workflowStore.writeSnapshotIfUnchanged
-      ? {
-          writeSnapshotIfUnchanged: async (...args: Parameters<NonNullable<typeof workflowStore.writeSnapshotIfUnchanged>>) => {
-            await interruptedRunsHeld;
-            return workflowStore.writeSnapshotIfUnchanged!(...args);
-          },
-        }
-      : {}),
+    writeSnapshotIfUnchanged: async (...args) => { await interruptedRunsHeld; return workflowStore.writeSnapshotIfUnchanged!(...args); },
   };
   const workflowAgentRunner: WorkflowAgentRunner = {
     run: async (request) => {

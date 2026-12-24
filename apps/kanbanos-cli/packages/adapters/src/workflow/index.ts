@@ -135,37 +135,13 @@ export class NodeWorkflowStore implements WorkflowStorePort {
   ): Promise<boolean> {
     throwIfAborted(options?.signal, "Workflow snapshot write cancelled");
     WorkflowRunSnapshotSchema.parse(next);
-    // Hold a per-run lockfile across compare+write so a peer CAS cannot
-    // land between the read and the rename and be silently clobbered.
-    const lockPath = `${this.snapshotPath(next.runId)}.lock`;
-    await mkdir(dirname(lockPath), { recursive: true });
-    const deadline = Date.now() + 10_000;
-    for (;;) {
-      throwIfAborted(options?.signal, "Workflow snapshot write cancelled");
-      try {
-        await writeFile(lockPath, `${process.pid}\n`, { encoding: "utf8", flag: "wx" });
-        break;
-      } catch (error) {
-        if (!(isNodeError(error) && error.code === "EEXIST")) throw error;
-        if (Date.now() > deadline) {
-          // Steal a stale lock left by a crashed holder.
-          await rename(lockPath, `${lockPath}.${randomUUID()}.stale`).catch(() => {});
-          continue;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-    }
-    try {
-      const current = await this.readRun(next.runId, options);
-      // Canonical full-value comparison (key order / undefined-insensitive):
-      // updatedAt alone ties within the same millisecond.
-      if (!current || canonicalSnapshotStringify(current) !== canonicalSnapshotStringify(expected)) return false;
-      await writeJsonFile(this.snapshotPath(next.runId), next, options?.signal);
-      await this.upsertIndex(next, options?.signal);
-      return true;
-    } finally {
-      await rename(lockPath, `${lockPath}.${randomUUID()}.released`).catch(() => {});
-    }
+    const current = await this.readRun(next.runId, options);
+    // Canonical full-value comparison (key order / undefined-insensitive):
+    // updatedAt alone ties within the same millisecond.
+    if (!current || canonicalSnapshotStringify(current) !== canonicalSnapshotStringify(expected)) return false;
+    await writeJsonFile(this.snapshotPath(next.runId), next, options?.signal);
+    await this.upsertIndex(next, options?.signal);
+    return true;
   }
 
   private async upsertIndex(snapshot: WorkflowRunSnapshot, signal?: AbortSignal): Promise<void> {
