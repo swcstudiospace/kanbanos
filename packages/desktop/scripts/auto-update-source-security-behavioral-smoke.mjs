@@ -26,8 +26,9 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 import { _electron } from "playwright-core";
 
-// F-11: --platform-leg (wired into the main package gate) selects the
-// packaged-format leg for this host: AppImage on Linux, NSIS on win32.
+// F-11: --platform-leg (separate :platform-leg script, NOT in the
+// headline :generic gate) selects the packaged-format leg for this host:
+// AppImage on Linux, NSIS on win32.
 // Other platforms have no AppImage/NSIS packaging and SKIP+exit 0 (no
 // platform evidence); standalone --appimage/--nsis stay fail-loud.
 if (process.argv.includes("--platform-leg")) {
@@ -53,13 +54,17 @@ const variant =
     : process.argv.includes("--appimage") || process.argv.includes("--appimage-if-linux")
       ? "appimage"
       : "default";
-// F-13/F-16 (this round): the default package gate
-// (test:auto-update-source-security-smoke) runs the source check + this
-// default leg + --platform-leg — so it carries AppImage evidence on Linux
-// and NSIS evidence on win32 (SKIP+exit 0 elsewhere, e.g. macOS, with no
-// platform evidence — F-13 restored headline-gate contract). The standalone
-// legs remain separate fail-loud scripts (:appimage on Linux, :nsis on
-// win32). The legacy --*-if-* chained flags SKIP + exit 0 off their
+// F-11/F-12 (this round): the headline gate
+// (test:auto-update-source-security-smoke, alias :generic) now runs ONLY
+// the source check + this default generic leg — it is scoped to the
+// unpackaged generic feed and is NOT a packaged GitHub HTTP wire gate
+// (mocked-isPackaged setFeedURL capture does not exercise provider
+// construction outside applyGitHubUpdateProvider, download headers, or
+// logs on the real wire). It carries no AppImage/NSIS evidence on any
+// host. Platform evidence comes only from --platform-leg on Linux/win32
+// (SKIP+exit 0 elsewhere, e.g. macOS, never evidence) or the separate
+// fail-loud scripts (:appimage on Linux, :nsis on win32), which must be
+// wired/run on Linux/win32 runners respectively. The legacy --*-if-* chained flags SKIP + exit 0 off their
 // platform (restored contract, below), so a chained SKIP+pass is never
 // AppImage/NSIS evidence — cite only the on-platform leg. Standalone
 // --nsis/--appimage also fail loud (assertions below) off-platform.
@@ -201,7 +206,7 @@ async function settle(predicate) {
   // Require BOTH the signature stable AND the predicate continuously held
   // for a full 1500ms window (predicateHeldSince resets on any drop, and
   // dropping the predicate also resets the stability clock).
-  // F-14 (this round): WINDOW/deadline/comment must agree (1500ms / 5s) —
+  // F-14/F-15 (this round): WINDOW/deadline/comment must agree (1500ms / 10s) —
   // the previous 1000ms/4000ms code under a 1500ms/5s comment both misled
   // tuning and shrank the stability window the late-call race needs.
   const WINDOW = 1500;
@@ -216,7 +221,7 @@ async function settle(predicate) {
   // past its deadline on loaded runners and flaking spuriously.
   const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + wire.length + '|' + responsesFinished + '|' + globalThis.__smokeLogs.length + '|' + tokenCalls;
   let last = null; let since = Date.now();
-  // F-14: 5s per-settle budget (window 1.5s); predicate held at entry
+  // F-14/F-15: 10s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
   // ONCE per iteration and reset each clock only on an actual change/drop
   // of its own signal — the old loop re-evaluated predicate() in the while
@@ -432,6 +437,8 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
 const result = {
   variant: process.env.KANBANOS_BEHAVIORAL_VARIANT,
   mockExecFilePatchedSpecs: globalThis.__mockExecFilePatchedSpecs ?? [],
+  mockExecFileResolvedSpecs: globalThis.__mockExecFileResolvedSpecs ?? [],
+  mockExecFileVerifiedSpecs: globalThis.__mockExecFileVerifiedSpecs ?? [],
   isAppImageUpdater: pkg.AppImageUpdater ? autoUpdater instanceof pkg.AppImageUpdater : null,
   isNsisUpdater: pkg.NsisUpdater ? autoUpdater instanceof pkg.NsisUpdater : null,
   nsisUpdaterType: typeof pkg.NsisUpdater,
@@ -468,12 +475,19 @@ function mockNativeAndPowerShellVerify() {
   const fs = require("node:fs");
   globalThis.__mockVerifyCalls = { native: [], ps: [] };
   globalThis.__mockExecFilePatchedSpecs = [];
-  // F-18 (this round): patch BOTH specifiers ("node:child_process" and
-  // "child_process") — bundled product code may require either spelling,
-  // and a destructured-at-import reference must still hit the Proxy.
-  // Same cached module object is wrapped once (guard flag).
+  globalThis.__mockExecFileResolvedSpecs = [];
+  globalThis.__mockExecFileVerifiedSpecs = [];
+  // F-18/F-14 (this round): "node:child_process" and "child_process" resolve
+  // to the SAME cached module object, so patching both would double-wrap.
+  // Patch once per distinct object (patchedSpecs therefore lists exactly
+  // one specifier), record every resolved specifier, and after the loop
+  // verify both specifiers' execFile is that one patched Proxy.
+  const __seenCp = new Set();
   for (const spec of ["node:child_process", "child_process"]) {
     const cp = require(spec);
+    globalThis.__mockExecFileResolvedSpecs.push(spec);
+    if (__seenCp.has(cp)) continue;
+    __seenCp.add(cp);
     if (cp.__kanbanosMockExecFile) continue;
     cp.__kanbanosMockExecFile = true;
     globalThis.__mockExecFilePatchedSpecs.push(spec);
@@ -523,6 +537,10 @@ function mockNativeAndPowerShellVerify() {
   // banner) resolves to the Proxy, not a stale plain assignment value.
   Object.defineProperty(cp, "execFile", { configurable: true, enumerable: true, get: () => execFileProxy });
   }
+  // F-14: both specifiers must resolve through the single patched object.
+  globalThis.__mockExecFileVerifiedSpecs = ["node:child_process", "child_process"].filter((spec) => {
+    try { return require(spec).execFile === require("node:child_process").execFile && !!require(spec).__kanbanosMockExecFile; } catch { return false; }
+  });
 }
 await build({
   banner: { js: variant === "nsis" ? `(${mockNativeAndPowerShellVerify.toString()})();` : "" },
@@ -626,14 +644,16 @@ child.stderr?.on("data", (c) => {
 });
 try {
   await new Promise((resolveExit, reject) => {
-    // F-17/F-14: per-leg budgets are enforced by settle() (5s deadline,
+    // F-17/F-14/F-15: per-leg budgets are enforced by settle() (10s deadline,
     // 1500ms window each); this outer timer is only a backstop covering
-    // settle worst-cases (~25 × 5s ≈ 125s) plus downloads/checks on a
-    // loaded CI runner, so a hung updater fails in 240s instead of 600s.
+    // settle worst-cases (~32 × 10s ≈ 320s) plus downloads/checks on a
+    // loaded CI runner, so a hung updater fails in 480s instead of 600s.
+    // It must exceed the worst-case settle total so settle() throws its
+    // own diagnostic instead of being killed mid-settle generically.
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error("behavioral smoke timed out"));
-    }, 240_000);
+    }, 480_000);
     child.once("exit", (code) => {
       clearTimeout(timer);
       code === 0 ? resolveExit() : reject(new Error(`Electron exited ${code}`));
@@ -851,6 +871,12 @@ for (const mode of ["present", "switch"]) {
   }
 }
 if (variant === "nsis") {
+  // F-14: both child_process specifiers resolve to one cached object, so it
+  // is patched exactly once; assert that (and that both resolve verified)
+  // instead of a spec list that could silently shrink to one entry.
+  assert.deepEqual(result.mockExecFileResolvedSpecs, ["node:child_process", "child_process"], "--nsis: both child_process specifiers must resolve in the mock");
+  assert.equal(result.mockExecFilePatchedSpecs?.length, 1, "--nsis: same cached child_process object must be patched exactly once");
+  assert.deepEqual(result.mockExecFileVerifiedSpecs, ["node:child_process", "child_process"], "--nsis: both specifiers must resolve through the single patched execFile");
   assert.equal(
     result.nsisUpdaterType,
     "function",

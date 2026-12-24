@@ -1,14 +1,15 @@
 // F-11/F-15/F-16 (this round): supplementary source-text invariants only.
 // The behavioral gate is auto-update-source-security-behavioral-smoke.mjs
-// (package script test:auto-update-source-security-smoke runs the source
-// check + default generic leg + --platform-leg (AppImage on Linux, NSIS on
-// win32; SKIP+exit 0 elsewhere e.g. macOS — F-13 restored the headline
-// gate's previous green-on-macOS contract, SKIP is never platform
-// evidence), incl. its mocked-isPackaged setFeedURL
-// packaged-feed-selection execution — so on Linux/win32 it does carry that
-// platform leg's evidence; the separate fail-loud :appimage (Linux) /
-// :nsis (win32) scripts remain, and the legacy --*-if-* flags SKIP+exit 0
-// off-platform (restored contract), which is never platform-leg evidence.
+// (package script test:auto-update-source-security-smoke, alias :generic,
+// runs ONLY the source check + default generic leg — scoped to the
+// unpackaged generic feed, NOT a packaged GitHub HTTP wire gate, and
+// carrying no AppImage/NSIS evidence on any host (F-11/F-12). Platform
+// evidence requires --platform-leg on Linux/win32 (SKIP+exit 0 elsewhere,
+// e.g. macOS — never evidence) or the separate fail-loud :appimage
+// (Linux) / :nsis (win32) scripts run on their runners, incl. the
+// behavioral fixture's mocked-isPackaged setFeedURL packaged-feed-
+// selection execution; the legacy --*-if-* flags SKIP+exit 0 off-platform
+// (restored contract), which is never platform-leg evidence.
 // Real packaged GitHub HTTP wire coverage remains absent —
 // see docs/desktop/auto-update-service-manifest.md);
 // this file must not be cited in its place. F-13 (round-2):

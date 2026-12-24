@@ -219,15 +219,17 @@ describe("process provider registry runtime", () => {
           lastStaleSnapshotRevision = polledSnapshotRevision;
           lastStaleDiskRevision = lastIssuedRevision;
           const expectedRev = initialRevision + attempts;
-          // F-13/F-14 (this round): a present-but-unparseable polled
+          // F-13/F-14 (this round): a present-but-unparseable CURRENT
           // revision is a genuine shape regression and FAILS HERE with
           // the loop error as cause, instead of consuming the retry
-          // budget silently until the final window. Only a truly absent
-          // poll (polledSnapshotRevision undefined, mid-republish) is
-          // retried; a caught-up account mismatch also fails here.
+          // budget silently until the final window. A momentarily absent
+          // snapshot (currentRevision === undefined, mid-republish) is
+          // NOT fatal here even if the last poll recorded a revision —
+          // it is retried/caught up in the final window below; a caught-up
+          // account mismatch also fails here.
           const snapRev = mm;
           const snapMismatch = currentMismatch;
-          if (!mm && polledSnapshotRevision !== undefined) {
+          if (currentRevision !== undefined && mm === null) {
             throw new Error(
               `builtin snapshot revision shape regression after ${attempts} attempts (snapshot=${String(polledSnapshotRevision)}, latest on disk=${String(lastStaleDiskRevision ?? "unknown")})`,
               { cause: loopError instanceof Error ? loopError : undefined },
