@@ -92,12 +92,16 @@ export const BoardMainView = memo(function BoardMainView({
   // changed invokes the current callback with the freshest task snapshot
   // (by taskId) instead of the closure captured when the first move began.
   const onMoveTaskRef = useRef(onMoveTask);
-  onMoveTaskRef.current = onMoveTask;
   const tasksRef = useRef(tasks);
-  tasksRef.current = tasks;
   // F-8: only bump refresh tick when the moved task is the open one.
   const selectedTaskIdRef = useRef(selectedTaskId);
-  selectedTaskIdRef.current = selectedTaskId;
+  // F-8 (review): sync latest refs after commit, not during render — a
+  // discarded/concurrent render must not leak its props into the drain.
+  useEffect(() => {
+    onMoveTaskRef.current = onMoveTask;
+    tasksRef.current = tasks;
+    selectedTaskIdRef.current = selectedTaskId;
+  });
   // Moves for a different task arriving while one is in flight are queued
   // (latest per task) and drained on settle, not dropped.
   const pendingMovesRef = useRef(new Map<string, { task: KanbanOSTaskMeta; column: BoardColumnId }>());

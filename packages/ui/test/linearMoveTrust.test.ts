@@ -450,6 +450,23 @@ describe("linearMoveTrust", () => {
       await expect(run(s)).resolves.toEqual({ status: "partial" });
       expect(s.mutations()).toBe(1);
     }
+    // F-3 (review): a lone target whose body parse throws is unknown, not
+    // partial — no "only some moved" claim / onMoved for a possibly-failed move.
+    {
+      const s = setup(() => {
+        throw new Error("bad json");
+      });
+      await expect(
+        moveLinkedLinearIssues({
+          column: "done",
+          linkedIssues: linked.slice(0, 1),
+          getToken: async () => "tok",
+          fetchImpl: s.fetchImpl,
+          isCancelled: s.isCancelled,
+        }),
+      ).rejects.toThrow("bad json");
+      expect(s.mutations()).toBe(1);
+    }
     // success !== true with cancellation landing during the body read: zero
     // confirmed writes, so this rejects rather than reporting partial.
     {

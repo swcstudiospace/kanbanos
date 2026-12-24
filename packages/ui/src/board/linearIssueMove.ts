@@ -104,10 +104,11 @@ export async function moveLinkedLinearIssues(
   let written = 0;
   // F-1: a dispatched issueUpdate whose outcome cannot be confirmed
   // (fetch/network/body-parse error) may already have landed server-side
-  // before the error surfaced, so it counts toward partial (best-effort):
-  // callers refresh instead of reporting cancelled/throw and going stale.
-  // Only definitive failures (HTTP error status, success !== true) clear
-  // the uncertain count for that target.
+  // before the error surfaced, so with other targets remaining it counts
+  // toward partial (best-effort): callers refresh instead of reporting
+  // cancelled/throw and going stale. A lone uncertain target is unknown,
+  // not partial (see catch below). Only definitive failures (HTTP error
+  // status, success !== true) clear the uncertain count for that target.
   let uncertainWrites = 0;
   for (const target of targets) {
     if (params.isCancelled?.())
@@ -151,10 +152,13 @@ export async function moveLinkedLinearIssues(
       written += 1;
       uncertainWrites -= 1;
     } catch (error) {
-      // Mid-write failure after ≥1 confirmed/uncertain write is partial,
-      // not a plain failure or cancellation: callers must
-      // refresh/surface it instead of going stale.
-      if (written > 0 || uncertainWrites > 0) {
+      // Mid-write failure after ≥1 confirmed write is partial, not a plain
+      // failure or cancellation: callers must refresh/surface it instead of
+      // going stale. With zero confirmed writes an unconfirmed (uncertain)
+      // write is only "partial" when other targets remain unattempted;
+      // for a single target it is unknown, not partial — reporting partial
+      // would claim "only some moved" and fire onMoved/refresh as landed.
+      if (written > 0 || (uncertainWrites > 0 && targets.length > 1)) {
         logger.warn("[board] Linear move partially applied or unconfirmed before failure", {
           error: String(error),
         });
