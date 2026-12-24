@@ -137,9 +137,8 @@ export async function toggleToolkitTool(
           // F-76: revocation failure must not leave a live session trusting 7410.
           // Evict the session (substrate deregister + app close + map removal) so it
           // cannot reach the unauthenticated/token-bearing entry again this boot.
-          // F-7: close before dropping the record; a close failure propagates
-          // (record retained for retry) instead of orphaning the app.
-          await record.app.close?.();
+          // F-6: deregister/drop the record regardless of close() outcome — a throwing
+          // close must not retain the live record and its stale substrate entry.
           // F-5: mirror server evictSessionForFailedMcpRevocation/releaseSessionRecord —
           // release+finish the gateway projection and abort MCP UI calls so no
           // gateway/MCP-UI residue survives reuse of this sessionId.
@@ -151,6 +150,7 @@ export async function toggleToolkitTool(
           try { context.substrate?.endSession?.(sessionId); } catch { /* eviction continues */ }
           context.sessions.delete(sessionId);
           try { await context.v4Gateway?.finishSessionRelease(sessionId); } catch { /* eviction continues */ }
+          try { await record.app.close?.(); } catch { /* eviction already dropped the record */ }
           throw error;
         }
       }),

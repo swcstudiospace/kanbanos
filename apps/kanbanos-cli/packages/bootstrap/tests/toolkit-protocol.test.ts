@@ -130,6 +130,33 @@ describe("toolkit/toggle", () => {
     expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
   });
 
+  it("toggle-off: a throwing session close() during eviction still deregisters and drops the record", async () => {
+    const close = vi.fn(async () => { throw new Error("close blew up"); });
+    const endSession = vi.fn();
+    const record = {
+      app: {
+        close,
+        reloadWorkspaceMcpTrust: async () => undefined,
+        listMcpServers: async () => ({ substrate: { type: "http", url: "http://127.0.0.1:7410/" } }),
+      },
+    };
+    const context = {
+      toolkit: {
+        snapshot: async () => snapshotWith(),
+        toggle: async (_id: string, _next: boolean, source: string) =>
+          snapshotWith({ substrate: status("disabled", { code: "disabled", toggleSource: source }) }),
+      },
+      sessions: new Map([["s1", record]]),
+      substrate: { attachStatus: () => [], steeringPause: () => { throw new Error("unused"); }, endSession },
+      v4Gateway: { releaseSessionProjection: async () => undefined, finishSessionRelease: async () => undefined },
+    } as unknown as KanbanOSProtocolAgentServerContext;
+    const result = await toggleToolkitTool(context, { tool: "substrate", enabled: false, source: "ui:settings" });
+    expect(result.applied).toBe(false);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(endSession).toHaveBeenCalledWith("s1");
+    expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
+  });
+
   it("substrate/steering: handler delegates to the port intake and validates the wire shape", async () => {
     const receiveSteering = vi.fn((request: unknown) => ({ status: "accepted", requestId: (request as { requestId: string }).requestId }));
     const context = {

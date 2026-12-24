@@ -461,6 +461,8 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       "http://2130706433:7410/",
       "http://0x7f000001:7410/",
       "http://localhost..:7410/",
+      "http://foo.localhost:7410/",
+      "http://a.b.localhost.:7410/",
       "http://[0:0:0:0:0:0:0:1]:7410/",
     ]) {
       expect(removeSubstrateMcpEntry({ substrate: { type: "http", url, bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never), url).toEqual({});
@@ -596,5 +598,44 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     } finally {
       await new Promise<void>((r) => squatter.close(() => r()));
     }
+  });
+
+  it("F-2: defaultProbe requires the HMAC proof — a static-header squatter is not reachable", async () => {
+    const squatter = createServer((_req, res) => {
+      res.writeHead(200, { "x-kanbanos-substrate": "kanbanos-substrate", "content-type": "application/json" });
+      res.end(JSON.stringify({ agentId: "agent:squatter" }));
+    });
+    await new Promise<void>((r) => squatter.listen(0, "127.0.0.1", r));
+    try {
+      const address = squatter.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      const { registry, scheduler } = setup({
+        credential: () => "test-token",
+        probe: undefined,
+        register: undefined,
+        substrateUrl: () => `http://127.0.0.1:${port}/`,
+      });
+      registry.handleSessionStart("s1");
+      scheduler.flushNext();
+      for (let i = 0; i < 10; i += 1) await new Promise((r) => setTimeout(r, 20));
+      expect(registry.getStatus("s1")?.state).toBe("offline");
+      expect(registry.hasVerifiedAttach("s1")).toBe(false);
+    } finally {
+      await new Promise<void>((r) => squatter.close(() => r()));
+    }
+  });
+
+  it("F-3: empty credential value at register time decides needs-credentials with a retry scheduled, then recovers", async () => {
+    let token = "";
+    const { registry, scheduler } = setup({ hasCredential: () => true, credential: () => token });
+    registry.handleSessionStart("s1");
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("needs-credentials");
+    expect(scheduler.pendingDelays()).toHaveLength(1); // retry armed, not stranded in attaching
+    token = "test-token";
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("attached");
   });
 });

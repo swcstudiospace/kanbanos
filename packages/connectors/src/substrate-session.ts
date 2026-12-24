@@ -106,7 +106,7 @@ export class SubstrateUnknownSessionError extends Error {
   }
 }
 
-export type SubstrateProbe = (url: string, timeoutMs: number) => Promise<boolean>;
+export type SubstrateProbe = (url: string, timeoutMs: number, token?: string) => Promise<boolean>;
 export type SubstrateRegister = (args: {
   readonly sessionId: string;
   readonly url: string;
@@ -183,12 +183,27 @@ function assertLoopbackHttpUrl(url: string): URL {
   return parsed;
 }
 
-const defaultProbe: SubstrateProbe = async (url, timeoutMs) => {
+const defaultProbe: SubstrateProbe = async (url, timeoutMs, token) => {
   try {
     assertLoopbackHttpUrl(url);
-    // Unauthenticated identity probe: the long-lived bearer is never sent here (F-11).
-    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-    return isSubstrateResponder(response);
+    // Reachable must mean HMAC-verified, not merely a spoofable static header (F-2):
+    // send a fresh nonce (never the bearer) and require HMAC(token, nonce) back, as in
+    // defaultRegister. Without a token no proof can be established, so fail closed.
+    if (token === undefined || token === "") return false;
+    const nonce = randomBytes(32).toString("hex");
+    const response = await fetch(url, {
+      headers: { [SUBSTRATE_CHALLENGE_HEADER]: nonce },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const proof = response.headers.get(SUBSTRATE_PROOF_HEADER)?.toLowerCase() ?? "";
+    const expected = createHmac("sha256", token).update(nonce).digest("hex");
+    const proofBuf = Buffer.from(proof);
+    const expectedBuf = Buffer.from(expected);
+    return (
+      isSubstrateResponder(response) &&
+      proofBuf.length === expectedBuf.length &&
+      timingSafeEqual(proofBuf, expectedBuf)
+    );
   } catch {
     return false;
   }
@@ -642,6 +657,12 @@ export class SubstrateSessionRegistry {
       this.#publish(record);
       return;
     }
+    // F-3: a scheduled retry (empty-token path below) may recover once the credential
+    // value appears, even though credentialRejected made #hasCredential() false.
+    if (record.credentialRejected) {
+      const rawToken = this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR];
+      if (rawToken !== undefined && rawToken !== "") record.credentialRejected = false;
+    }
     if (!this.#hasCredential(record)) {
       // F-3: clear retained verified attach so a later notify/retry cannot decide
       // `attached` (and publish trusted) on stale verifiedAt without a fresh proof.
@@ -679,9 +700,13 @@ export class SubstrateSessionRegistry {
       record.reachable = true;
     }
 
+    // F-4: re-read the credential value at attach time; an empty/absent token (race or
+    // decoupled hasCredential/credential deps) fails closed instead of tokenless register.
+    // F-2: the token also feeds the probe's HMAC responder proof (never the bearer itself).
+    const registerToken = this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR];
     let reachable: boolean;
     try {
-      reachable = await this.#probe(url, SUBSTRATE_PROBE_TIMEOUT_MS);
+      reachable = await this.#probe(url, SUBSTRATE_PROBE_TIMEOUT_MS, registerToken);
     } catch {
       reachable = false;
     }
@@ -697,13 +722,16 @@ export class SubstrateSessionRegistry {
     // F-1: send the per-attach steering secret to Substrate at first attach so a
     // locally-originated steering request relayed by Substrate can authenticate.
     const steeringTokenToSend = wasAttached ? previousSteeringToken : randomBytes(32).toString("hex");
-    // F-4: re-read the credential value at register time; an empty/absent token (race or
-    // decoupled hasCredential/credential deps) fails closed instead of tokenless register.
-    const registerToken = this.#deps.credential?.() ?? process.env[SUBSTRATE_TOKEN_ENV_VAR];
     if (registerToken === undefined || registerToken === "") {
       if (wasAttached) clearVerifiedAttach();
+      // F-3: hasCredential() may still say true (decoupled deps), so reachable=undefined
+      // alone decides `attaching` and strands the session. Mark rejected so #decide()
+      // yields needs-credentials, and schedule a retry that recovers once the value
+      // appears (top-of-runAttach clears the flag when a raw token is present again).
+      record.credentialRejected = true;
       record.reachable = undefined;
       this.#transition(record); // needs-credentials
+      this.#scheduleRetry(record);
       return;
     }
     try {
@@ -787,7 +815,8 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
  */
 function isLoopback7410Hostname(rawHostname: string): boolean {
   const hostname = rawHostname.toLowerCase().replace(/\]+$/, "").replace(/\[[^\]]*\]$/, (m) => m).replace(/^\[/, "").replace(/\]$/, "").replace(/\.+$/, "");
-  if (hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "0:0:0:0:0:0:0:1" || hostname === "0.0.0.0") return true;
+  // F-7: RFC 6761 — any *.localhost name (e.g. foo.localhost) also resolves to loopback.
+  if (hostname === "127.0.0.1" || hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "::1" || hostname === "0:0:0:0:0:0:0:1" || hostname === "0.0.0.0") return true;
   // F-6: IPv4-mapped IPv6 spellings (::ffff:127.0.0.1, ::ffff:7f00:1, expanded forms) are loopback too.
   if (hostname.includes(":")) {
     const lastColon = hostname.lastIndexOf(":");

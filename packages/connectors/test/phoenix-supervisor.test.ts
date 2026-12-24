@@ -229,6 +229,11 @@ describe("PhoenixSupervisor", () => {
       expect(settled).toMatchObject({ phase: "failed", failureReason: "bearer_rejected", launchAttempts: 1 });
       expect(supervisor.healthWire(roster).status).toBe("down");
       expect(stub.records()).toHaveLength(1);
+      // F-5: a second start() must not respawn after terminal bearer_rejected.
+      const again = await supervisor.start();
+      expect(again).toMatchObject({ phase: "failed", failureReason: "bearer_rejected", launchAttempts: 1 });
+      expect(supervisor.toolState()).toEqual({ state: "failed", reason: "bearer_rejected", retryable: false });
+      expect(stub.records()).toHaveLength(1);
       await expect(getBody(stub.records()[0]!.port)).rejects.toThrow();
     } finally {
       await supervisor.stop();
@@ -285,6 +290,27 @@ describe("PhoenixSupervisor", () => {
       const launches = stub.records();
       expect(launches).toHaveLength(2);
       expect(launches[0]!.tokenHash).not.toBe(launches[1]!.tokenHash);
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
+  it("F-4: post-ready crash relaunches via the tracked start promise; stop() then settles stopped", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort() });
+    try {
+      await supervisor.start();
+      expect(supervisor.status().phase).toBe("listening");
+      supervisor.record().child!.kill("SIGKILL");
+      const deadline = Date.now() + 5_000;
+      while (supervisor.status().phase !== "listening" && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(supervisor.status().phase).toBe("listening");
+      expect(stub.records()).toHaveLength(2); // relaunch spawned a fresh child
+      await supervisor.stop();
+      expect(supervisor.status().phase).toBe("stopped");
+      await expect(getBody(stub.records()[1]!.port)).rejects.toThrow();
     } finally {
       await supervisor.stop();
     }

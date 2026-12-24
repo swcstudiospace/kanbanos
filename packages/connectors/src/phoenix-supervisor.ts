@@ -362,19 +362,28 @@ export class PhoenixSupervisor {
       return this.status();
     }
     if (this.#phase === "draining") return this.status();
+    // F-5: an authenticated 401 is terminal with no retry this boot — a second
+    // start() must stay failed(bearer_rejected, retryable=false) instead of
+    // resetting the launch cap and respawning Phoenix.
+    if (this.#phase === "failed" && this.#failureReason === "bearer_rejected" && !this.#failureRetryable) {
+      return this.status();
+    }
     this.#stopRequested = false;
     this.#failureReason = null;
     this.#failureRetryable = false;
     this.#launchAttempts = 0;
     this.#port = null;
-    this.#startPromise = this.#preFlightAndLaunch().then(
+    const startPromise = this.#preFlightAndLaunch().then(
       () => undefined,
       () => undefined,
     );
+    this.#startPromise = startPromise;
     try {
-      await this.#startPromise;
+      await startPromise;
     } finally {
-      this.#startPromise = null;
+      // F-4: a post-ready crash may have overwritten #startPromise with the relaunch
+      // loop before this finally runs — only clear the reference this call created.
+      if (this.#startPromise === startPromise) this.#startPromise = null;
     }
     return this.status();
   }
@@ -400,9 +409,12 @@ export class PhoenixSupervisor {
       ]);
       this.#inFlightDrained = null;
     }
-    if (this.#startPromise !== null) {
-      await this.#startPromise;
-      this.#startPromise = null;
+    // F-4: await (and only clear) each run's own promise; a crash relaunch that
+    // replaced #startPromise must settle before we terminate child state.
+    while (this.#startPromise !== null) {
+      const pending = this.#startPromise;
+      await pending;
+      if (this.#startPromise === pending) this.#startPromise = null;
     }
     await this.#terminateChild();
     this.#bearer.revoke();
@@ -415,9 +427,11 @@ export class PhoenixSupervisor {
   /** Immediate stop (app quit after drain, cleanup): terminate only the tracked child, revoke the bearer. */
   async stop(): Promise<void> {
     this.#stopRequested = true;
-    if (this.#startPromise !== null) {
-      await this.#startPromise;
-      this.#startPromise = null;
+    // F-4: same own-promise guard as drain() — never lose a relaunch loop's reference.
+    while (this.#startPromise !== null) {
+      const pending = this.#startPromise;
+      await pending;
+      if (this.#startPromise === pending) this.#startPromise = null;
     }
     await this.#terminateChild();
     this.#bearer.revoke();
@@ -590,12 +604,13 @@ export class PhoenixSupervisor {
         this.#port = null;
         this.#bearer.revoke();
         this.#phase = "starting";
-        this.#startPromise = this.#launchLoop(port, this.#portSource ?? "preferred").then(
+        const relaunchPromise = this.#launchLoop(port, this.#portSource ?? "preferred").then(
           () => undefined,
           () => this.#settleFailedUnexpectedly(),
         );
-        void this.#startPromise.then(() => {
-          this.#startPromise = null;
+        this.#startPromise = relaunchPromise;
+        void relaunchPromise.then(() => {
+          if (this.#startPromise === relaunchPromise) this.#startPromise = null;
         });
       }
     };
