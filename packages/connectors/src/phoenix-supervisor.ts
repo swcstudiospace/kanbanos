@@ -927,15 +927,21 @@ export class PhoenixSupervisor {
         // F-1: bind the responder before any bearer is sent — fresh-nonce HMAC proof + spawned-child pid required on the unauthenticated 401, and again (fresh nonce) on the authenticated response. A port squatter answering 401/200 to any bearer fails proof/pid, is never marked ready, and never receives the bearer.
         const token = header !== null && header.startsWith("Bearer ") ? header.slice("Bearer ".length) : null;
         const nonce = randomBytes(32).toString("hex");
-        // F-8: reuse the sequence-wide pinned agent above; the bearer is
-        // only written after the assigned socket is proven identical to the
-        // unauthenticated probe's socket, and a `Connection: close` first
-        // response fails the poll closed.
+        // F-8/F-7: reuse the sequence-wide agent above; the bearer is only
+        // written after the assigned socket is proven identical to the
+        // unauthenticated probe's socket — unless that response forbids
+        // reuse (`Connection: close`, which obligation (3) permits Phoenix
+        // to send after every response), in which case the authenticated
+        // probe uses a fresh dial in the same poll. The fresh dial is gated
+        // on the unauthenticated proof+pid above, a send-time child-liveness
+        // recheck (#probeOnce beforeSend), and a fresh-nonce proof+pid on
+        // the authenticated response below.
         const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent);
-        if (unauthenticated.status === 401 && header !== null && token !== null && unauthenticated.socket !== undefined && !unauthenticated.socket.destroyed && !this.#forbidsReuse(unauthenticated.headers) && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
+        const reusePinned = unauthenticated.socket !== undefined && !unauthenticated.socket.destroyed && !this.#forbidsReuse(unauthenticated.headers);
+        if (unauthenticated.status === 401 && header !== null && token !== null && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
           if (!childStillOurs()) return { kind: "exited" };
           const authNonce = randomBytes(32).toString("hex");
-          const authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, unauthenticated.socket);
+          const authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, reusePinned ? unauthenticated.socket : undefined, childStillOurs);
           if (authenticated.status === 401) {
             if (!childStillOurs()) return { kind: "exited" };
             return { kind: "bearer_rejected" };
@@ -988,6 +994,7 @@ export class PhoenixSupervisor {
     extraHeaders: Record<string, string> = {},
     agent?: Agent,
     expectedSocket?: Socket,
+    beforeSend?: () => boolean,
   ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; socket: Socket | undefined }> {
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -1063,6 +1070,15 @@ export class PhoenixSupervisor {
           expectedSocket !== undefined &&
           (socket !== expectedSocket || socket.destroyed)
         ) {
+          fail(new Error("phoenix readiness probe socket changed"));
+          request.destroy();
+          return;
+        }
+        // F-7: on a fresh dial (unauthenticated response forbade reuse) the
+        // socket cannot be pinned to the proven one; recheck child liveness
+        // synchronously at send time so the bearer is never written once the
+        // spawned child has exited.
+        if (beforeSend !== undefined && !beforeSend()) {
           fail(new Error("phoenix readiness probe socket changed"));
           request.destroy();
           return;

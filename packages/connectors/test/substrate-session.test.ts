@@ -918,6 +918,17 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(registry.getStatus("s1")?.state).toBe("attached");
   });
 
+  it("F-9: seen requestIds are never evicted at the cap — an early redelivery stays duplicate, new ids drop capacity", async () => {
+    const { registry, scheduler } = setup();
+    await attachSession(registry, scheduler);
+    for (let i = 0; i < 520; i += 1) registry.receiveSteering(steering({ requestId: `r${i}` }));
+    // Only the first pending-bounded batch applies; the rest filled seen ids.
+    expect(registry.drainSteeringAtTurnBoundary("s1")).toHaveLength(16);
+    // The earliest applied id must never become acceptable again via eviction.
+    expect(registry.receiveSteering(steering({ requestId: "r0" }))).toEqual({ status: "dropped", requestId: "r0", reason: "duplicate" });
+    expect(registry.receiveSteering(steering({ requestId: "r-new" }))).toEqual({ status: "dropped", requestId: "r-new", reason: "capacity" });
+  });
+
   it("F-6/F-7/F-2: default register wire body carries only AES-GCM ciphertext; responder attests via Ed25519 pinned fingerprint", async () => {
     let body = "";
     let seenNonce = "";
@@ -983,6 +994,50 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       const decrypted = Buffer.concat([decipher.update(Buffer.from(ctB64!, "base64url")), decipher.final()]).toString("utf8");
       expect(decrypted).toBe(token);
       expect(token).not.toBe(createHmac("sha256", "test-token").update("kanbanos-steering:s1").digest("hex"));
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("F-8: register POST answered with Connection: close still attaches (keep-open ends at the POST answer)", async () => {
+    let port = 0;
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
+    const fingerprint = `sha256:${createHash("sha256").update(spki).digest("hex")}`;
+    const server = createServer((req, res) => {
+      const nonce = req.headers["x-kanbanos-substrate-challenge"];
+      if (typeof nonce === "string") {
+        const expected = `127.0.0.1:${port}`;
+        const payload = ["kanbanos-substrate-attestation/v1", nonce, expected, expected].map((f) => `${Buffer.byteLength(f, "utf8")}:${f}`).join("");
+        const proof = sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
+        res.writeHead(200, {
+          "x-kanbanos-substrate": "kanbanos-substrate",
+          "x-kanbanos-substrate-proof": proof,
+          "x-kanbanos-substrate-actual-endpoint": expected,
+          "x-kanbanos-substrate-public-key": spki.toString("base64url"),
+          "content-type": "application/json",
+        });
+        res.end("{}");
+        return;
+      }
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "x-kanbanos-substrate": "kanbanos-substrate", "content-type": "application/json", connection: "close" });
+        res.end(JSON.stringify({ agentId: "agent:s1" }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const address = server.address();
+      port = typeof address === "object" && address !== null ? address.port : 0;
+      const { registry, scheduler } = setup({
+        probe: async () => true,
+        register: undefined,
+        serverKeyFingerprint: () => fingerprint,
+        substrateUrl: () => `http://127.0.0.1:${port}/`,
+      });
+      await attachSession(registry, scheduler);
+      expect(registry.getStatus("s1")?.state).toBe("attached");
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }

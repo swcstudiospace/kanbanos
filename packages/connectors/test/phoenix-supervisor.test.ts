@@ -78,10 +78,10 @@ const handler = (request, response) => {
     response.end("not found");
   } else if (typeof nonce === "string" && request.headers.authorization === undefined) {
     const proof = createHmac("sha256", token).update(nonce).digest("hex");
-    response.writeHead(401, { "x-kanbanos-phoenix-proof": proof, "x-kanbanos-phoenix-pid": String(process.pid) });
+    response.writeHead(401, { "x-kanbanos-phoenix-proof": proof, "x-kanbanos-phoenix-pid": String(process.pid), ...(mode === "close" ? { connection: "close" } : {}) });
     response.end("unauthorized");
   } else if (request.headers.authorization === \`Bearer \${expected}\`) {
-    const authHeaders = typeof nonce === "string" ? { "x-kanbanos-phoenix-proof": createHmac("sha256", token).update(nonce).digest("hex"), "x-kanbanos-phoenix-pid": String(process.pid) } : {};
+    const authHeaders = typeof nonce === "string" ? { "x-kanbanos-phoenix-proof": createHmac("sha256", token).update(nonce).digest("hex"), "x-kanbanos-phoenix-pid": String(process.pid), ...(mode === "close" ? { connection: "close" } : {}) } : {};
     response.writeHead(200, authHeaders);
     response.end("ok");
   } else {
@@ -210,6 +210,17 @@ describe("PhoenixSupervisor", () => {
   it("F-45: Phoenix responding slower than the probe interval still becomes ready", async () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "slow", { preferredPort: await freePort() });
+    try {
+      const started = await supervisor.start();
+      expect(started.phase).toBe("listening");
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
+  it("F-7: Phoenix closing after the unauthenticated 401 (obligation 3) still becomes ready via a fresh dial", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "close", { preferredPort: await freePort() });
     try {
       const started = await supervisor.start();
       expect(started.phase).toBe("listening");

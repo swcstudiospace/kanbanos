@@ -504,7 +504,6 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     if (response.status < 200 || response.status >= 300 || headerValue(response.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() !== SUBSTRATE_SERVICE_ID) {
       throw new SubstrateUnverifiedResponderError();
     }
-    if (response.socket === undefined || forbidsReuse(response.headers)) throw new SubstrateUnverifiedResponderError();
     let body: unknown;
     try {
       body = JSON.parse(response.body) as unknown;
@@ -516,7 +515,19 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
         ? body.agentId
         : undefined;
     if (agentId === undefined) throw new SubstrateUnverifiedResponderError();
-    await verifyResponder(response.socket);
+    // F-8: the keep-open obligation ends once the bearer-bearing POST has
+    // been answered — a `Connection: close` POST response (or a socket that
+    // is already gone) must not force a further attestation round-trip on
+    // the pinned socket. The POST was written only on the socket attested
+    // immediately before (preSend above, plus the expectedSocket send
+    // guard), so its response on that connection is trusted as-is; only a
+    // still-reusable socket gets the post-POST re-challenge.
+    if (response.socket !== undefined && response.socket !== challenge.socket) throw new SubstrateUnverifiedResponderError();
+    const reuseForbidden = forbidsReuse(response.headers) || response.socket?.destroyed === true;
+    if (!reuseForbidden) {
+      if (response.socket === undefined) throw new SubstrateUnverifiedResponderError();
+      await verifyResponder(response.socket);
+    }
     return { agentId };
   } finally {
     agent.destroy();
@@ -770,13 +781,12 @@ export class SubstrateSessionRegistry {
         : verifier !== undefined && verifier(request));
     if (!authenticated) return dropped("unauthenticated");
     if (record.seenRequestIds.has(request.requestId)) return dropped("duplicate");
-    // F-13: recovery without agent rotation — evict oldest half at the seen
-    // cap instead of permanent deafness; pending-full drops are marked seen
-    // so a redelivery cannot sneak in after drain (exactly-once).
-    if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) {
-      let evict = Math.ceil(SUBSTRATE_MAX_SEEN_REQUEST_IDS / 2);
-      for (const id of record.seenRequestIds) { if (evict-- <= 0) break; record.seenRequestIds.delete(id); }
-    }
+    // F-9: seen requestIds are never evicted (spec rule 3) — evicting the
+    // oldest half at the cap would let a redelivered early requestId apply
+    // a second time. At the cap, drop NEW ids fail-closed as capacity
+    // (not marked seen); recovery is agent rotation / session end, which
+    // clear the set, never silent eviction.
+    if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) return dropped("capacity");
     if (record.pending.length >= SUBSTRATE_MAX_PENDING_STEERING_REQUESTS) {
       record.seenRequestIds.add(request.requestId);
       return dropped("capacity");
