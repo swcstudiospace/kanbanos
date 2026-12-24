@@ -233,6 +233,9 @@ it("F-5: mutating builtInMcpServers is reflected despite memoized prepare inputs
     // F-5: in-place nested mutation under the same map reference must also invalidate.
     builtInMcpServers.host.command = "host2";
     expect(source!.getSnapshot().servers.host).toMatchObject({ command: "host2" });
+    // F-5: mutating a returned (non-substrate) entry must not leak into later snapshots.
+    (source!.getSnapshot().servers.host as unknown as { command: string }).command = "leaked";
+    expect(source!.getSnapshot().servers.host).toMatchObject({ command: "host2" });
   } finally {
     source?.close();
     await rm(root, { recursive: true, force: true });

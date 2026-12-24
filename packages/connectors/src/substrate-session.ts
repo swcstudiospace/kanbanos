@@ -695,7 +695,35 @@ export class SubstrateSessionRegistry {
     record.pending = [];
     // F-5: pending steering accepted while fresh is discarded if the proof has since expired.
     if (record.state !== "attached" || record.steeringPaused || !this.#isFreshlyVerified(record)) return [];
-    return pending.map((request) => ({
+    // F-4: re-authenticate the sender at application time, not only at
+    // intake: it must still be uniquely attached, freshly verified, and
+    // still hold the same per-attach token presented at intake (a sender
+    // that ended, detached, or rotated its token loses queued steering).
+    // Verifier-only senders (no local record) must still pass the verifier.
+    const stillAuthenticated = pending.filter((request) => {
+      const senders = [...this.#sessions.values()].filter(
+        (other) =>
+          other.sessionId !== record.sessionId &&
+          other.state === "attached" &&
+          this.#isFreshlyVerified(other) &&
+          other.agentId === request.fromAgentId,
+      );
+      if (senders.length > 1) return false;
+      const verifier = this.#deps.verifySteeringSender;
+      if (senders.length === 1) {
+        const sender = senders[0]!;
+        const tokenOk =
+          (sender.steeringToken ?? "") !== "" &&
+          (request.fromAgentToken ?? "") !== "" &&
+          timingSafeEqual(
+            createHash("sha256").update(request.fromAgentToken ?? "").digest(),
+            createHash("sha256").update(sender.steeringToken ?? "").digest(),
+          );
+        return tokenOk && (verifier === undefined || verifier(request));
+      }
+      return verifier !== undefined && verifier(request);
+    });
+    return stillAuthenticated.map((request) => ({
       requestId: request.requestId,
       fromAgentId: request.fromAgentId,
       message: request.message,
@@ -792,12 +820,17 @@ export class SubstrateSessionRegistry {
     const age = Date.now() - record.verifiedAt;
     // F-3: a future verifiedAt (clock skew) is not trustworthy proof — fail closed.
     if (!(interval > 0) || age < 0) return false;
-    // F-3: no retention while reverifyInFlight. A responder that accepts
-    // the probe and stalls after a squatter takes 7410 must not keep
-    // verified trust (hasVerifiedAttach / MCP gate / steering) open for
-    // interval + probe + 3*register timeouts (~19s). Expiry is exactly
-    // the interval; a late re-verification simply re-attaches on landing.
-    return age <= interval;
+    // F-3: retain the last proof only while a re-verification is genuinely
+    // in flight (#runAttach sets reverifyInFlight for attached sessions),
+    // bounded by interval + probe timeout + 3*register timeouts (the
+    // register round-trips) so a hanging probe/register fails closed at
+    // that bound instead of flapping hasVerifiedAttach/MCP/steering at
+    // every 1s cycle. With no re-verification in flight, expiry is
+    // exactly the interval.
+    const bound = record.reverifyInFlight
+      ? interval + SUBSTRATE_PROBE_TIMEOUT_MS + 3 * SUBSTRATE_REGISTER_TIMEOUT_MS
+      : interval;
+    return age <= bound;
   }
 
   /** F-5: re-verify deadline anchored to verifiedAt, not to schedule time. */
@@ -995,11 +1028,18 @@ export class SubstrateSessionRegistry {
     // F-4: fresh random per-session secret, never HMAC(sharedCredential, sessionId)
     // which any shared-token holder (incl. the 7410 responder receiving the Bearer)
     // could derive for siblings.
-    // F-5: rotate on every (re-)register, including periodic re-verification — a token
-    // harvested by a compromised/later-squatting responder goes stale at the next cycle
-    // instead of remaining valid for the session's lifetime. Exact sent value is stored.
+    // F-6: a periodic re-verification of an already-attached session re-sends
+    // the existing token (the F-85 same-agent contract) instead of generating
+    // a fresh one every cycle and overwriting the token Substrate holds from
+    // the prior register — a relay presenting the prior token would then be
+    // dropped as unauthenticated until the newest register lands. A fresh
+    // random token is generated only for a new attach (or when none exists).
     const steeringTokenToSend =
-      registerToken === undefined || registerToken === "" ? undefined : randomBytes(32).toString("hex");
+      registerToken === undefined || registerToken === ""
+        ? undefined
+        : wasAttached && previousSteeringToken !== undefined && previousSteeringToken !== ""
+          ? previousSteeringToken
+          : randomBytes(32).toString("hex");
     if (registerToken === undefined || registerToken === "") {
       if (wasAttached) clearVerifiedAttach();
       record.pending = []; // F-2: credential loss discards pending steering
@@ -1033,7 +1073,6 @@ export class SubstrateSessionRegistry {
       // fresh random token Substrate was never given (changed agentId, or a
       // wasAttached record whose previous token was undefined).
       record.steeringToken = steeringTokenToSend;
-      void previousSteeringToken;
       record.failures = 0;
       if (!sameAgent) this.#transition(record); // attached
       this.#clearReverifyInFlight(record); // F-3: this attempt settled; freshness is wall-clock again

@@ -87,9 +87,6 @@ export async function createAppMcpConfigurationSource(input: {
           enabled, servers, pluginServers, explicit,
           builtInServers: input.builtInMcpServers, computerUse, substrateEnabled,
         });
-        // F-5: cache holds its own deep-cloned copy of the substrate entry;
-        // the returned snapshot is cloned again below so downstream mutation
-        // of the returned entry cannot leak into later reads.
         prepareCache = { serversKey, pluginServersKey, enabled, substrateEnabled, computerUse, explicitKey, builtInKey, result: effective };
       }
       const broker =
@@ -99,10 +96,12 @@ export async function createAppMcpConfigurationSource(input: {
       const mcp = broker
         ? { ...effective.mcp, servers: injectNodeReplBrowserBroker(effective.mcp.servers, broker) }
         : effective.mcp;
-      const substrate = (mcp.servers as Record<string, unknown>)["substrate"];
-      return substrate !== null && typeof substrate === "object"
-        ? { ...mcp, servers: { ...mcp.servers, substrate: structuredClone(substrate) } as typeof mcp.servers }
-        : mcp;
+      // F-5: never hand out the cached object graph (previously only the
+      // substrate entry was cloned, so mutation of any other returned entry
+      // leaked into later snapshots). Deep-clone the whole snapshot on every
+      // read; the cache above only saves re-running the assembly, and its
+      // keys are recomputed per read solely to detect in-place input mutation.
+      return structuredClone(mcp);
     },
   };
   // 同一进程内输入相同的会话共用一组 watcher 与读盘结果；prepare 仍按会话执行。

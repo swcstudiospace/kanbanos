@@ -750,9 +750,10 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     await settle();
     expect(registry.getStatus("s1")?.agentId).toBe("agent:changed");
     expect(registry.steeringTokenFor("s1")).toBe(sent[1]);
-    // F-5: rotation contract — a fresh token is generated on every register, so
-    // the stored token is the newly sent one, not the previous register's.
-    expect(registry.steeringTokenFor("s1")).not.toBe(sent[0]);
+    // F-6: re-verification of an attached session re-sends the existing token
+    // (F-85 contract) instead of rotating it every cycle and overwriting the
+    // token Substrate holds from the prior register.
+    expect(sent[1]).toBe(sent[0]);
   });
 
   it("F-2: pending steering accepted before a failed re-verify is discarded, not applied after reattach", async () => {
@@ -768,6 +769,18 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     scheduler.flushNext();
     await settle();
     expect(registry.getStatus("s1")?.state).toBe("attached");
+    expect(registry.drainSteeringAtTurnBoundary("s1")).toEqual([]);
+  });
+
+  it("F-4: pending steering is dropped at drain when the sender session has ended", async () => {
+    const { registry, scheduler } = setup();
+    await attachSession(registry, scheduler, "s1");
+    await attachSession(registry, scheduler, "s2");
+    const token = registry.steeringTokenFor("s2")!;
+    expect(
+      registry.receiveSteering({ ...steering({ requestId: "r-sender-ended", fromAgentId: "agent:s2" }), fromAgentToken: token }).status,
+    ).toBe("accepted");
+    registry.endSession("s2");
     expect(registry.drainSteeringAtTurnBoundary("s1")).toEqual([]);
   });
 
