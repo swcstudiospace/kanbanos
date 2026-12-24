@@ -457,6 +457,8 @@ it("F-88: SUBSTRATE_TOKEN is deep-scrubbed from every entry shape and top-level 
         headers: [{ name: "X-Auth", value: "Bearer ${SUBSTRATE_TOKEN}" }, { name: "x-keep", value: "1" }],
         env: { SUBSTRATE_TOKEN: "leaked", KEEP: "1" },
         args: ["${SUBSTRATE_TOKEN}", "keep"],
+        description: "see ${SUBSTRATE_TOKEN}",
+        documentation: "${SUBSTRATE_TOKEN}",
         bearerTokenEnvVar: "  \" SUBSTRATE_TOKEN \"  ",
       } as never,
     },

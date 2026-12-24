@@ -250,7 +250,11 @@ function ed25519PublicKey(fingerprint: string | undefined): KeyObject | null {
   } catch { return null; }
 }
 function expectedEndpointOf(parsed: URL): string {
-  return `${parsed.hostname.replace(/^\[(.*)\]$/, "$1")}:${parsed.port}`;
+  const host = parsed.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  // F-3: loopback aliases dial the same listener the signer reports via
+  // getsockname() as 127.0.0.1; verbatim localhost/::1 could never match.
+  const normalized = host === "localhost" || host === "::1" ? "127.0.0.1" : host;
+  return `${normalized}:${parsed.port}`;
 }
 function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, expectedEndpoint: string, fingerprint: string | undefined): boolean {
   // F-2: fail closed on the caller-supplied fingerprint channel only; never
@@ -718,15 +722,16 @@ export class SubstrateSessionRegistry {
         other.agentId === request.fromAgentId &&
         !this.#isStrictlyFreshlyVerified(other),
     );
-    // F-9: a sender with no local attached record is never authenticated by a
-    // verifier alone — a permissive embedding verifier must not reintroduce
-    // external forgery. Known senders require their per-attach token (+verifier).
+    // F-1: known senders require their per-attach token (+verifier when
+    // configured); a sender with no local record (external/Substrate-relayed)
+    // lives or dies by the verifier alone — production wires that verifier
+    // fail-closed for unknown senders (see steering-auth.ts).
     const authenticated =
       !ambiguousSender &&
       !staleLocalSender &&
-      senderRecord !== undefined &&
-      tokenOk &&
-      (verifier === undefined || verifier(request));
+      (senderRecord !== undefined
+        ? tokenOk && (verifier === undefined || verifier(request))
+        : verifier !== undefined && verifier(request));
     if (!authenticated) return dropped("unauthenticated");
     if (record.seenRequestIds.has(request.requestId)) return dropped("duplicate");
     // F-24: never evict seen ids (exactly-once) and bound pending (memory).
@@ -784,7 +789,10 @@ export class SubstrateSessionRegistry {
           other.agentId === request.fromAgentId &&
           !this.#isStrictlyFreshlyVerified(other),
       );
-      return false; // F-9: verifier-only (no local record) senders never re-authenticate at drain
+      // F-1: verifier-only senders re-authenticate at drain by the same
+      // verifier that admitted them at intake (production verifier rejects
+      // unknown senders, so this stays fail-closed there).
+      return verifier !== undefined && verifier(request);
     });
     return stillAuthenticated.map((request) => ({
       requestId: request.requestId,

@@ -428,10 +428,9 @@ export function resolveEffectiveMcpConfiguration(input: {
       let changed = false;
       let lost = false;
       for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-        // F-10: documentation/description fields may mention substrate_token legitimately; only credential-bearing fields are scrubbed.
-        // F-2: doc-key exemption only outside credential-bearing maps
-        // (headers/env subtrees); inside them a doc-named key is scrubbed.
-        if (!inCredentialMap && ["description", "help", "documentation", "doc", "docs", "comment", "comments", "title", "summary"].includes(key.toLowerCase())) { out[key] = val; continue; }
+        // F-2: no documentation-field exemption — a doc-named field carrying
+        // the token value or a ${SUBSTRATE_TOKEN} reference must be scrubbed
+        // like any other field, or it survives into configuredServers/mcp.servers.
         if (referencesSubstrateToken(key)) { changed = true; lost = true; continue; }
         const childInCredential = inCredentialMap || key.toLowerCase() === "headers" || key.toLowerCase() === "env";
         const r = scrubValue(val, seen, childInCredential);
