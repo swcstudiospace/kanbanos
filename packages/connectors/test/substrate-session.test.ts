@@ -31,6 +31,14 @@ class ManualScheduler {
     task.run();
     return true;
   }
+  /** Runs the most recently scheduled pending task (a new session's attach, not an earlier session's re-verify). */
+  flushLast(): boolean {
+    const task = [...this.tasks].reverse().find((t) => !t.cancelled);
+    if (task === undefined) return false;
+    this.tasks.splice(this.tasks.indexOf(task), 1);
+    task.run();
+    return true;
+  }
   pendingDelays(): number[] {
     return this.tasks.filter((t) => !t.cancelled).map((t) => t.delayMs);
   }
@@ -69,7 +77,8 @@ function setup(overrides: Partial<SubstrateSessionDeps> = {}) {
 
 async function attachSession(registry: SubstrateSessionRegistry, scheduler: ManualScheduler, sessionId = "s1") {
   registry.handleSessionStart(sessionId);
-  scheduler.flushNext();
+  // Flush this session's attach task, not an earlier session's pending re-verify.
+  scheduler.flushLast();
   await settle();
 }
 

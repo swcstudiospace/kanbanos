@@ -1048,14 +1048,12 @@ export class SubstrateSessionRegistry {
     // the prior register — a relay presenting the prior token would then be
     // dropped as unauthenticated until the newest register lands. A fresh
     // random token is generated only for a new attach (or when none exists).
-    // Rotate on every (re-)register, including same-agent re-verification:
-      // reusing the previous token would let already-queued steering from a
-      // since-revoked sender pass the drain token check. The fresh token is
-      // sent to Substrate in this register, so it holds the current secret.
     const steeringTokenToSend =
       registerToken === undefined || registerToken === ""
         ? undefined
-        : randomBytes(32).toString("hex");
+        : wasAttached && previousSteeringToken !== undefined
+          ? previousSteeringToken
+          : randomBytes(32).toString("hex");
     if (registerToken === undefined || registerToken === "") {
       if (wasAttached) clearVerifiedAttach();
       record.pending = []; // F-2: credential loss discards pending steering

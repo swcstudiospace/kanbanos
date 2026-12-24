@@ -681,6 +681,9 @@ export class PhoenixSupervisor {
       if (this.#launchAttempts >= this.#maxLaunchAttempts) {
         this.#failureReason =
           outcome.kind === "timeout" ? "ready-timeout" : outcome.kind === "bearer_rejected" ? "bearer_rejected" : "runtime-exit";
+        // F-77: squat/impostor-exhausted ready-timeouts stay retryable (a later
+        // start() may win a fresh port); runtime-exit stays non-retryable.
+        this.#failureRetryable = outcome.kind === "timeout";
         this.#phase = "failed";
         return;
       }

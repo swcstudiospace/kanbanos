@@ -325,6 +325,8 @@ describe("PhoenixSupervisor", () => {
       const settled = await supervisor.start();
       expect(settled.phase).not.toBe("listening");
       expect(settled.failureReason).toBe("ready-timeout");
+      // F-77: squat-exhausted ready-timeout stays retryable (runtime-exit above stays false).
+      expect(supervisor.toolState()).toEqual({ state: "failed", reason: "ready-timeout", retryable: true });
       expect(supervisor.healthWire(roster).status).toBe("down");
       expect(supervisor.isAcceptingDispatches()).toBe(false);
     } finally {
