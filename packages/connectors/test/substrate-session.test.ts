@@ -441,7 +441,7 @@ describe("steering consumer", () => {
 
 describe("merged Substrate MCP entry (scenario 16)", () => {
   it("F-1: no direct-7410 default is merged (spec §7 non-conforming); explicit entry wins", () => {
-    expect(() => mergeSubstrateMcpEntry({})).toThrow(TypeError); // F-7: no silent no-op default
+    expect(mergeSubstrateMcpEntry({})).toEqual({}); // F-4: no default entry and no crash for legacy callers
     const explicit = mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL });
     expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual(explicit);
     expect(Object.keys(explicit)).toEqual(["substrate"]);
@@ -460,7 +460,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
   });
 
   it("F-51: null server maps do not throw on merge or removal", () => {
-    expect(() => mergeSubstrateMcpEntry(null as unknown as Record<string, never>)).toThrow(TypeError); // F-7
+    expect(mergeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({}); // F-4
     expect(removeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({});
   });
 

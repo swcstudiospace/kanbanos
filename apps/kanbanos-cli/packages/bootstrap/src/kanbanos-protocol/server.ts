@@ -481,6 +481,10 @@ export class KanbanOSProtocolAgentServer {
         await new Promise((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
       }
       if (isTrustedNow()) { await reloadBounded(); return; } // F-38: re-trust needs a fresh reload so the entry is re-prepared, not absent/stale
+      // F-5: re-verify still in flight after the bounded wait — transient retry, never fall through to the still-live check that would evict a session whose re-verify may yet succeed.
+      if (substrate.isReverifyInFlight?.(sessionId) === true) {
+        throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+      }
     }
     if ((substrate.attachStatus(sessionId) ?? []).some((s) => s.state === "attached") && !isTrustedNow()) {
       throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
@@ -502,6 +506,10 @@ export class KanbanOSProtocolAgentServer {
           await new Promise((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
         }
         if (isTrustedNow()) { await reloadBounded(); return; }
+        // F-5: still in flight after the wait — retry transiently instead of evicting via still-live.
+        if (substrate.isReverifyInFlight?.(sessionId) === true) {
+          throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+        }
       }
       throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after revocation reload for session ${sessionId}`);
     }

@@ -355,7 +355,8 @@ function createConfigView(
     getSnapshot: () => refreshedSnapshot(),
     subscribe(listener) {
       if (closed) return () => {};
-      listeners.set(listener, notifyGen);
+      // F-8: stamp with notifyGen-1 when a notification is already queued, so a listener subscribing between the change and the queued microtask is still notified of that pending change instead of being permanently skipped.
+      listeners.set(listener, notifyQueued ? notifyGen - 1 : notifyGen);
       return () => {
         listeners.delete(listener);
       };

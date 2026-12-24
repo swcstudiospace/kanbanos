@@ -413,7 +413,8 @@ export function resolveEffectiveMcpConfiguration(input: {
         ? { keep: false, changed: true, lost: true }
         : { keep: true, value, changed: false, lost: false };
     }
-    if (seen.has(value)) return { keep: true, value, changed: false, lost: false };
+    // F-1: a cycle back-edge must not return the original (unscrubbed) ancestor — dropping it fail-closed prevents a token reachable via the cycle from surviving into the cloned snapshot.
+    if (seen.has(value)) return { keep: false, changed: true, lost: true };
     seen.add(value);
     try {
       if (Array.isArray(value)) {

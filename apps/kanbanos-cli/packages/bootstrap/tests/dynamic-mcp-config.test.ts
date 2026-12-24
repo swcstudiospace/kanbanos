@@ -665,7 +665,7 @@ it("F-47/F-48: circular plain entry does not RangeError in resolve or prepare", 
   circular.self = circular;
   const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { custom: circular as never } });
   const resolved = effective.configuredServers.custom as unknown as Record<string, unknown>;
-  expect(resolved.self === resolved || resolved.self === circular).toBe(true);
+  expect(resolved.self).toBeUndefined(); // F-1: cycle back-edge dropped fail-closed, never the original unscrubbed object
   const root = await mkdtemp(join(tmpdir(), "mcp-circular-"));
   const user = join(root, "user.json");
   await writeFile(user, JSON.stringify({ mcp: { servers: {} } }));
@@ -681,7 +681,7 @@ it("F-47/F-48: circular plain entry does not RangeError in resolve or prepare", 
   });
   try {
     const entry = source!.getSnapshot().servers.circ as unknown as Record<string, unknown>;
-    expect(entry.self === entry || entry.self === circular).toBe(true);
+    expect(entry.self).toBeUndefined(); // F-1
   } finally {
     source?.close();
     await rm(root, { recursive: true, force: true });

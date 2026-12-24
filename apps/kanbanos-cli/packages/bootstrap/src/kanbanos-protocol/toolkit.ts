@@ -287,8 +287,9 @@ export async function toggleToolkitTool(
               if (timer !== undefined) clearTimeout(timer);
             }
           };
-          if (!reused()) await boundedGateway(() => context.v4Gateway?.releaseSessionProjection(sessionId));
-          if (!reused()) await boundedGateway(() => context.v4Gateway?.finishSessionRelease(sessionId));
+          // F-6: re-check identity synchronously inside the gateway op (check-and-invoke atomic in the same tick), closing the microtask gap between the reused() check and the awaited call during which the id may be reused.
+          if (!reused()) await boundedGateway(() => (reused() ? undefined : context.v4Gateway?.releaseSessionProjection(sessionId)));
+          if (!reused()) await boundedGateway(() => (reused() ? undefined : context.v4Gateway?.finishSessionRelease(sessionId)));
           await boundedClose();
           throw error;
         }

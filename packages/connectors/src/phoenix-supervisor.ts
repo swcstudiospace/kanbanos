@@ -1039,9 +1039,10 @@ export class PhoenixSupervisor {
         if (
           socket === undefined ||
           socket.destroyed ||
-          (socket.remoteAddress !== undefined &&
-            socket.remoteAddress !== PHOENIX_LOOPBACK_HOST &&
-            socket.remoteAddress !== "::ffff:127.0.0.1")
+          // F-7: undefined remoteAddress is NOT proof of loopback — require an exact loopback peer before any header is written.
+          (socket.remoteAddress !== PHOENIX_LOOPBACK_HOST &&
+            socket.remoteAddress !== "::ffff:127.0.0.1" &&
+            socket.remoteAddress !== "::1")
         ) {
           fail(new Error("phoenix readiness probe socket changed"));
           request.destroy();

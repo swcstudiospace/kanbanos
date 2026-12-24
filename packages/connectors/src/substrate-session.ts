@@ -30,6 +30,7 @@ export const SUBSTRATE_SERVICE_ID = "kanbanos-substrate";
 export const SUBSTRATE_CHALLENGE_HEADER = "x-kanbanos-substrate-challenge";
 export const SUBSTRATE_PROOF_HEADER = "x-kanbanos-substrate-proof";
 export const SUBSTRATE_ACTUAL_ENDPOINT_HEADER = "x-kanbanos-substrate-actual-endpoint";
+export const SUBSTRATE_PUBLIC_KEY_HEADER = "x-kanbanos-substrate-public-key";
 export const SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR = "SUBSTRATE_SERVER_KEY_FINGERPRINT";
 export const SUBSTRATE_ATTESTATION_DOMAIN_TAG = "kanbanos-substrate-attestation/v1";
 export const SUBSTRATE_MAX_PENDING_STEERING_REQUESTS = 16;
@@ -214,8 +215,10 @@ function isValidSteeringContent(request: SteeringRequest): boolean {
     request.message.trim() !== "" &&
     request.message.length <= SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH &&
     !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(request.message) &&
-    !/<<<\s*STEERING/i.test(request.message) &&
-    !/^\s*\[Steering from agent /im.test(request.message)
+    !/<<+\s*STEERING\b/i.test(request.message) &&
+    !/<\s*<\s*<\s*STEERING\b/i.test(request.message) &&
+    !/\bSTEERING\s+\S+\s+(?:BEGIN|END)\s*>>/i.test(request.message) &&
+    !/\[\s*Steering\s+from\s+agent\s+\S+/i.test(request.message)
   );
 }
 
@@ -244,10 +247,36 @@ function ed25519PublicKey(fingerprint: string | undefined): KeyObject | null {
   if (fp === "") return null;
   try {
     if (fp.includes("BEGIN")) return createPublicKey(fp);
-    const raw = /^[0-9a-fA-F]+$/.test(fp) && fp.length % 2 === 0 ? Buffer.from(fp, "hex") : Buffer.from(fp, "base64url");
+    // F-2: explicit prefixes disambiguate key material from a SHA-256 fingerprint hash.
+    const body = /^(?:raw|spki):/i.test(fp) ? fp.slice(fp.indexOf(":") + 1) : fp;
+    const raw = /^[0-9a-fA-F]+$/.test(body) && body.length % 2 === 0 ? Buffer.from(body, "hex") : Buffer.from(body, "base64url");
     if (raw.length === 32) return createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
     return createPublicKey({ key: raw, format: "der", type: "spki" });
   } catch { return null; }
+}
+/** F-2: candidate keys for a pinned value — direct key material, plus a server-presented key only when its SHA-256 fingerprint (of SPKI DER or raw 32B) matches a `sha256:`-prefixed (or bare 64-hex) pin. A bare hash is never silently used as the raw key bytes when a presented key proves it is a hash. */
+function attestationKeys(headers: IncomingMessage["headers"], fingerprint: string | undefined): KeyObject[] {
+  const fp = fingerprint?.trim() ?? "";
+  if (fp === "") return [];
+  const shaPrefixed = /^sha256:/i.test(fp);
+  const hashHex = (shaPrefixed ? fp.slice(7) : fp).toLowerCase();
+  const presented = headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER);
+  const presentedKey = presented === "" ? null : ed25519PublicKey(presented);
+  const hashMatchesPresented = (): boolean => {
+    if (presentedKey === null || !/^[0-9a-f]{64}$/.test(hashHex)) return false;
+    try {
+      const spki = presentedKey.export({ format: "der", type: "spki" }) as Buffer;
+      const raw32 = spki.subarray(spki.length - 32);
+      const want = Buffer.from(hashHex, "hex");
+      return [spki, raw32].some((b) => timingSafeEqual(createHash("sha256").update(b).digest(), want));
+    } catch { return false; }
+  };
+  if (shaPrefixed) return hashMatchesPresented() ? [presentedKey!] : [];
+  const keys: KeyObject[] = [];
+  const direct = ed25519PublicKey(fp);
+  if (direct !== null) keys.push(direct);
+  if (presentedKey !== null && hashMatchesPresented() && !keys.includes(presentedKey)) keys.push(presentedKey);
+  return keys;
 }
 function expectedEndpointOf(parsed: URL): string {
   const host = parsed.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
@@ -259,14 +288,14 @@ function expectedEndpointOf(parsed: URL): string {
 function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, expectedEndpoint: string, fingerprint: string | undefined): boolean {
   // F-2: fail closed on the caller-supplied fingerprint channel only; never
   // fall back to process.env, which may belong to a different host/env channel.
-  const key = ed25519PublicKey(fingerprint);
-  if (key === null) return false;
+  const keys = attestationKeys(headers, fingerprint);
+  if (keys.length === 0) return false;
   const actual = headerValue(headers, SUBSTRATE_ACTUAL_ENDPOINT_HEADER);
   if (actual !== expectedEndpoint) return false;
   const sigB64 = headerValue(headers, SUBSTRATE_PROOF_HEADER);
   if (sigB64 === "") return false;
   const payload = [SUBSTRATE_ATTESTATION_DOMAIN_TAG, nonce, expectedEndpoint, actual].map((f) => `${Buffer.byteLength(f, "utf8")}:${f}`).join("");
-  try { return verify(null, Buffer.from(payload, "utf8"), key, Buffer.from(sigB64, "base64url")); } catch { return false; }
+  try { return keys.some((key) => { try { return verify(null, Buffer.from(payload, "utf8"), key, Buffer.from(sigB64, "base64url")); } catch { return false; } }); } catch { return false; }
 }
 
 const defaultProbe: SubstrateProbe = async (url, timeoutMs, token, serverKeyFingerprint) => {
@@ -1289,7 +1318,8 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   // F-7 (breaking): no default direct-7410 entry is merged — omitting the
   // explicit entry is a typed failure, not a silent no-op that disables
   // Substrate MCP for callers on the old implicit-default path.
-  if (entry === undefined) throw new TypeError("mergeSubstrateMcpEntry requires an explicit entry (no direct-7410 default, spec §7): pass the future Main proxy entry explicitly");
+  // F-4: no explicit entry and no existing substrate server — return the map unchanged (no direct-7410 default per spec §7, and no crash for pre-existing callers that relied on the implicit path).
+  if (entry === undefined) return { ...safeServers };
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
 
