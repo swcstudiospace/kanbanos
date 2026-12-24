@@ -454,15 +454,18 @@ function buildConverseRequest(body: {
       if (content.length > 0) pushMessage("assistant", content);
     } else if (message.role === "tool") {
       const blocks = openAiBlocks(message.content);
+      if (blocks.length === 0) throw new Error("Malformed Amazon Bedrock request: tool messages must have non-empty content");
       const toolBlock = {
         toolResult: { toolUseId: message.tool_call_id as string, content: blocks },
       };
       pushMessage("user", [toolBlock]);
     } else {
       const blocks = openAiBlocks(message.content);
-      if (blocks.length > 0) pushMessage("user", blocks);
+      if (blocks.length === 0) throw new Error("Malformed Amazon Bedrock request: user messages must have non-empty content");
+      pushMessage("user", blocks);
     }
   }
+  if (messages.length === 0) throw new Error("Malformed Amazon Bedrock request: messages must produce at least one non-empty Converse message");
   if (body.tools !== undefined && !Array.isArray(body.tools)) throw new Error("Malformed Amazon Bedrock tool spec: tools must be an array");
   const tools = Array.isArray(body.tools)
     ? body.tools.flatMap((tool: unknown) => {
@@ -1079,9 +1082,16 @@ function verifyBedrockCallerIdentity(
       const response = await underlying(`https://${host}/`, { method: "POST", headers, body, redirect: "error" });
       if (!response.ok) return false;
       const text = await readBoundedStsCallerIdentityText(response);
-      const account = /<Account>(\d{12})<\/Account>/.exec(text)?.[1];
-      const arnAccount = /<Arn>[^<]*:(\d{12}):[^<]*<\/Arn>/.exec(text)?.[1];
-      return account !== undefined && account === pin.accountId && arnAccount === pin.accountId;
+      // F-32: strict single-occurrence parse. This is only a consistency
+      // check against honest AWS over the (possibly compromised) transport:
+      // it does NOT prove key ownership against a TLS-terminating/MITM
+      // transport, which could forge this XML. The env account pin remains
+      // the binding; STS agreement must not be presented as verified ownership.
+      const accounts = [...text.matchAll(/<Account>(\d{12})<\/Account>/g)];
+      const arns = [...text.matchAll(/<Arn>([^<]+)<\/Arn>/g)];
+      if (accounts.length !== 1 || arns.length !== 1) return false;
+      const arnAccount = /^arn:[^:<]+:[^:<]+:[^:<]*:(\d{12}):[^<]+$/.exec(arns[0]![1]!)?.[1];
+      return accounts[0]![1] === pin.accountId && arnAccount === pin.accountId;
     } catch {
       return false;
     }
@@ -1231,7 +1241,7 @@ export function createBedrockConverseFetch(
     }
     const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()), { region: regionPin, accountId: accountPin });
     if (!identityVerified) {
-      throw new Error("Amazon Bedrock credentials could not be verified against STS GetCallerIdentity for the pinned account; the access keys do not prove ownership of the pinned accountId; refusing to sign the request");
+      throw new Error("Amazon Bedrock credentials are inconsistent with STS GetCallerIdentity for the pinned account (STS over the request transport is a consistency check only, not proof of ownership against a compromised transport); refusing to sign the request");
     }
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let base: URL;

@@ -177,7 +177,8 @@ function substituteEndpointTokens(
     }
     // Bare Azure hostname only (same shape as the auth login layer): no
     // scheme, '/', '@', '?', '#', or port may be injected into baseUrl.
-    const bareTenantHost = tenantHost.trim().toLowerCase();
+    const trimmedHost = tenantHost.trim().toLowerCase();
+    const bareTenantHost = trimmedHost.endsWith(".") ? trimmedHost.slice(0, -1) : trimmedHost;
     if (
       !/^[a-z0-9][a-z0-9-]*\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/.test(bareTenantHost) ||
       bareTenantHost.startsWith("your-resource.")

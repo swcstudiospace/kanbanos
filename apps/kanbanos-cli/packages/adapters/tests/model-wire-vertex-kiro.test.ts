@@ -1292,20 +1292,20 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
-  it("kiro JSON credential token is trimmed and whitespace-only/embedded-whitespace tokens fail closed", async () => {
+  it("kiro JSON credential token with surrounding whitespace fails closed (F-38)", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
-    for (const apiKey of [JSON.stringify({ token: " " }), JSON.stringify({ token: "a b" })]) {
+    for (const apiKey of [JSON.stringify({ token: " " }), JSON.stringify({ token: "a b" }), JSON.stringify({ token: "  ksk_trimmed  " }), " ksk_raw "]) {
       const shim = createKiroFetch(underlying, { apiKey });
       await expect(
         shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
-      ).rejects.toThrow(/Kiro credential JSON requires a token/);
+      ).rejects.toThrow(/Kiro credential/);
     }
     expect(underlying).not.toHaveBeenCalled();
     let seenAuth: string | null = null;
     const frames = [encodeKiroFrame("metadataEvent", { tokenUsage: { uncachedInputTokens: 1, outputTokens: 1 } })];
     const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
     bytes.set(frames[0]!);
-    const okShim = createKiroFetch(vi.fn<typeof fetch>(async (input, init) => { seenAuth = new Request(input, init).headers.get("authorization"); return new Response(bytes.slice()); }), { apiKey: JSON.stringify({ token: "  ksk_trimmed  " }) });
+    const okShim = createKiroFetch(vi.fn<typeof fetch>(async (input, init) => { seenAuth = new Request(input, init).headers.get("authorization"); return new Response(bytes.slice()); }), { apiKey: JSON.stringify({ token: "ksk_trimmed" }) });
     await okShim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
     expect(seenAuth).toBe("Bearer [REDACTED]");
   });

@@ -366,6 +366,19 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("KEEP-INPUT-ARGS");
   });
 
+  it("google: non-text model payload data/output/code preserved on tools turns (F-36)", () => {
+    const raw = JSON.stringify({
+      tools: [{ functionDeclarations: [{ name: "f" }] }],
+      contents: [{ role: "model", parts: [{ text: POISON }, { inlineData: { mimeType: "image/png", data: "BASE64DATA" } }, { executableCode: { code: "print(1)", language: "PYTHON" } }, { codeExecutionResult: { output: "CODEOUT" } }] }],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("BASE64DATA");
+    expect(stripped).toContain("print(1)");
+    expect(stripped).toContain("CODEOUT");
+  });
+
   it("destination pin (F-9): refuses attacker/http origins, admits canonical and env-pinned origins", async () => {
     let calls = 0;
     const underlying = async () => { calls += 1; return Response.json({ ok: true }); };
@@ -395,7 +408,11 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
         canonicalOrigins: ["https://api.anthropic.com", "https://openrouter.ai"],
         expectedBaseUrl: "https://openrouter.ai/v1",
       });
+      // F-33: aggregator origins require the env pin; same-bundle baseUrl alone no longer admits.
+      await expect(bundlePinned("https://openrouter.ai/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://openrouter.ai";
       await bundlePinned("https://openrouter.ai/v1/messages", { method: "POST", body: "{}" });
+      delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       // The configured baseUrl only restricts: a different canonical
       // origin, or a path outside its prefix, still fails closed.
       await expect(bundlePinned("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);

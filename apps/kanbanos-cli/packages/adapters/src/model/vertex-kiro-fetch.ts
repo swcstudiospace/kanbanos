@@ -695,7 +695,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // under KEEP_PAYLOAD_KEYS are still skipped; structural/result keys kept.
       let blanked = false;
       const TEXT_KEYS = ["text", "summary", "content", "thinking", "reasoning", "reasoning_content", "refusal", "thought"];
-      const PRESERVE_TOOL_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "result", "output", "thoughtSignature", "signature", "thought_signature"]);
+      const PRESERVE_TOOL_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "result", "output", "data", "code", "thoughtSignature", "signature", "thought_signature"]);
       const walkNonPayload = (value: unknown): boolean => {
         if (Array.isArray(value)) { let b = false; for (const v of value) if (walkNonPayload(v)) b = true; return b; }
         if (!isRecord(value)) return false;
@@ -768,7 +768,7 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       // correlation fields live inside kept tool payloads (skipped above /
       // early-returned), so they are not affected.
       if (typeof value === "string") {
-        const PRESERVE_BARE_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "thoughtSignature", "signature", "thought_signature"]);
+        const PRESERVE_BARE_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "thoughtSignature", "signature", "thought_signature", "data", "output", "code"]);
         if (!PRESERVE_BARE_KEYS.has(key) && value !== "") { node[key] = ""; changed = true; blanked = true; }
         continue;
       }
@@ -918,7 +918,19 @@ export function createGoogleVertexFetch(
       if (suffix === undefined) break;
       canonicalPrefix = canonicalPrefix.slice(0, -suffix.length);
     }
-    if (canonicalPrefix !== "") {
+    // Full publisher form (/v1beta1/projects/P/locations/L/publishers/google/models/...)
+    // strips to /v1beta1/projects/P/locations/L: accept it after validating
+    // the project/location segments (no dot/control/encoded separator); the
+    // rewrite below discards the incoming segments for the pinned ones.
+    const publisherPrefix = /^\/v1(?:beta1|beta)?\/projects\/([^/]+)\/locations\/([^/]+)$/.exec(canonicalPrefix);
+    const publisherSegmentsOk =
+      publisherPrefix !== null &&
+      [publisherPrefix[1]!, publisherPrefix[2]!].every((seg) => {
+        let decoded = seg;
+        try { decoded = decodeURIComponent(seg); } catch { return false; }
+        return decoded.length > 0 && !decoded.includes("/") && !decoded.includes("\\") && !/[\u0000-\u001f\u007f]/.test(decoded) && decoded !== "." && decoded !== "..";
+      });
+    if (canonicalPrefix !== "" && !publisherSegmentsOk) {
       throw new Error(
         `Google Vertex requests are only sent to publisher model endpoints on https://aiplatform.googleapis.com (or regional *-aiplatform.googleapis.com) hosts; refusing non-canonical path prefix ${parsed.pathname}`,
       );
@@ -966,6 +978,7 @@ export function createGoogleVertexFetch(
       if (suffix === undefined) break;
       prefix = prefix.slice(0, -suffix.length);
     }
+    if (/^\/v1(?:beta1|beta)?\/projects\/[^/]+\/locations\/[^/]+$/.test(prefix)) prefix = "";
     parsed.pathname =
       `${prefix}/${VERTEX_API_VERSION}/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(location)}` +
       `/publishers/google/models/${encodeRfc3986PathSegment(modelId)}:${action}`;
@@ -1174,14 +1187,14 @@ function decodeKiroCredentialParts(apiKey: string | undefined): KiroCredentialPa
     // Same fail-closed discipline as the raw-token path and every other
     // credential decoder: trim, reject whitespace-only, reject embedded
     // whitespace/control instead of sending it verbatim in Authorization.
-    if (typeof token !== "string" || token.trim().length === 0 || /[\s\u0000-\u001f\u007f]/.test(token.trim())) {
+    if (typeof token !== "string" || token.trim().length === 0 || token !== token.trim() || /[\s\u0000-\u001f\u007f]/.test(token)) {
       throw new Error("Kiro credential JSON requires a token; sign in again");
     }
     const profileArn = record["profileArn"];
     // Same canonicalization as the token above: a present profileArn must be
     // a non-blank string with no embedded whitespace/control, stored trimmed
     // — never embedded in the request payload verbatim.
-    if (profileArn !== undefined && (typeof profileArn !== "string" || profileArn.trim().length === 0 || /[\s\u0000-\u001f\u007f]/.test(profileArn.trim()))) {
+    if (profileArn !== undefined && (typeof profileArn !== "string" || profileArn.trim().length === 0 || profileArn !== profileArn.trim() || /[\s\u0000-\u001f\u007f]/.test(profileArn))) {
       throw new Error("Kiro credential JSON profileArn is invalid; sign in again");
     }
     return {
@@ -1189,7 +1202,7 @@ function decodeKiroCredentialParts(apiKey: string | undefined): KiroCredentialPa
       ...(typeof profileArn === "string" ? { profileArn: profileArn.trim() } : {}),
     };
   }
-  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
+  if (apiKey !== trimmed || /[\s\u0000-\u001f\u007f]/.test(trimmed)) {
     throw new Error("Kiro credential is invalid: raw token contains whitespace or control characters; sign in again");
   }
   return { token: trimmed };

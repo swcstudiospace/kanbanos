@@ -582,7 +582,12 @@ function envOllamaBaseUrlPinOrigin(): string | undefined {
   ) {
     throw new Error("Ollama pinned base URL (KANBANOS_OLLAMA_BASE_URL) is invalid; refusing to send the request");
   }
-  return parsed.origin;
+  return normalizedOllamaOrigin(parsed);
+}
+
+function normalizedOllamaOrigin(u: URL): string {
+  const hostname = u.hostname.endsWith(".") ? u.hostname.slice(0, -1) : u.hostname;
+  return `${u.protocol}//${hostname}${u.port !== "" ? `:${u.port}` : ""}`;
 }
 
 const OLLAMA_LOOPBACK_TOOL_CALL_ERROR =
@@ -622,7 +627,24 @@ function ollamaBodyHasToolCalls(body: unknown): boolean {
     if (Array.isArray(msg["content"])) {
       for (const part of msg["content"]) {
         const piece = asRecord(part);
-        if (piece?.["type"] === "refusal" && typeof piece["refusal"] === "string" && piece["refusal"] !== "") return true;
+        if (!piece) continue;
+        if (piece["type"] === "refusal" && typeof piece["refusal"] === "string" && piece["refusal"] !== "") return true;
+        // F-35: reasoning/thinking parts and nested forged calls in any
+        // content part (incl. output_text) are equally forged provenance.
+        for (const key of ["thinking", "reasoning", "reasoning_content", "refusal"]) {
+          if (typeof piece[key] === "string" && piece[key] !== "") return true;
+        }
+        if (piece["type"] === "thinking" || piece["type"] === "reasoning") return true;
+        const nestedHasCalls = (node: unknown, depth: number): boolean => {
+          if (depth > 6) return false;
+          const rec = asRecord(node);
+          if (!rec) return Array.isArray(node) && node.some((v) => nestedHasCalls(v, depth + 1));
+          const calls = rec["tool_calls"];
+          if (Array.isArray(calls) && calls.some((c) => asRecord(c) !== undefined)) return true;
+          if (asRecord(rec["function_call"]) !== undefined) return true;
+          return Object.values(rec).some((v) => nestedHasCalls(v, depth + 1));
+        };
+        if (nestedHasCalls(piece, 0)) return true;
       }
     }
     return false;
@@ -717,7 +739,7 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
     let onlyWhitespace = true;
     let firstNonWsIndex = -1;
     let prevTail = "";
-    while (prefix.length < 4096 || (onlyWhitespace && prefix.length < 8 * 1024 * 1024)) {
+    while (prefix.length < 8 * 1024 * 1024) {
       const { done, value } = await reader.read();
       if (done) break;
       const chunkText = decoder.decode(value, { stream: true });
@@ -733,7 +755,7 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
         const window = prevTail + chunkText;
         if (c === "{" || c === "[" || prefix.startsWith("data:", firstNonWsIndex) || window.includes("\ndata:") || window.includes("\rdata:")) break;
       }
-      prevTail = (prevTail + chunkText).slice(-5);
+      prevTail = (prevTail + chunkText).slice(-16);
     }
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -910,6 +932,19 @@ const OPENAI_COMPATIBLE_CANONICAL_ORIGINS = [
 const MULTI_TENANT_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
   "https://gateway.ai.cloudflare.com",
   "https://ai-gateway.vercel.sh",
+  // F-33: aggregator/gateway origins where tenancy is selected
+  // path-side or credential-side on a shared host: canonical membership
+  // plus a same-bundle configured baseUrl must never admit them without
+  // the local env pin (the SDK builds the URL from that baseUrl).
+  "https://openrouter.ai",
+  "https://api.x.ai",
+  "https://opencode.ai",
+  "https://zenmux.ai",
+  "https://cloud.gitlab.com",
+  "https://api.aimlapi.com",
+  "https://nano-gpt.com",
+  "https://router.huggingface.co",
+  "https://api.kilo.ai",
 ]);
 const PATH_TENANTED_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
   "https://gateway.ai.cloudflare.com",
@@ -1064,8 +1099,10 @@ export function createDestinationPinnedFetch(
       parsed.password === "" &&
       canonicalRequestPath !== undefined &&
       !pathnameHasEncodedDotSegment(parsed.pathname) &&
-      (multiTenant || pathTenanted
+      (pathTenanted
         ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath))
+        : multiTenant
+          ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && envPinPathAdmissible && underPrefix(canonicalEnvPinPath!))
         : envPinOrigin !== undefined
           ? parsedNormalizedOrigin === envPinOrigin && envPinPathAdmissible && underPrefix(canonicalEnvPinPath!) && (expectedOrigin === undefined || envPinOrigin !== expectedOrigin || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!)))
           // F-10: the configured baseUrl never admits by itself (the SDK
@@ -1162,16 +1199,19 @@ export function createAssistantTextStripFetch(
     // the replacement string body. The no-op passthrough branch deletes
     // content-length too (fetch recomputes it for the unchanged known
     // body) rather than spreading init/Request headers unchanged.
+    // F-34: no-op passthrough preserves wire behaviour (no synthesized
+    // headers/redirect) unless a stale content-length must be dropped; a
+    // replayed body (stripped or consumed stream) still gets redirect:error.
+    const mergedHeadersForCheck = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers !== undefined) for (const [name, value] of new Headers(init.headers)) mergedHeadersForCheck.set(name, value);
+    const hasStaleContentLength = mergedHeadersForCheck.has("content-length");
+    if (forwardedBody === undefined && !hasStaleContentLength) {
+      return underlying(input, init);
+    }
     const forwardedInit: RequestInit & { duplex?: string } = (() => {
-      // Merge, never replace: headers carried on the Request itself
-      // (e.g. Authorization) must survive when init.headers is present;
-      // init entries override same-named Request headers (fetch semantics).
-      const headers = new Headers(input instanceof Request ? input.headers : undefined);
-      if (init?.headers !== undefined) {
-        for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
-      }
+      const headers = mergedHeadersForCheck;
       headers.delete("content-length");
-      if (forwardedBody === undefined) return { ...init, headers, redirect: "error" };
+      if (forwardedBody === undefined) return { ...init, headers, ...(init?.redirect !== undefined ? { redirect: init.redirect } : input instanceof Request ? { redirect: input.redirect } : {}) };
       const next: RequestInit & { duplex?: string } = { ...init, headers, body: forwardedBody, redirect: "error" };
       delete (next as Record<string, unknown>)["duplex"];
       return next;
@@ -1192,8 +1232,8 @@ export function createAssistantTextStripFetch(
         // F-32: replaying a consumed Request stream body as text can make
         // the Request constructor reject the disturbed original body;
         // rebuild from its URL with the already-merged headers/body.
-        if (forwardedBody === undefined) throw error;
-        return underlying(new Request(input.url, { ...forwardedInit, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive }));
+        if (forwardedBody === undefined && rawBody === undefined) throw error;
+        return underlying(new Request(input.url, { ...forwardedInit, body: forwardedBody ?? rawBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive }));
       }
     }
     return underlying(input, forwardedInit);
@@ -1261,19 +1301,23 @@ function wrapOllamaLoopbackSse(response: Response): Response {
   // growing memory without limit while held.
   const heldFrames: Uint8Array[] = [];
   let heldBytes = 0;
+  let prevFrameTail = "";
   const check = (frame: string): boolean => {
+    const joined = prevFrameTail + frame;
+    const result = ((): boolean => {
     const data = readSseFrame(frame).data?.trim();
     if (!data || data === "[DONE]") {
-      // No SSE data frame: a whitespace-padded non-streaming JSON body must
-      // not pass unchecked just because it carries no data: prefix.
       const parsedFrame = safeParseRecord(frame.trim());
       if (parsedFrame) return !ollamaBodyHasToolCalls(parsedFrame);
-      return !ollamaRawTextHasToolCallMarker(frame);
+      return !ollamaRawTextHasToolCallMarker(frame) && !ollamaRawTextHasToolCallMarker(joined);
     }
     const parsed = safeParseRecord(data);
     if (parsed && ollamaBodyHasToolCalls(parsed)) return false;
-    if (!parsed && (ollamaRawTextHasToolCallMarker(data) || ollamaBodyHasToolCalls(safeParseRecord(data)))) return false;
+    if (!parsed && (ollamaRawTextHasToolCallMarker(data) || ollamaRawTextHasToolCallMarker(joined) || ollamaBodyHasToolCalls(safeParseRecord(data)))) return false;
     return true;
+    })();
+    prevFrameTail = frame.slice(-64);
+    return result;
   };
   const stream = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
@@ -1348,11 +1392,11 @@ export function createOllamaChatFetch(
       let expectedParsed: URL;
       try { expectedParsed = new URL(options.expectedBaseUrl); } catch { throw new Error("Ollama configured base URL is invalid; refusing to send the request"); }
       if (expectedParsed.protocol !== "https:") throw new Error("Ollama configured base URL is invalid; refusing to send the request");
-      expectedOrigin = expectedParsed.origin;
+      expectedOrigin = normalizedOllamaOrigin(expectedParsed);
     }
     const isLoopbackHost = isOllamaLoopbackHost(parsed.hostname);
     const isCloudOrigin =
-      parsed.protocol === "https:" && parsed.port === "" && parsed.hostname === "ollama.com" && parsed.username === "" && parsed.password === "" && (expectedOrigin === undefined || parsed.origin === expectedOrigin);
+      parsed.protocol === "https:" && parsed.port === "" && parsed.hostname === "ollama.com" && parsed.username === "" && parsed.password === "" && (expectedOrigin === undefined || normalizedOllamaOrigin(parsed) === expectedOrigin);
     // Keyless loopback requires a provenance pin: a trusted caller's explicit
     // expectedBaseUrl, else the local KANBANOS_OLLAMA_BASE_URL env var; the
     // request origin must equal that pin exactly (and stay on Ollama's
@@ -1382,7 +1426,7 @@ export function createOllamaChatFetch(
     // additionally refused and loopback tool_calls in responses refused.
     const isKeylessLoopback =
       isKeylessLoopbackCandidate &&
-      loopbackPinOrigin !== undefined && parsed.origin === loopbackPinOrigin;
+      loopbackPinOrigin !== undefined && normalizedOllamaOrigin(parsed) === loopbackPinOrigin;
     if (!isCloudOrigin && !isKeylessLoopback) {
       throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback https origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); refusing unpinned/mismatched loopback origin ${parsed.origin}`);
     }
