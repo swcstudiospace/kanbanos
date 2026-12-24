@@ -228,13 +228,30 @@ describe("the dev-only KANBANOS_REALM=off switch", () => {
         REALM_ENV_KEY
       ],
     ).toBe("read_only");
+    // F-4: conflicting on+off variants fail closed to read_only in the
+    // overlay too (same alsoOn guard as resolveRealmMode) — never honoured off.
     const variantOffOn = resolveRealmEnvOverlay({
       KANBANOS_REALM: "on",
       kanbanos_realm: "off",
       KANBANOS_RUNTIME_ENV: "development",
     });
-    expect(variantOffOn.offHonoured).toBe(true);
-    expect(variantOffOn.envOverlay[REALM_ENV_KEY]).toBe("off");
+    expect(variantOffOn.offHonoured).toBe(false);
+    expect(variantOffOn.envOverlay[REALM_ENV_KEY]).toBe("read_only");
+    expect(variantOffOn.notes.join(" ")).toMatch(/conflicting on\/off/);
+    expect(applyRealmEnvOverlay({}, variantOffOn)[REALM_ENV_KEY]).toBe("read_only");
+    // F-7: with a shared startup plugin, a caller read_only/off narrowing
+    // must not diverge from the startup plugin's routed `on` mode.
+    const onPlanF7 = resolveRealmEnvOverlay({ KANBANOS_REALM: "on" });
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_REALM: "read_only" }, onPlanF7, {
+        hasStartupRealmPlugin: true,
+      })[REALM_ENV_KEY],
+    ).toBe("on");
+    expect(
+      applyRealmEnvOverlay({ KANBANOS_REALM: "off" }, onPlanF7, {
+        hasStartupRealmPlugin: true,
+      })[REALM_ENV_KEY],
+    ).toBe("on");
 
     // Runtime variants: a non-development claim wins (safest), so a
     // production variant beside a development one keeps `off` unhonoured.

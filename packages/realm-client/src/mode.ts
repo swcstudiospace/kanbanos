@@ -227,6 +227,15 @@ export function realmModeClaimFromEnv(
   return undefined;
 }
 
+/** True when any `KANBANOS_REALM` case variant parses to `on` (conflict check for an `off` claim). */
+function hasOnRealmClaim(env: Readonly<Record<string, string | undefined>>): boolean {
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() !== REALM_ENV_KEY.toLowerCase()) continue;
+    if (parseRealmModeEnv(env[key]) === "on") return true;
+  }
+  return false;
+}
+
 /** The canonical `KANBANOS_REALM` env value for a mode; callers never spell the literals. */
 export function realmModeEnvValue(mode: RealmMode): string {
   return mode;
@@ -314,15 +323,7 @@ export function resolveRealmMode(
     // least-isolating value must not win: never honour the dev-only `off`
     // here. Fail closed to `read_only`, matching the overlay's off+on
     // mapping for routed-on plans, instead of widening past a canonical `on`.
-    let alsoOn = false;
-    for (const key of Object.keys(env)) {
-      if (key.toLowerCase() !== REALM_ENV_KEY.toLowerCase()) continue;
-      if (parseRealmModeEnv(env[key]) === "on") {
-        alsoOn = true;
-        break;
-      }
-    }
-    if (alsoOn) {
+    if (hasOnRealmClaim(env)) {
       notes.push(
         "KANBANOS_REALM conflicting on/off claims across case variants: staying read-only (fail closed)",
       );
@@ -435,6 +436,20 @@ export function resolveRealmEnvOverlay(
   }
   const runtime = runtimeEnvClaimFromEnv(env);
 
+  // F-4: same alsoOn fail-closed guard as `resolveRealmMode`: conflicting
+  // on+off variants must not honour the dev-only off through the overlay
+  // (the main entrypoint path), so emit canonical read_only instead.
+  if (requested === "off" && hasOnRealmClaim(env)) {
+    notes.push(
+      "KANBANOS_REALM conflicting on/off claims across case variants: staying read-only (fail closed)",
+    );
+    return {
+      envOverlay: { [REALM_ENV_KEY]: realmModeEnvValue("read_only") },
+      runtimeEnv: runtime,
+      offHonoured: false,
+      notes,
+    };
+  }
   if (requested === "off" && runtime === "development") {
     return {
       envOverlay: { [REALM_ENV_KEY]: realmModeEnvValue("off") },
@@ -542,7 +557,10 @@ export function applyRealmEnvOverlay(
   // not diverge to a plugin-less `read_only` claim. With no startup
   // plugin the entrypoint provisions a per-session plugin for the
   // narrowing, so `read_only` stands.
-  if (callerNarrowedToReadOnly && !(plan?.offHonoured && options?.hasStartupRealmPlugin)) {
+  // F-7: with a shared startup plugin the session env must not claim a
+  // narrowing the startup plugin (built from the routed env) does not have;
+  // the routed plan value below already agrees with that plugin.
+  if (callerNarrowedToReadOnly && !options?.hasStartupRealmPlugin) {
     result[REALM_ENV_KEY] = realmModeEnvValue("read_only");
     if (plan !== undefined) result[RUNTIME_ENV_KEY] = plan.runtimeEnv;
     return result;
@@ -560,7 +578,8 @@ export function applyRealmEnvOverlay(
   let effective: RealmMode | undefined;
   if (routed === "read_only") effective = "read_only";
   else if (plan.offHonoured || routed === "off") effective = "off";
-  else if (routed === "on") effective = callerClaim === "off" ? "read_only" : "on";
+  else if (routed === "on")
+    effective = callerClaim === "off" && !options?.hasStartupRealmPlugin ? "read_only" : "on";
   if (effective === undefined) delete result[REALM_ENV_KEY];
   else result[REALM_ENV_KEY] = realmModeEnvValue(effective);
   return result;

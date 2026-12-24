@@ -224,8 +224,9 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
   readonly onRecorded?: (source: string) => void;
 }): string[] {
   const partialRecorded: string[] = [];
-  let callbackError: unknown;
-  let hasCallbackError = false;
+  // F-9: keep every callback error, not just the first, so no distinct
+  // onRecorded failure is silently dropped from diagnostics.
+  const callbackErrors: unknown[] = [];
   const report = (error: unknown) => {
     try {
       input.onFailure(error);
@@ -260,22 +261,19 @@ export function recordProtocolRealmDisableAttemptsOnFailure(input: {
         try {
           input.onRecorded?.(source);
         } catch (error) {
-          if (!hasCallbackError) {
-            hasCallbackError = true;
-            callbackError = error;
-          }
+          callbackErrors.push(error);
         } finally {
           partialRecorded.push(source);
         }
       },
     });
-    if (hasCallbackError) report(callbackError);
+    for (const callbackError of callbackErrors) report(callbackError);
     return recorded;
   } catch (error) {
-    // The deferred callback error must not be lost when the sink itself
-    // throws mid-loop: report it (in occurrence order) before the sink
-    // error, each through the swallowing `report` helper.
-    if (hasCallbackError) report(callbackError);
+    // Deferred callback errors must not be lost when the sink itself
+    // throws mid-loop: report each (in occurrence order) before the sink
+    // error, through the swallowing `report` helper.
+    for (const callbackError of callbackErrors) report(callbackError);
     report(error);
     return partialRecorded;
   }
@@ -833,12 +831,12 @@ export function withPerSessionRealmPlugin<T extends object>(
   plugin: KanbanOSAppOptions["realmPlugin"],
 ): T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] } {
   if (plugin === undefined) {
-    // F-7: a no-plugin copy must not preserve a stale `realmPlugin` already
-    // on the input (e.g. a reused options object attributed to a prior
-    // session); strip the key entirely.
-    const copy: Record<string, unknown> = { ...(options as Record<string, unknown>) };
-    delete copy.realmPlugin;
-    return copy as T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] };
+    // F-5: `undefined` means "no per-session plugin to layer on" — preserve
+    // any caller/host-supplied `realmPlugin` exactly as the pre-existing
+    // spread-through contract did. The copy still never mutates the caller,
+    // and a per-session plugin (when provisioned) overrides via the branch
+    // below, so no plugin this helper created can leak into the caller.
+    return { ...options };
   }
   return { ...options, realmPlugin: plugin };
 }
@@ -1494,8 +1492,9 @@ export async function runKanbanOSProtocolAgent(
         // narrowed child env) so the session env never claims an isolation
         // layer that does not exist; a creation failure throws and fails
         // session creation closed instead of degrading to plugin-less.
-        // F-8: always strip any stale `realmPlugin` from a reused options
-        // object; a per-session plugin is layered on below only when needed.
+        // F-5: copy the caller's options without mutating them, preserving
+        // any caller/host-supplied `realmPlugin`; a per-session plugin
+        // overrides it below only when one is provisioned.
         let appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(appOptions, undefined);
         let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
         if (
@@ -1541,6 +1540,43 @@ export async function runKanbanOSProtocolAgent(
             honourExplicitReadOnly: true,
           });
           sessionRealmPlugins.push(perSessionRealmPlugin);
+          // F-6: this session's disable attempts were recorded above before
+          // this plugin existed (warn sink only, since no startup plugin).
+          // Replay them through the new plugin — the natural audit owner
+          // for this session — so they reach its recordDisableAttempt seam.
+          if (
+            perSessionDisableAttempts?.some((attempt) => attempt.id.toLowerCase() === "realm")
+          ) {
+            const replayed: string[] = [];
+            try {
+              recordProtocolRealmDisableAttempts({
+                attempts: perSessionDisableAttempts,
+                realmPlugin: perSessionRealmPlugin,
+                offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+                warn: warnPerSessionRealmDisableAttempt,
+                onRecorded: (source) => replayed.push(source),
+              });
+            } catch {
+              recordProtocolRealmDisableAttemptsOnFailure({
+                attempts: perSessionDisableAttempts,
+                alreadyRecorded: replayed,
+                offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+                warn: warnPerSessionRealmDisableAttempt,
+                onFailure: (failure) => {
+                  try {
+                    logger.warn("Per-session Realm plugin disable-attempt replay failed", {
+                      event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+                      module: "bootstrap.kanbanos_protocol",
+                      errorType:
+                        failure instanceof Error ? failure.name : typeof failure,
+                    });
+                  } catch {
+                    // Best-effort reporting; provisioning continues.
+                  }
+                },
+              });
+            }
+          }
           // F-4: write the plugin's effective mode into the session env so
           // it cannot advertise `on`/unset while backed by a different-mode
           // plugin. F-5: do not mutate `appOptions`; the plugin is passed

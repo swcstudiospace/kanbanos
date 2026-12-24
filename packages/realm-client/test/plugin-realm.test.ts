@@ -201,6 +201,7 @@ function defaultOutcome(tool: string, args: Record<string, unknown>): RealmSurfa
 }
 
 interface HarnessOptions {
+  env?: NodeJS.ProcessEnv;
   autoDiscover?: boolean;
   ttlSeconds?: number;
   hostContract?: RealmPluginOptions["hostContract"];
@@ -268,6 +269,7 @@ function harness(options: HarnessOptions = {}) {
     now: clock.now,
     ...(options.ttlSeconds === undefined ? {} : { ttlSeconds: options.ttlSeconds }),
     ...(options.hostContract === undefined ? {} : { hostContract: options.hostContract }),
+    ...(options.env === undefined ? {} : { env: options.env }),
   });
   return { plugin, transport, state, events, receipts, logs, clock };
 }
@@ -305,6 +307,17 @@ describe("RealmPlugin registration, discovery and health", () => {
       if (savedRuntime === undefined) delete process.env.KANBANOS_RUNTIME_ENV;
       else process.env.KANBANOS_RUNTIME_ENV = savedRuntime;
     }
+  });
+
+  it("F-8: mutating the caller's env after creation does not change mode() on refresh", async () => {
+    const env: NodeJS.ProcessEnv = { KANBANOS_REALM: "on" };
+    const h = harness({ env });
+    await h.plugin.refresh();
+    expect(h.plugin.mode()).toBe("on");
+    env.KANBANOS_REALM = "off";
+    env.KANBANOS_RUNTIME_ENV = "development";
+    await h.plugin.refresh();
+    expect(h.plugin.mode()).toBe("on");
   });
 
   it("registers synchronously, refuses invocations while discovery is pending, then discovers and records fingerprint", async () => {

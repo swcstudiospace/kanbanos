@@ -258,6 +258,28 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     ).toEqual(["env:KANBANOS_DISABLE_REALM"]);
   });
 
+  it("F-9: every distinct onRecorded callback error is reported, not just the first", () => {
+    const failures: unknown[] = [];
+    const first = new Error("callback 1 failed");
+    const second = new Error("callback 2 failed");
+    const errors = [first, second];
+    let call = 0;
+    const recorded = recordProtocolRealmDisableAttemptsOnFailure({
+      collectAttempts: () => [
+        { id: "realm", source: "env:KANBANOS_DISABLE_REALM" },
+        { id: "realm", source: "flag:--disable-connector" },
+      ],
+      offHonoured: false,
+      warn: () => undefined,
+      onFailure: (error) => failures.push(error),
+      onRecorded: () => {
+        throw errors[call++];
+      },
+    });
+    expect(recorded).toEqual(["env:KANBANOS_DISABLE_REALM", "flag:--disable-connector"]);
+    expect(failures).toEqual([first, second]);
+  });
+
   it("records remaining attempts through the warn sink and skips already-recorded sources", () => {
     const warned: string[] = [];
     const failures: unknown[] = [];
@@ -1201,10 +1223,16 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     expect("realmPlugin" in reused).toBe(false);
     const second = withPerSessionRealmPlugin(reused, undefined);
     expect("realmPlugin" in second).toBe(false);
-    // F-7: even an options object already carrying a plugin yields a
-    // no-plugin copy when passed `undefined`.
-    const stripped = withPerSessionRealmPlugin(first, undefined);
-    expect("realmPlugin" in stripped).toBe(false);
+    // F-5: passing `undefined` preserves a caller/host-supplied plugin
+    // (pre-existing spread-through contract); only the caller's own object
+    // is never mutated, and a provisioned plugin overrides when given.
+    const preserved = withPerSessionRealmPlugin(first, undefined);
+    expect(preserved.realmPlugin).toBe(plugin);
     expect(first.realmPlugin).toBe(plugin);
+    const hostPlugin = { recordDisableAttempt: () => undefined } as never;
+    const hostOptions: { realmPlugin?: unknown } = { realmPlugin: hostPlugin };
+    expect(withPerSessionRealmPlugin(hostOptions, undefined).realmPlugin).toBe(hostPlugin);
+    expect(withPerSessionRealmPlugin(hostOptions, plugin).realmPlugin).toBe(plugin);
+    expect(hostOptions.realmPlugin).toBe(hostPlugin);
   });
 });
