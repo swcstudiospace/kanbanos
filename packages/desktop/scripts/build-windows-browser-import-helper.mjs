@@ -35,7 +35,6 @@ const buildCommit = (
 // planted <drive>:\Windows\... tree on a writable non-system drive
 // (e.g. D:/Windows/...) can never take the opt-in below.
 const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
-const trustedSystemDrive = trustedWindowsRoot ? trustedWindowsRoot.slice(0, 2).toLowerCase() : null;
 import { realpathSync } from "node:fs";
 // F-13: pin the exact v4.0.30319 segment AND require realpath equality
 // with the canonical Framework[64] location — any other version-like

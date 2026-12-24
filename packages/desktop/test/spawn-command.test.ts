@@ -890,12 +890,13 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/refusing untrusted/);
-    expect(
-      resolveWindowsShellSpawn("C:\\Tools\\node", {
-        env: {},
-        allowCallerNamedPath: true,
-      } as never).command,
-    ).toBe("C:\\Tools\\node");
+    const extensionless = resolveWindowsShellSpawn("C:\\Tools\\node", {
+      env: {},
+      allowCallerNamedPath: true,
+    } as never);
+    expect(extensionless.command).toBe("C:\\Tools\\node");
+    expect(extensionless.direct).toBe(true);
+    expect(extensionless.shell).toBeUndefined();
   });
 });
 

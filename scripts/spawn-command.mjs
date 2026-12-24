@@ -1022,8 +1022,8 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // F-12: trust is not advisory when where.exe actually ran and returned
     // candidates: if none passed the trusted-root check, never fall back to
     // PATH-resolving the bare name (a planted earlier-PATH binary would run).
-    // The no-trusted-where.exe case (genericCandidates collapsed to [])
-    // keeps the legacy bare-name contract, as does where finding nothing.
+    // The no-trusted-where.exe case likewise has no legacy bare-name
+    // fallback: it collapsed to [] and already threw above.
     if (!trustedGenericHit) {
       // F-12 (this round): no legacy PATH fallback — omit-extension bare
       // names (git/node) must not bypass the .exe trust check above.
@@ -1078,7 +1078,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         options.allowCallerNamedPath &&
         /^[a-zA-Z]:[\\/]/.test(command)
       )
-        return { command };
+        return directExe(command);
       else
         throw new Error(
           `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
