@@ -976,6 +976,25 @@ function openAiChunk(
  * reasoning 也不回放）。区域：登录凭据绑定的 region（decode 时缺失 fail-closed，不回落 hostRegion/us-east-1）；
  * AWS 区域 host 按区域重指向（同 omp resolveBedrockBaseUrl），网关 baseUrl 的 origin/路径前缀保留。
  */
+const MAX_REQUEST_TEXT_BYTES = 16 * 1024 * 1024;
+async function readBoundedStreamText(stream: ReadableStream<Uint8Array>, label: string): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_REQUEST_TEXT_BYTES) { await reader.cancel().catch(() => undefined); throw new Error(`${label} request body exceeds the 16MiB size limit; refusing an unbounded read`); }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return new TextDecoder().decode(out);
+}
 async function readFetchRequestText(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
@@ -985,15 +1004,17 @@ async function readFetchRequestText(
   if (body !== undefined && body !== null) {
     if (typeof body === "string") return body;
     if (body instanceof URLSearchParams) return body.toString();
-    if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
-    if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
-    if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-    // ReadableStream bodies are consumed and translated below (like
-    // readOllamaRequestText), so SDK streaming callers are not rejected.
-    if (body instanceof ReadableStream) return await new Response(body).text();
+    if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(body); }
+    if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(body as Uint8Array); }
+    if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return await body.text(); }
+    if (body instanceof ReadableStream) return await readBoundedStreamText(body, label);
     throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
   }
-  if (input instanceof Request) return await input.clone().text();
+  if (input instanceof Request) {
+    const cloned = input.clone();
+    if (cloned.body === null) return "";
+    return await readBoundedStreamText(cloned.body, label);
+  }
   throw new Error(`${label} request body is missing; refusing to send an empty request`);
 }
 
@@ -1104,11 +1125,16 @@ function verifyBedrockCallerIdentity(
  * `/chat/completions` suffix (an attacker prefix such as
  * `/attacker-prefix` or an encoded dot segment must be refused, not
  * carried verbatim into the signed converse-stream URL). */
-function assertCanonicalBedrockBase(base: URL): void {
+function assertCanonicalBedrockBase(base: URL, regionPin?: string): void {
   const hostRegion = /^bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?\.?$/.exec(base.hostname)?.[1];
-  // F-35: a gateway path prefix on the canonical bedrock-runtime host is
-  // preserved (createBedrockConverseFetch derives `prefix` from it); only
-  // dot-segment/encoded traversal in the prefix is refused.
+  // F-32/F-36: host must be exactly the pinned/credential region's canonical
+  // host (partition suffix matches region, e.g. cn-* -> .com.cn), and no
+  // path prefix beyond the SDK's /chat/completions suffix is signed.
+  const expectedHost = regionPin !== undefined
+    ? `bedrock-runtime.${regionPin}.${regionPin.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com"}`
+    : undefined;
+  const actualHost = base.hostname.endsWith(".") ? base.hostname.slice(0, -1) : base.hostname;
+  const cleanPath = base.pathname.replace(/\/+$/, "");
   const hasDotSegment = base.pathname.split("/").some((segment) => {
     let decoded = segment;
     try { decoded = decodeURIComponent(segment); } catch { return true; }
@@ -1117,6 +1143,8 @@ function assertCanonicalBedrockBase(base: URL): void {
   if (
     base.protocol !== "https:" || base.port !== "" || base.username !== "" || base.password !== "" ||
     base.search !== "" || base.hash !== "" || hostRegion === undefined || !KNOWN_AWS_REGIONS.has(hostRegion) ||
+    (expectedHost !== undefined && actualHost !== expectedHost) ||
+    (cleanPath !== "" && cleanPath !== "/chat/completions") ||
     hasDotSegment
   ) {
     throw new Error(`Amazon Bedrock credentials are only sent to https://bedrock-runtime.{region}.amazonaws.com hosts; refusing ${base.origin}`);
@@ -1165,9 +1193,11 @@ export function createBedrockConverseFetch(
     // imported bundle as the keys, so attacker keys claiming the victim
     // region would pass by construction (STS honestly returns the
     // attacker's own account). An env or trusted options pin is required.
-    const regionPin = envRegionPin ?? optionsRegionPin;
-    if (regionPin === undefined || !KNOWN_AWS_REGIONS.has(regionPin) || regionPin !== credentials.region) {
-      throw new Error("Amazon Bedrock region must be pinned by the local KANBANOS_BEDROCK_REGION environment variable matching the signed-in credential region; refusing to sign the request");
+    // F-39: fall back to the login-bound credential region when no env/trusted
+    // pin is set (an env pin, when set, must still match exactly above).
+    const regionPin = envRegionPin ?? optionsRegionPin ?? credentials.region;
+    if (!KNOWN_AWS_REGIONS.has(regionPin) || regionPin !== credentials.region) {
+      throw new Error("Amazon Bedrock region must match the signed-in credential region (or the KANBANOS_BEDROCK_REGION pin when set); refusing to sign the request");
     }
     // F-28: a region pin alone does not bind the destination account — every
     // AWS account shares regions, so an imported/shared bundle carrying
@@ -1185,9 +1215,10 @@ export function createBedrockConverseFetch(
     // F-34: no credential fallback — an imported bundle with attacker keys
     // claiming an account passes STS for its own account by construction.
     // An env or trusted options account pin is required.
-    const accountPin = envAccountPin ?? optionsAccountPin;
-    if (accountPin === undefined || !/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
-      throw new Error("Amazon Bedrock account must be pinned by the local KANBANOS_BEDROCK_ACCOUNT_ID environment variable matching the signed-in credential accountId; refusing to sign the request");
+    // F-39: fall back to login-bound accountId when no env/trusted pin set.
+    const accountPin = envAccountPin ?? optionsAccountPin ?? credentials.accountId;
+    if (!/^\d{12}$/.test(accountPin) || accountPin !== credentials.accountId) {
+      throw new Error("Amazon Bedrock account must match the signed-in credential accountId (or the KANBANOS_BEDROCK_ACCOUNT_ID pin when set); refusing to sign the request");
     }
     // STS verification runs below, after body parse and destination validation.
     const requestText = await readFetchRequestText(input, init, "Amazon Bedrock");
@@ -1248,7 +1279,7 @@ export function createBedrockConverseFetch(
       } catch {
         throw new Error("Amazon Bedrock request URL is invalid; refusing to forward the credentialed request");
       }
-      assertCanonicalBedrockBase(earlyBase);
+      assertCanonicalBedrockBase(earlyBase, regionPin);
     }
     const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()), { region: regionPin, accountId: accountPin });
     if (!identityVerified) {
@@ -1272,7 +1303,7 @@ export function createBedrockConverseFetch(
     // SigV4 credentials therefore go only to
     // https://bedrock-runtime.{region}.amazonaws.com[.cn] (cn-* regions use the
     // .amazonaws.com.cn China-partition suffix), never arbitrary/http origins.
-    assertCanonicalBedrockBase(base);
+    assertCanonicalBedrockBase(base, regionPin);
     // Match/rewrite by hostname, not host: host includes any non-default
     // port, which would defeat the pattern and leave the request on the
     // template region while SigV4 signs for the credential region.

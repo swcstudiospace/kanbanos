@@ -329,7 +329,11 @@ export async function validateGoogleVertexCredentialEntry(fields: {
   readonly project?: string;
   readonly location?: string;
 }): Promise<void> {
-  const adcPath = fields.adcPath.trim();
+  // F-41: preserve raw path discipline — padded paths are rejected, not trimmed.
+  if (fields.adcPath !== fields.adcPath.trim()) {
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC path is invalid");
+  }
+  const adcPath = fields.adcPath;
   const project = fields.project?.trim() ?? "";
   const location = fields.location?.trim() ?? "";
   if (project.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(project)) {
@@ -376,7 +380,7 @@ async function credentialEntryFlow(
     const rawValue = fields?.[name] ?? "";
     const value = rawValue.trim();
     if (value === "") missing.push(name);
-    else values[name] = (providerId === "amazon-bedrock" && (name === "accessKeyId" || name === "secretAccessKey" || name === "region" || name === "accountId")) || (providerId === "azure" && name === "apiKey") ? rawValue : value;
+    else values[name] = (providerId === "amazon-bedrock" && (name === "accessKeyId" || name === "secretAccessKey" || name === "region" || name === "accountId")) || (providerId === "azure" && name === "apiKey") || (providerId === "google-vertex" && name === "adcPath") ? rawValue : value;
   }
   // 可选字段透传仅限声明它的 provider（amazon-bedrock sessionToken）；其余 provider 即使
   // 调用方带了 stray sessionToken 也不得进入 values（auth 层按各 provider spec 拒绝/忽略）。

@@ -177,6 +177,25 @@ function envAzureTenantPin(): string | undefined {
  * 包裹 Responses fetch：剥离 SDK 的 Authorization: Bearer 头，注入 api-key（登录凭据恒优先，
  * 覆盖调用方同名头），并在 URL 缺失时补 api-version=v1 查询参数（已有参数不覆盖）。
  */
+const MAX_AZURE_REQUEST_BYTES = 16 * 1024 * 1024;
+async function readBoundedAzureStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_AZURE_REQUEST_BYTES) { await reader.cancel().catch(() => undefined); throw new Error("Azure OpenAI request body exceeds the 16MiB size limit; refusing an unbounded read"); }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return new TextDecoder().decode(out);
+}
 async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
   // Fail closed (like Bedrock/Kiro): unsupported shapes (FormData,
   // ReadableStream, ...) or read errors refuse the send instead of
@@ -186,15 +205,13 @@ async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit
     if (body !== undefined && body !== null) {
       if (typeof body === "string") return body;
       if (body instanceof URLSearchParams) return body.toString();
-      if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
-      if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
-      if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-      // ReadableStream bodies are consumed and replayed as text below (like
-      // Bedrock/Kiro/Ollama), so SDK streaming callers are not rejected.
-      if (body instanceof ReadableStream) return await new Response(body).text();
+      if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body); }
+      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body as Uint8Array); }
+      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return await body.text(); }
+      if (body instanceof ReadableStream) return await readBoundedAzureStreamText(body);
       throw new Error("Azure OpenAI request body type is unsupported; refusing to send an unstripped request");
     }
-    if (input instanceof Request) return await input.clone().text();
+    if (input instanceof Request) { const cloned = input.clone(); if (cloned.body !== null) return await readBoundedAzureStreamText(cloned.body); return ""; }
   } catch (error) {
     if (error instanceof Error && /unsupported/.test(error.message)) throw error;
     throw new Error("Azure OpenAI request body could not be read; refusing to send an unstripped request");
@@ -282,6 +299,7 @@ export function createAzureOpenAIResponsesFetch(
 ): typeof fetch {
   return async (input, init) => {
     const credential = resolveAzureCredential(apiKey);
+    envAzureTenantPin(); // F-44: validate pin before consuming the request body.
     const rawBodyText = await readAzureRequestText(input, init);
     const strippedBody = rawBodyText !== undefined ? stripAzureAssistantTextForToolsEnabled(rawBodyText) : undefined;
     // F-32/F-33: a consumed ReadableStream body is replayed as text when no
@@ -334,7 +352,8 @@ export function createAzureOpenAIResponsesFetch(
     // the pin by construction for an attacker tenant. Only the local env
     // pin or a trusted in-code options pin counts; a present credential
     // tenantHost must still agree with it (checked above).
-    const tenantPin = envPin ?? optionsPin;
+    // F-39: fall back to login-bound tenantHost when no env/trusted pin set.
+    const tenantPin = envPin ?? optionsPin ?? credential.tenantHost;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);

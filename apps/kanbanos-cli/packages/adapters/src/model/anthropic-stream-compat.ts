@@ -10,20 +10,26 @@ const SSE_FRAME_SEPARATOR_PATTERN = /\r\n\r\n|\n\n|\r\r/;
 
 export function createAnthropicCompatFetch(baseFetch: ProviderFetch): ProviderFetch {
   return async (input, init) => {
-    const response = await baseFetch(input, applyAnthropicRequestBodyCompatibility(input, init));
+    const response = await baseFetch(input, await applyAnthropicRequestBodyCompatibility(input, init));
     return rewriteAnthropicJsonThinkingResponse(filterAnthropicStream(response));
   };
 }
 
 export const createAnthropicStreamCompatFetch = createAnthropicCompatFetch;
 
-function applyAnthropicRequestBodyCompatibility(
+async function applyAnthropicRequestBodyCompatibility(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
-): RequestInit | undefined {
-  if (typeof init?.body !== "string") return init;
+): Promise<RequestInit | undefined> {
+  // F-43: also rewrite a Request-carried string body (init without body).
+  let bodyText: string | undefined;
+  if (typeof init?.body === "string") bodyText = init.body;
+  else if (init?.body == null && input instanceof Request && input.body !== null) {
+    try { bodyText = await input.clone().text(); } catch { return init; }
+  }
+  if (bodyText === undefined) return init;
 
-  const body = safeParseRecord(init.body);
+  const body = safeParseRecord(bodyText);
   if (!body) return init;
   const restoredSelectorBody = restoreMemorySelectorMessageBoundaries(body);
   const restoredSystemBody = restoreMidConversationSystemStringContent(restoredSelectorBody);

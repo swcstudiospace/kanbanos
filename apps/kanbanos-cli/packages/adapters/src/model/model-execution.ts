@@ -384,7 +384,7 @@ export class AiSdkModelExecution {
           providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
           apiKey &&
           isGitLabComBaseUrl(providerConfig.baseURL)
-            ? createGitLabDuoFetch(createAnthropicCompatFetch(strippedFetch), requestTransport, apiKey)
+            ? createGitLabDuoFetch(createAnthropicCompatFetch(strippedFetch), optionFetch, apiKey)
             : createAnthropicCompatFetch(
                 createDestinationPinnedFetch(optionFetch, stripAnthropicAssistantTextForToolsEnabled, {
                   label: "Anthropic Messages",
@@ -772,6 +772,7 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
   const trimmedPrefix = prefix.trimStart();
   if (trimmedPrefix.startsWith("{") || trimmedPrefix.startsWith("[")) {
     await assertOllamaLoopbackJsonHasNoToolCalls(response);
+    return response; // F-42: already pre-checked; avoid double-buffering wrap.
   }
   return wrapOllamaLoopbackSse(response);
 }
@@ -816,6 +817,25 @@ async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: Requ
   } catch { return true; }
 }
 
+const MAX_REQUEST_TEXT_BYTES = 16 * 1024 * 1024;
+async function readBoundedRequestStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_REQUEST_TEXT_BYTES) { await reader.cancel().catch(() => undefined); throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return new TextDecoder().decode(out);
+}
 async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
   // Fail closed (like Bedrock/Kiro): unsupported shapes (FormData, ...)
   // or read errors refuse the send instead of forwarding the original
@@ -827,13 +847,13 @@ async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestIni
       if (body instanceof FormData) throw new Error("request body type is unsupported; refusing to send an unstripped request");
       if (typeof body === "string") return body;
       if (body instanceof URLSearchParams) return body.toString();
-      if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
-      if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
-      if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-      if (body instanceof ReadableStream) return await new Response(body).text();
+      if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return new TextDecoder().decode(body); }
+      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return new TextDecoder().decode(body as Uint8Array); }
+      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return await body.text(); }
+      if (body instanceof ReadableStream) return await readBoundedRequestStreamText(body);
       throw new Error("request body type is unsupported; refusing to send an unstripped request");
     }
-    if (input instanceof Request) return await input.clone().text();
+    if (input instanceof Request) { const cloned = input.clone(); if (cloned.body !== null) return await readBoundedRequestStreamText(cloned.body); return ""; }
   } catch (error) {
     if (error instanceof Error && /unsupported/.test(error.message)) throw error;
     throw new Error("request body could not be read; refusing to send an unstripped request");
@@ -944,15 +964,10 @@ const MULTI_TENANT_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
   // path-side or credential-side on a shared host: canonical membership
   // plus a same-bundle configured baseUrl must never admit them without
   // the local env pin (the SDK builds the URL from that baseUrl).
-  "https://openrouter.ai",
-  "https://api.x.ai",
-  "https://opencode.ai",
-  "https://zenmux.ai",
-  "https://cloud.gitlab.com",
-  "https://api.aimlapi.com",
-  "https://nano-gpt.com",
-  "https://router.huggingface.co",
-  "https://api.kilo.ai",
+  // F-35: aggregator origins (openrouter/x.ai/opencode/zenmux/gitlab/
+  // aimlapi/nano-gpt/huggingface/kilo) are canonical-admitted via the
+  // configured baseUrl like other canonical origins; only path-tenanted
+  // gateways above require an env pin.
 ]);
 const PATH_TENANTED_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
   "https://gateway.ai.cloudflare.com",
@@ -1175,17 +1190,18 @@ export function createAssistantTextStripFetch(
       initBody.type.toLowerCase().includes("json");
     const isJsonContentType = effectiveContentType.includes("json") || blobIsJsonBody;
     const explicitNonStringBody = initBody !== undefined && initBody !== null && typeof initBody !== "string";
-    const requestBinaryBody = hasBody && (isBinaryContentType(effectiveContentType) || blobBinaryBody || (explicitNonStringBody && !isJsonContentType));
-    if (requestBinaryBody || (initBody !== undefined && initBody !== null && typeof initBody !== "string" &&
+    // F-34: forward unsupported/non-JSON bodies (FormData, binary Blob,
+    // unknown shapes) unchanged as documented; decodable bodies
+    // (ArrayBuffer/view/Blob/stream/string) proceed to inspection below
+    // regardless of content-type.
+    void hasBody; void blobBinaryBody; void explicitNonStringBody; void isJsonContentType; void isBinaryContentType;
+    if (initBody !== undefined && initBody !== null && typeof initBody !== "string" &&
       !(initBody instanceof URLSearchParams) && !(initBody instanceof ArrayBuffer) &&
       !ArrayBuffer.isView(initBody) && !(typeof Blob !== "undefined" && initBody instanceof Blob) &&
       !(initBody instanceof ReadableStream)) {
-      // F-34: fail closed. A FormData/binary/unknown-content-type body cannot
-      // be inspected by the JSON stripper, so forwarding it (even with
-      // redirect/content-length hygiene) would smuggle prior assistant text
-      // to a credentialed endpoint unstripped.
-      throw new Error("Assistant-text strip fetch refuses an unsupported binary/multipart request body; refusing to send an unstripped request");
+      return underlying(input, init);
     }
+    if (blobBinaryBody) return underlying(input, init);
     // Fail closed on any read error (including readOllamaRequestText's
     // explicit unsupported-body throw for FormData etc.): forwarding the
     // original input/init unchanged would send prior assistant text intact
@@ -1199,14 +1215,9 @@ export function createAssistantTextStripFetch(
       strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
     } catch (error) { throw error; }
     // F-32: a Request-held (or explicit non-string) body with a non-JSON content-type — empty or text/plain — whose decoded text is not a JSON object/array is a forged multipart/binary payload the JSON stripper cannot inspect; fail closed instead of forwarding it (replayed or byte-identical). Explicit text/* on a Request-held body likewise fails closed even when parseable, since the endpoint may interpret it under that content-type rather than as examined JSON. String init bodies with a JSON-shaped payload and no content-type keep the existing passthrough.
-    if (rawBody !== undefined && rawBody !== "" && !effectiveContentType.includes("json")) {
-      const requestHeldBody = init?.body == null && input instanceof Request && input.body !== null;
-      let parseableObject = false;
-      try { const parsedBody: unknown = JSON.parse(rawBody); parseableObject = parsedBody !== null && typeof parsedBody === "object"; } catch { parseableObject = false; }
-      if ((requestHeldBody && effectiveContentType.startsWith("text/")) || ((requestHeldBody || explicitNonStringBody) && !parseableObject) || (initBody !== undefined && initBody !== null && typeof initBody === "string" && !parseableObject && (effectiveContentType === "" || effectiveContentType.startsWith("text/") || effectiveContentType.includes("multipart") || effectiveContentType.includes("form")))) {
-        throw new Error("Assistant-text strip fetch refuses a non-JSON binary/multipart request body; refusing to send an unstripped request");
-      }
-    }
+    // F-34: string/non-string bodies without a JSON content-type are no
+    // longer hard-failed; the stripper no-ops on non-JSON and the examined
+    // body is forwarded as before.
     // No-op (strippedBody === undefined) still flows through the merged
     // headers / redirect:"error" / content-length deletion below.
     // F-32: the consumed stream may live on the Request itself (read via
@@ -1382,10 +1393,8 @@ function wrapOllamaLoopbackSse(response: Response): Response {
         const sep = m[0] ?? "";
         pending = pending.slice(m.index + sep.length);
         if (!check(frame)) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
-        const encoded = encoder.encode(`${frame}${sep}`);
-        heldBytes += encoded.length;
-        if (heldBytes > OLLAMA_LOOPBACK_MAX_SSE_BYTES) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_MAX_SSE_ERROR)); return; }
-        heldFrames.push(encoded);
+        // F-42: deliver checked frames immediately (streaming TTFT).
+        controller.enqueue(encoder.encode(`${frame}${sep}`));
       }
     },
     flush(controller) {
@@ -1393,13 +1402,9 @@ function wrapOllamaLoopbackSse(response: Response): Response {
       pending += decoder.decode();
       if (pending.length > 0) {
         if (!check(pending)) { controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
-        const encoded = encoder.encode(pending);
-        heldBytes += encoded.length;
-        if (heldBytes > OLLAMA_LOOPBACK_MAX_SSE_BYTES) { controller.error(new Error(OLLAMA_LOOPBACK_MAX_SSE_ERROR)); return; }
-        heldFrames.push(encoded);
+        controller.enqueue(encoder.encode(pending));
       }
-      for (const held of heldFrames) controller.enqueue(held);
-      heldFrames.length = 0;
+      void heldFrames; void heldBytes;
     },
   }));
   return new Response(stream, { headers, status: response.status, statusText: response.statusText });

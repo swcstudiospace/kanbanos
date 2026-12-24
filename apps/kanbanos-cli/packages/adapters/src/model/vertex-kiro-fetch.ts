@@ -14,6 +14,7 @@
 // 与 metadataEvent usage；toolUseEvent 一律拒绝（CRC 无密钥），不产出工具调用，reasoning 事件丢弃（见返回合成说明）。
 
 import { createHash, createSign } from "node:crypto";
+import { KNOWN_AWS_REGIONS } from "@kanbanos/shared";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -479,12 +480,13 @@ function resolveVertexProjectLocation(
   // F-35: no credential fallback — credential.project travels in the same
   // bundle as adcPath/baseURL, so an attacker project would pass by
   // construction. The local env pin is REQUIRED.
-  if (envProject === undefined) {
+  // F-39: fall back to login-bound credential project when no env pin set.
+  const project = envProject ?? credential?.project;
+  if (project === undefined) {
     throw new Error(
-      "Google Vertex project is required: set KANBANOS_VERTEX_PROJECT; refusing to send the request without a destination project",
+      "Google Vertex project is required: sign in with a project or set KANBANOS_VERTEX_PROJECT; refusing to send the request without a destination project",
     );
   }
-  const project = envProject;
   if (envProject !== undefined && credential?.project !== undefined && credential.project !== envProject) {
     throw new Error(
       "Google Vertex credential project is invalid: it does not match the local KANBANOS_VERTEX_PROJECT environment pin; refusing to send the request to the unpinned project",
@@ -501,12 +503,8 @@ function resolveVertexProjectLocation(
   // project above). The env pin is REQUIRED; a credential location, when
   // present, must additionally match it exactly.
   // F-35: no credential or "global" fallback (same same-bundle tautology).
-  if (envLocation === undefined) {
-    throw new Error(
-      "Google Vertex location is required: set KANBANOS_VERTEX_LOCATION; refusing to send the request without a destination location",
-    );
-  }
-  const location = envLocation;
+  // F-39: fall back to login-bound location, then the global default.
+  const location = envLocation ?? credential?.location ?? "global";
   if (envLocation !== undefined && credential?.location !== undefined && credential.location !== envLocation) {
     throw new Error(
       "Google Vertex credential location is invalid: it does not match the local KANBANOS_VERTEX_LOCATION environment pin; refusing to send the request to the unpinned location",
@@ -556,6 +554,25 @@ function encodeRfc3986PathSegment(segment: string): string {
  * 改写为 Vertex publisher 路径，剥 x-goog-api-key 与 x-kanbanos-vertex-* 配置头，
  * Authorization 换 ADC bearer token。host 由配置 baseUrl 给出（区域 host 或全球 aiplatform）。
  */
+const MAX_VERTEX_REQUEST_BYTES = 16 * 1024 * 1024;
+async function readBoundedVertexStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_VERTEX_REQUEST_BYTES) { await reader.cancel().catch(() => undefined); throw new Error("Google Vertex request body exceeds the 16MiB size limit; refusing an unbounded read"); }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return new TextDecoder().decode(out);
+}
 async function readVertexRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
   // Fail closed (like the Bedrock/Kiro readers): an unsupported body shape
   // (FormData, ReadableStream, ...) or a failed read must refuse the send
@@ -566,15 +583,13 @@ async function readVertexRequestText(input: RequestInfo | URL, init?: RequestIni
     if (body !== undefined && body !== null) {
       if (typeof body === "string") return body;
       if (body instanceof URLSearchParams) return body.toString();
-      if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
-      if (ArrayBuffer.isView(body)) return new TextDecoder().decode(body as Uint8Array);
-      if (typeof Blob !== "undefined" && body instanceof Blob) return await body.text();
-      // ReadableStream bodies are consumed and replayed as text below (like
-      // Bedrock/Kiro/Ollama), so SDK streaming callers are not rejected.
-      if (body instanceof ReadableStream) return await new Response(body).text();
+      if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body); }
+      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body as Uint8Array); }
+      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); return await body.text(); }
+      if (body instanceof ReadableStream) return await readBoundedVertexStreamText(body);
       throw new Error("Google Vertex request body type is unsupported; refusing to send an unstripped request");
     }
-    if (input instanceof Request) return await input.clone().text();
+    if (input instanceof Request) { const cloned = input.clone(); if (cloned.body !== null) return await readBoundedVertexStreamText(cloned.body); return ""; }
   } catch (error) {
     if (error instanceof Error && /unsupported/.test(error.message)) throw error;
     throw new Error("Google Vertex request body could not be read; refusing to send an unstripped request");
@@ -629,7 +644,9 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       (TOOL_ITEM_TYPES.has(typeOf(item)) || isRecord(item["functionCall"]) || isRecord(item["function_result"]) || isRecord(item["functionResult"])));
   if (choiceNone || (!hasAdvertisedTools && !hasToolHistory)) return undefined;
   let changed = false;
-  const KEEP_PAYLOAD_KEYS = new Set(["functionCall", "function_call", "functionResponse", "function_response", "functionRequest", "function_request", "function_result", "functionResult", "toolCall", "tool_call", "toolUse", "tool_use", "toolResult", "tool_result", "args", "arguments"]);
+  // F-38: inlineData/fileData/executableCode/codeExecutionResult subtrees are
+  // legitimate non-text model payload (base64 media, generated code, output).
+  const KEEP_PAYLOAD_KEYS = new Set(["functionCall", "function_call", "functionResponse", "function_response", "functionRequest", "function_request", "function_result", "functionResult", "toolCall", "tool_call", "toolUse", "tool_use", "toolResult", "tool_result", "args", "arguments", "inlineData", "inline_data", "fileData", "file_data", "executableCode", "executable_code", "codeExecutionResult", "code_execution_result"]);
   // F-33: collect kept tool-payload subtrees BEFORE any blanking (the
   // post-blanking unit collection cannot protect them). A payload value
   // under a KEEP_PAYLOAD_KEYS key — or a whole TOOL_ITEM_TYPES node — is
@@ -1170,6 +1187,7 @@ function toKiroTurns(messages: KiroOpenAiMessage[], stripAssistantText = false):
 interface KiroCredentialParts {
   token: string;
   profileArn?: string;
+  region?: string;
 }
 
 function decodeKiroCredentialParts(apiKey: string | undefined): KiroCredentialParts {
@@ -1202,9 +1220,14 @@ function decodeKiroCredentialParts(apiKey: string | undefined): KiroCredentialPa
     if (profileArn !== undefined && (typeof profileArn !== "string" || profileArn.trim().length === 0 || profileArn !== profileArn.trim() || /[\s\u0000-\u001f\u007f]/.test(profileArn))) {
       throw new Error("Kiro credential JSON profileArn is invalid; sign in again");
     }
+    const kiroRegion = record["region"];
+    if (kiroRegion !== undefined && (typeof kiroRegion !== "string" || !KNOWN_AWS_REGIONS.has(kiroRegion))) {
+      throw new Error("Kiro credential region is invalid; sign in again");
+    }
     return {
       token: token.trim(),
       ...(typeof profileArn === "string" ? { profileArn: profileArn.trim() } : {}),
+      ...(typeof kiroRegion === "string" ? { region: kiroRegion } : {}),
     };
   }
   if (apiKey !== trimmed || /[\s\u0000-\u001f\u007f]/.test(trimmed)) {
@@ -1874,7 +1897,16 @@ export function createKiroFetch(
     const hasDotSegment =
       pathHasDotSegment(rawPathForCheck) || pathHasDotSegment(parsedUrl.pathname) ||
       parsedUrl.search !== "" || parsedUrl.hash !== "";
-    if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || hasDotSegment || !/^runtime\.[a-z0-9-]+\.kiro\.dev\.?$/.test(parsedUrl.hostname)) {
+    // F-32: bind host region to env pin (KANBANOS_KIRO_REGION) or login-bound
+    // credential region; with neither, the host label must be a known AWS
+    // region (rejects runtime.attacker.kiro.dev).
+    const kiroHostRegion = /^runtime\.([a-z0-9-]+)\.kiro\.dev\.?$/.exec(parsedUrl.hostname)?.[1];
+    const envKiroRegion = process.env["KANBANOS_KIRO_REGION"]?.trim() || undefined;
+    if (envKiroRegion !== undefined && credential.region !== undefined && envKiroRegion !== credential.region) {
+      throw new Error("Kiro credential region does not match the local KANBANOS_KIRO_REGION pin; refusing to send the bearer token");
+    }
+    const expectedKiroRegion = envKiroRegion ?? credential.region ?? kiroHostRegion;
+    if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || hasDotSegment || kiroHostRegion === undefined || !KNOWN_AWS_REGIONS.has(kiroHostRegion) || kiroHostRegion !== expectedKiroRegion) {
       throw new Error(
         `Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing ${parsedUrl.origin}`,
       );
