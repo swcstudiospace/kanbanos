@@ -1091,6 +1091,7 @@ export function createGoogleVertexFetch(
 interface KiroOpenAiTextPart {
   type?: string;
   text?: string;
+  refusal?: string;
   image_url?: string | { url?: string };
   source?: { type?: string; media_type?: string; data?: string; url?: string };
 }
@@ -1128,7 +1129,10 @@ function openAiText(content: KiroOpenAiMessage["content"]): string {
       if (isImage) {
         throw new Error("Kiro does not support image content; refusing to silently drop image parts");
       }
-      if (
+      if (record.type === "refusal" && typeof record.refusal === "string") {
+        // F-33: refusal is an assistant-text channel — return its text so the caller replays it, or blanks it when stripAssistantText (tools-enabled).
+        text += record.refusal;
+      } else if (
         typeof record.text === "string" &&
         (record.type === undefined || record.type === "text" || record.type === "input_text" || record.type === "output_text")
       ) {

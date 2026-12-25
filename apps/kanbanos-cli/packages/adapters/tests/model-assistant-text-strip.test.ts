@@ -793,21 +793,17 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
         expectedBaseUrl: "https://litellm.internal.example/v1",
       });
       delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
-      // F-34 (round 2): a configured https self-hosted endpoint admits
-      // its exact origin+path without the env pin (previously-working
-      // LiteLLM/enterprise setups); a different origin still fails.
-      await selfHosted("https://litellm.internal.example/v1/messages", { method: "POST", body: "{}" });
+      // F-32: a configured https self-hosted endpoint never admits by
+      // itself (SDK builds URL from same baseUrl); requires env pin.
+      await expect(selfHosted("https://litellm.internal.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       await expect(selfHosted("https://attacker.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
-      // F-34 (round 2): the configured baseUrl admits only itself — a
-      // non-canonical configured origin is admitted at its exact
-      // origin+path, but nothing else.
       const attackerPinned = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
         label: "Anthropic Messages",
         envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
         canonicalOrigins: ["https://api.anthropic.com"],
         expectedBaseUrl: "https://attacker.example/v1",
       });
-      await attackerPinned("https://attacker.example/v1/messages", { method: "POST", body: "{}" });
+      await expect(attackerPinned("https://attacker.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       await expect(attackerPinned("https://evil.example/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://litellm.internal.example/v1/my-tenant";
       await selfHosted("https://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" });
@@ -825,8 +821,8 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       await expect(encodedExpected("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/configured base URL is invalid/);
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://litellm.internal.example/v1/my-tenant";
       await expect(selfHosted("http://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
-      // F-34: +3 successes above (self-hosted no-env, attackerPinned exact, env-pinned).
-      expect(calls).toBe(9);
+      // F-32: +1 success above (env-pinned only).
+      expect(calls).toBe(7);
     } finally {
       if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;
@@ -929,10 +925,8 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
         canonicalOrigins: ["https://api.anthropic.com"],
         expectedBaseUrl: "http://127.0.0.1:8080/v1",
       });
-      // F-34 (round 2): http loopback at the exact configured origin+path
-      // is admitted without the env pin (previously-working local setups);
-      // plain http to a non-loopback configured origin is not (above).
-      await httpExpected("http://127.0.0.1:8080/v1/messages", { method: "POST", body: "{}" });
+      // F-32: http loopback at the configured origin never admits without env pin.
+      await expect(httpExpected("http://127.0.0.1:8080/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
     } finally {
       if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;

@@ -245,6 +245,7 @@ function signBedrockRequest(params: {
 interface BedrockOpenAiTextPart {
   type?: string;
   text?: string;
+  refusal?: string;
   image_url?: string | { url?: string };
   source?: { type?: string; media_type?: string; data?: string; url?: string };
 }
@@ -316,6 +317,9 @@ function openAiBlocks(content: BedrockOpenAiMessage["content"]): Array<Record<st
       if (part.length > 0) blocks.push({ text: part });
     } else if (part !== null && typeof part === "object" && isBedrockImagePart(part)) {
       blocks.push(bedrockImageBlock(part));
+    } else if (part !== null && typeof part === "object" && part.type === "refusal" && typeof part.refusal === "string") {
+      // F-33: refusal is a first-class assistant-text channel; replay as text here (assistant stripping happens in caller via openAiText).
+      if (part.refusal.length > 0) blocks.push({ text: part.refusal });
     } else if (part !== null && typeof part === "object" && typeof part.text === "string") {
       if (part.text.length > 0) blocks.push({ text: part.text });
     } else {
@@ -336,6 +340,9 @@ function openAiText(content: BedrockOpenAiMessage["content"]): string {
       text += part;
     } else if (part !== null && typeof part === "object" && isBedrockImagePart(part)) {
       throw new Error("Amazon Bedrock image content is only supported in user/tool messages");
+    } else if (part !== null && typeof part === "object" && part.type === "refusal" && typeof part.refusal === "string") {
+      // F-33: refusal is an assistant-text channel — return its text so the caller replays it, or blanks it when stripAssistantText (tools-enabled).
+      text += part.refusal;
     } else if (part !== null && typeof part === "object" && typeof part.text === "string") {
       text += part.text;
     } else {

@@ -1259,17 +1259,17 @@ export function createDestinationPinnedFetch(
           // LiteLLM endpoints admit only via the exact env pin above,
           // since canonical origins are https and an http origin never
           // matches the canonical set.
-          // F-34 (round 2): restore previously-working self-hosted /
-          // non-canonical credentialed providers (LiteLLM/enterprise and
-          // http-loopback setups). With no env pin, the operator's own
-          // configured baseUrl admits its exact origin+path when it is
-          // https, or plain http only for a loopback host. Multi-tenant
-          // gateways never reach this branch (they require the env pin
-          // above), and a request to any other origin/path still fails
-          // closed — the configured baseUrl admits only itself, not an
-          // arbitrary destination.
-          : ((isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!))))
-            || (expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!) && (parsed.protocol === "https:" || (parsed.protocol === "http:" && isOllamaLoopbackHost(parsed.hostname)))));
+          // F-32: the configured baseUrl never admits by itself — not its
+          // exact https origin+path, not http loopback — because the SDK
+          // builds the request URL from that same baseUrl, so equality
+          // holds by construction for an imported/shared bundle (a bundle
+          // pointing a logged-in generic provider at an attacker https
+          // origin would otherwise receive the credential and full body,
+          // and the http-loopback path had no rogue-response guard).
+          // Non-canonical (self-hosted/LiteLLM) and http-loopback generic
+          // destinations admit only via the exact local env pin above,
+          // as Azure/Bedrock/Vertex/Kiro already require.
+          : (isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!))));
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }
