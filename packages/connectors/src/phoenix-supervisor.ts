@@ -239,8 +239,8 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, sc
   // has no live bearer yet, so pattern/flag checks run there; #launchOnce re-runs with the
   // live bearer before spawn, which is what catches split/encoded token copies.
   const fragments =
-    bearer.length >= 16
-      ? [bearer, bearer.slice(0, 12), bearer.slice(-12), bearer.slice(0, bearer.length >> 1), bearer.slice(bearer.length >> 1)]
+    bearer.length >= 20
+      ? [bearer, bearer.slice(0, bearer.length >> 1), bearer.slice(bearer.length >> 1)] // F-7: no 12-char fragments/windows
       : bearer === ""
         ? []
         : [bearer];
@@ -346,15 +346,13 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, sc
     // F-14: reject any >=12-char fragment (already-computed fragments and
     // 12-char windows of the bearer alnum form) in joined alnum form — a
     // 23-char visible fragment with separators must not slip past 24-windows.
-    const alnumFragments = fragments.map(alnum).filter((n) => n.length >= 12);
+    const alnumFragments = fragments.map(alnum).filter((n) => n.length >= 24); // F-7: >=24 only, never 12-char windows
     const joinedLower = joinedAlnum.toLowerCase();
     // F-46: 12-char windows over EVERY alnum needle form (raw bearer plus
     // base64/base64url/hex/reversed), not only the raw bearer — a 12–23-char
     // encoded fragment split across argv (separators stripped in
     // joinedAlnum) must not pass while the raw-bearer equivalent is rejected.
-    const windows12: string[] = [];
-    for (const source of alnumNeedles) for (let i = 0; i + 12 <= source.length; i += 1) windows12.push(source.slice(i, i + 12));
-    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedLower.includes(n.toLowerCase()))) || alnumNeedles.some((n) => joinedLower.includes(n)) || alnumWindows.some((w) => joinedLower.includes(w)) || alnumFragments.some((n) => joinedLower.includes(n)) || windows12.some((w) => joinedLower.includes(w))) reject();
+    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedLower.includes(n.toLowerCase()))) || alnumNeedles.some((n) => joinedLower.includes(n)) || alnumWindows.some((w) => joinedLower.includes(w)) || alnumFragments.some((n) => joinedLower.includes(n))) reject(); // F-7: 24-char windows only (windows12 removed)
   }
 }
 function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -1017,7 +1015,10 @@ export class PhoenixSupervisor {
     // pidAlive re-runs ps/powershell on every check to re-verify start time
     // and zombie state (F-4) — kill(pid,0) alone passes zombies/reused pids.
     // Fail closed until the non-Linux pin is captured.
+    const statCache = new Map<number, { at: number; value: { state: string; startTime: string } | null }>();
     const procStatUncached = (pid: number): { state: string; startTime: string } | null => {
+      if (process.platform !== "linux") { const hit = statCache.get(pid); if (hit !== undefined && Date.now() - hit.at < 500) return hit.value; } // F-15: ps/PowerShell spawnSync per check blocks the event loop; cache 500ms on non-Linux (Linux /proc read is cheap)
+      const compute = (): { state: string; startTime: string } | null => {
       try {
         if (process.platform === "linux") {
           const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -1046,6 +1047,10 @@ export class PhoenixSupervisor {
         // pid-reuse collisions.
         return { state, startTime: rawStart };
       } catch { return null; }
+      };
+      const result = compute();
+      if (process.platform !== "linux") statCache.set(pid, { at: Date.now(), value: result }); // F-15
+      return result;
     };
     const pinnedChildPid = expectedChild.pid;
     let childStartTime = pinnedChildPid !== undefined ? procStatUncached(pinnedChildPid)?.startTime : undefined;

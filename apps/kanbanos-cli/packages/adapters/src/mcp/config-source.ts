@@ -136,12 +136,15 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       const d = Object.getOwnPropertyDescriptor(value, k);
       if (d !== undefined && "value" in d) { try { Object.defineProperty(wrapper, k, { value: d.value }); } catch { /* keep wrapper shape */ } }
     }
+    try { Object.setPrototypeOf(wrapper, Object.getPrototypeOf(value)); } catch { /* keep subclass static chain */ } // F-3: preserve static prototype chain for class wrappers too
     for (const k of Reflect.ownKeys(value)) {
       // F-6: copy symbol-keyed state too (only intrinsic function slots skipped)
       if (k === "length" || k === "name" || k === "prototype" || k === "arguments" || k === "caller") continue;
       const desc = Object.getOwnPropertyDescriptor(value, k);
-      const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k];
-      try { Object.defineProperty(wrapper, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* wrapper keeps its own shape for non-configurable fields */ }
+      try {
+        if (desc !== undefined && !("value" in desc)) { Object.defineProperty(wrapper, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; } // F-3: preserve accessor statics as accessors, never materialize getters
+        Object.defineProperty(wrapper, k, { value: cloneSnapshotWithFallback(desc?.value, seen), writable: desc?.writable ?? true, enumerable: desc?.enumerable ?? true, configurable: true });
+      } catch { /* wrapper keeps its own shape for non-configurable fields */ }
     }
     return wrapper;
   }
@@ -386,7 +389,7 @@ function deepFingerprint(value: unknown): string | null {
         let prefix = `#proto${fpRefId(proto)}`;
         let p: object | null = proto;
         while (p !== null && p !== Object.prototype) {
-          if (seen.has(p)) { prefix += `#pref${fpRefId(p)}`; break; }
+          if (seen.has(p)) { prefix += `#pref${fpRefId(p)}{${Reflect.ownKeys(p).filter((k) => k !== "constructor").map((k) => { const d = Object.getOwnPropertyDescriptor(p, k); if (d !== undefined && !("value" in d)) return `${keyName(k)}=#acc`; let raw: unknown; try { raw = d !== undefined && "value" in d ? d.value : (p as Record<PropertyKey, unknown>)[k]; } catch { return `${keyName(k)}=#throw`; } return `${keyName(k)}=${fp(raw)}`; }).join(",")}}`; break; } // F-4: cycle back-edge walks the node's own keys shallowly instead of a truncated colliding prefix
           seen.add(p);
           try { prefix += `#p${fpRefId(p)}{${Reflect.ownKeys(p).filter((k) => k !== "constructor").map((k) => { const d = Object.getOwnPropertyDescriptor(p as object, k); if (d !== undefined && !("value" in d)) return `${keyName(k)}=#acc`; let raw: unknown; try { raw = d !== undefined && "value" in d ? d.value : (p as Record<PropertyKey, unknown>)[k]; } catch { return `${keyName(k)}=#throw`; } return `${keyName(k)}=${fp(raw)}`; }).join(",")}}`; } finally { seen.delete(p); }
           p = Object.getPrototypeOf(p);
@@ -894,9 +897,9 @@ function createConfigView(
       }
     } finally {
       refreshing = false;
-      if (refreshOk && refreshLoaded !== undefined) {
+      if (refreshLoaded !== undefined) {
         const rev = readRevision(refreshLoaded as Awaited<ReturnType<SharedConfigEntry["current"]>>);
-        if (rev !== undefined) { lastLoaded = refreshLoaded; lastRevision = rev; revisionInit = true; } // F-9: a transiently throwing prepareRevision (rev undefined) must not permanently clear revisionInit once a baseline exists; the fast path still requires a defined rev, so preserving init only restores the fast path when prepareRevision recovers.
+        if (rev !== undefined) { lastLoaded = refreshLoaded; lastRevision = rev; revisionInit = true; } // F-13/F-9: init revision even when prepare failed (rev inputs unchanged => fast-path serves last-good/stripped without re-running failing prepare per read)
       }
     }
     // F-4: a re-entrant refresh during snapshot() set refreshPending and its

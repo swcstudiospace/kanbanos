@@ -412,14 +412,16 @@ export function resolveEffectiveMcpConfiguration(input: {
     // not one regex run — reassemble by stripping separators and re-testing
     // the whole value, plus decode shifted slices trimmed to a multiple of 4.
     const compacted = s.replace(/[^A-Za-z0-9+/=_-]/g, "");
-    if (compacted.length >= 8 && encodedTokenForms.some((f) => compacted.includes(f.replace(/[^A-Za-z0-9+/=_-]/g, "")))) return true;
+    const strongForms = encodedTokenForms.filter((f) => f.length >= 16); // F-5: short encodings / short tokens false-positive on benign long blobs
+    if (compacted.length >= 16 && substrateTokenValues.some((t) => t.length >= 8) && strongForms.some((f) => compacted.includes(f.replace(/[^A-Za-z0-9+/=_-]/g, "")))) return true;
     for (const match of s.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) {
       const cand = match[0];
       for (let off = 0; off < Math.min(4, cand.length); off += 1) {
         const slice = cand.slice(off).slice(0, Math.floor(cand.slice(off).length / 4) * 4);
         if (slice.length < 8) continue;
         try {
-          if (basicTokenRef(Buffer.from(slice, "base64url").toString("utf8"))) return true;
+          const dec = Buffer.from(slice, "base64url").toString("utf8");
+          if ((substrateTokenValues.some((t) => t.length >= 8 && dec.includes(t)) || encodedTokenForms.some((f) => f.length >= 16 && dec.includes(f)) || expansionReferenced(dec))) return true; // F-5: decoded short-token substring alone is a false positive
         } catch { /* ignore */ }
       }
     }
@@ -446,7 +448,7 @@ export function resolveEffectiveMcpConfiguration(input: {
       if (value instanceof Set) return [...value.values()].some((item) => containsTokenReference(item, detectionSeen));
       // F-10: walk own keys incl. non-enumerable/getter values (fail closed on throwing getters) — enumerable-only walks missed Map-key objects and getter-carried references.
       return Reflect.ownKeys(value).some((k) => {
-        if (typeof value === "function" && (k === "arguments" || k === "caller")) return false;
+        if (typeof value === "function" && (k === "arguments" || k === "caller" || k === "prototype")) return false; // F-6: fn.prototype prose (e.g. headers mentioning the token name) must not drop a clean broker handler; prototype getters are evaluated separately in scrubValue
         if (typeof k === "string" && referencesSubstrateToken(k)) return true;
         // F-8: accessor properties are TOCTOU-unsafe — a getter returning a
         // clean value now and the token later would hide it from this walk

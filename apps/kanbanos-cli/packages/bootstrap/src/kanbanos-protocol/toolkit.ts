@@ -340,6 +340,7 @@ export async function toggleToolkitTool(
           // not evict the now-trusted session.
           if (context.substrate?.hasVerifiedAttach?.(sessionId) === true) return;
           if (isAttachingNow()) return; // F-2: pending re-attach — defer to it, do not end the session
+          if (context.sessions.get(sessionId) !== record || context.substrate?.substrateEpoch?.(sessionId) !== capturedEpoch || context.substrate?.hasVerifiedAttach?.(sessionId) === true || isAttachingNow()) return; // F-12: synchronous final recheck immediately before endSession/delete (no await since list)
           try { capturedEpoch === undefined ? context.substrate?.endSession?.(sessionId) : context.substrate?.endSession?.(sessionId, capturedEpoch); } catch { /* continues */ }
           context.sessions.delete(sessionId);
           try { abortMcpUiToolCallsForSession(sessionId); clearMcpUiAppToolsForSession(context, sessionId); } catch { /* continues */ }

@@ -325,7 +325,7 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // hash interpretation so an operator provisioning the natural bare-hex
   // SPKI fingerprint (no `sha256:` prefix) does not fail every attestation.
   // Trust still requires the presented key's SPKI digest to equal the pin.
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1] ?? (/^[0-9a-fA-F]{64}$/.test(fpTrim) ? fpTrim : undefined); // F-2: also try the bare-64-hex SPKI-digest interpretation (in addition to the raw-key pin above); the presented key is trusted only when its SPKI SHA-256 equals the pin
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // F-1: bare 64-hex is ONLY the raw-key pin above — never also a hash pin (one value, one meaning)
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
@@ -452,9 +452,11 @@ function substrateHttpRoundTrip(
           if (received > SUBSTRATE_MAX_RESPONSE_BYTES) { fail(new SubstrateUnverifiedResponderError()); req.destroy(); return; }
           chunks.push(chunk);
         });
-        res.on("end", () =>
-          succeed({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8"), socket }),
-        );
+        res.on("end", () => {
+          if (settled) return; // F-1: a fail() (cap/timeout) already rejected — never succeed after
+          if (expectedSocket !== undefined && !isSameSocketConnection(socket, expectedSocket)) { fail(new SubstrateUnverifiedResponderError()); req.destroy(); return; }
+          succeed({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8"), socket });
+        });
         res.on("error", fail);
       },
     );
@@ -612,7 +614,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // the pinned socket and the spec permits closing after answering that
     // bearer-bearing request. Re-attest post-POST only when still reusable.
     if (response.socket === undefined || !isSameSocketConnection(response.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
-    if (!response.socket.destroyed && !forbidsReuse(response.headers)) await verifyResponder(response.socket);
+    if (!response.socket.destroyed && !forbidsReuse(response.headers)) { const post = await verifyResponder(response.socket); if (!isSameSocketConnection(post.socket, response.socket)) throw new SubstrateUnverifiedResponderError(); } // F-1: post-POST re-attestation must bind the same socket, not merely not-throw
     return { agentId };
   } finally {
     agent.destroy();
@@ -1194,7 +1196,7 @@ export class SubstrateSessionRegistry {
     this.#clearReverifyInFlight(record);
     record.cancelExpiry?.(); // F-16: the stale attempt's deadline timer dies with it
     record.cancelExpiry = undefined;
-    if (this.#isEnabled() && record.state === "attached") this.#scheduleReverify(record);
+    if (this.#isEnabled() && record.state === "attached") { const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS; const expired = record.verifiedAt === undefined || Date.now() - record.verifiedAt >= interval; if (expired) this.#scheduleRetry(record); else this.#scheduleReverify(record); } // F-8: stale successor anchored to past verifiedAt would delay-0 tight-loop; back off with retry instead
   }
 
   /** F-3: schedule the periodic re-verify anchored to verifiedAt, unless one is already pending/in flight. */
@@ -1306,6 +1308,7 @@ export class SubstrateSessionRegistry {
       const proofAge = record.verifiedAt === undefined ? undefined : Date.now() - record.verifiedAt;
       if (!this.#isStrictlyFreshlyVerified(record) || (proofAge !== undefined && interval > 0 && proofAge >= interval)) {
         expiryRevoked = true;
+        record.verifiedAt = undefined; // F-8: clear stale proof so no gate/schedule anchors to it (prev agent/token kept in locals above)
         record.reachable = undefined;
         this.#transition(record); // attaching — entrypoint evicts pooled MCP entry now
       }
@@ -1329,6 +1332,7 @@ export class SubstrateSessionRegistry {
           const proofAge = record.verifiedAt === undefined ? undefined : Date.now() - record.verifiedAt;
           if (this.#isStrictlyFreshlyVerified(record) && !(proofAge !== undefined && intervalMs > 0 && proofAge >= intervalMs)) return;
           expiryRevoked = true;
+          record.verifiedAt = undefined; // F-8: see attempt-start expiry above
           record.reachable = undefined;
           this.#transition(record); // attaching — entrypoint evicts pooled MCP entry now
         }, expiryDelayMs);

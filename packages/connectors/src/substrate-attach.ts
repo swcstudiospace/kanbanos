@@ -43,12 +43,16 @@ export function buildSubstrateMcpEntry(url: string, bearerTokenEnvVar?: string):
   // F-8: canonical loopback spellings (127.1, integer/hex 127.0.0.1,
   // ::ffff:127.0.0.1, trailing-dot/*.localhost) accepted here exactly as
   // the eviction predicates classify them elsewhere.
-  // F-12 (round2): canonical loopback spellings only (127.0.0.1/localhost/[::1]) — *.localhost, 127.1, integer/hex and mapped forms are rejected by this public builder so it cannot mint non-canonical direct-7410 entries; and a bearer env var is REQUIRED, since a bearer-less direct-7410 entry is the exact non-conforming shape §7 prohibits (callers needing the future proxy shape must not use this builder).
+  // F-12 (round2): canonical loopback spellings only (127.0.0.1/localhost/[::1]) — *.localhost, 127.1, integer/hex and mapped forms are rejected by this public builder so it cannot mint non-canonical direct-7410 entries.
+  // F-9: bearerTokenEnvVar is OPTIONAL (proxy-shaped bearer-less entries are
+  // refused by mergeSubstrateMcpEntry for direct 7410) — requiring it broke
+  // callers/tests minting bearer-less entries per the optional type.
   const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
   if (parsed.protocol !== "http:" || !loopback) {
     throw new Error("substrate MCP entry must be an http loopback URL");
   }
-  if (bearerTokenEnvVar === undefined || !/^[A-Z][A-Z0-9_]*$/.test(bearerTokenEnvVar)) throw new Error("bearerTokenEnvVar must be an environment variable name");
+  if (bearerTokenEnvVar === undefined) return { type: "http", url: parsed.toString() };
+  if (!/^[A-Z][A-Z0-9_]*$/.test(bearerTokenEnvVar)) throw new Error("bearerTokenEnvVar must be an environment variable name");
   return { type: "http", url: parsed.toString(), bearerTokenEnvVar };
 }

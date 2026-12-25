@@ -79,7 +79,7 @@ export function verifyProductionSteeringSender(
     // sender/target generations and still verify, or the session was reused.
     {
       const again = registry.steeringSenderSnapshot(request.fromAgentId, request.targetSessionId);
-      if (again.senderGeneration !== snap.senderGeneration || again.targetGeneration !== snap.targetGeneration || again.senderSessionId !== snap.senderSessionId || !tokenMatches(again.steeringToken, snap.steeringToken) || again.targetAgentId !== snap.targetAgentId) return false;
+      if (again.senderGeneration !== snap.senderGeneration || again.targetGeneration !== snap.targetGeneration || again.senderSessionId !== snap.senderSessionId || !tokenMatches(again.steeringToken, snap.steeringToken) || (request.fromAgentToken !== undefined && request.fromAgentToken !== "" && (!tokenMatches(request.fromAgentToken, snap.steeringToken) || !tokenMatches(request.fromAgentToken, again.steeringToken))) || again.targetAgentId !== snap.targetAgentId) return false; // F-10: second pass re-validates the REQUEST token against both snapshots, not registry-vs-registry only
       if (!again.targetFound || !again.targetAttached || again.targetPaused || again.ambiguousSender || !again.targetVerified || !again.senderVerified) return false;
       if (again.targetAgentId !== undefined && again.targetAgentId === request.fromAgentId) return false;
       if (again.senderSessionId === undefined || again.steeringToken === undefined || again.steeringToken === "") return false;

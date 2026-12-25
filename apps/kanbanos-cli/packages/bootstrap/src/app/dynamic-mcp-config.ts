@@ -199,14 +199,14 @@ function safeClone<T>(value: T): T {
  * getter/Proxy mutating between walks cannot make the memo key claim one
  * snapshot while resolve computed another. Non-plain nodes stay by
  * reference and flag nonPlain (memo bypass). */
-function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unknown; nonPlain: boolean }>()): { value: unknown; nonPlain: boolean } {
+function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unknown; nonPlain: boolean; done?: boolean }>()): { value: unknown; nonPlain: boolean } {
   if (value === null || typeof value !== "object") return { value, nonPlain: typeof value === "function" };
   if (typeof value === "function") return { value, nonPlain: true };
   // F-6: a DAG-shared node hit returns the node's CURRENT nonPlain verdict,
   // which the owning frame updates in place on completion — a sibling branch
   // must not inherit a premature `nonPlain:false` from a partial copy.
   const hit = seen.get(value);
-  if (hit !== undefined) return { value: hit.value, nonPlain: hit.nonPlain };
+  if (hit !== undefined) return hit.done ? { value: hit.value, nonPlain: hit.nonPlain } : { value: hit.value, nonPlain: true }; // F-16: in-progress (circular ancestor) hit must not export premature nonPlain:false to a sibling frame
   try {
     if (Array.isArray(value)) {
       const out: unknown[] = [];
@@ -226,6 +226,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
         Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
         nonPlain ||= r.nonPlain; entry.nonPlain = nonPlain;
       }
+      entry.done = true;
       return { value: out, nonPlain };
     }
     const proto = Object.getPrototypeOf(value);
@@ -235,7 +236,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       // state (methods throw on the copy), identity, and subclass
       // prototypes (Date/Map/Set bases) — breaking entries
       // resolveEffectiveMcpConfiguration deliberately keeps by reference.
-      seen.set(value, { value, nonPlain: true });
+      seen.set(value, { value, nonPlain: true, done: true });
       return { value, nonPlain: true };
     }
     const out: Record<string, unknown> = {};
@@ -263,6 +264,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       }
       entry.nonPlain = nonPlain;
     }
+    entry.done = true;
     return { value: out, nonPlain };
   } catch (error) { throw error; } // F-4: structural snapshot failures fail the read instead of silently returning an empty subtree
 }
@@ -470,7 +472,7 @@ export async function createAppMcpConfigurationSource(input: {
         // revision not matching the snapshot prepare computed.
         let snap: { value: unknown; nonPlain: boolean };
         try { snap = snapshotCallerInput(v); } catch {
-          if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}|${Date.now()}:${Math.random()}`).digest("hex"); // F-11: unique per call — identity-only revision serves stale memo after mutation
+          if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}`).digest("hex"); // F-2: STABLE sentinel — unique-per-call revisions force full prepare on every read (hot loop/DoS)
           return createHash("sha256").update(`unkeyable|${String(v)}`).digest("hex");
         }
         // F-15: an accessor anywhere in the plain walk means the revOf snapshot
@@ -493,11 +495,11 @@ export async function createAppMcpConfigurationSource(input: {
             return false;
           } catch { return true; } finally { seenAcc.delete(val); }
         };
-        if (hasAccessorDeep(v)) return createHash("sha256").update(`accessor|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${Date.now()}:${Math.random()}`).digest("hex");
+        if (hasAccessorDeep(v)) return createHash("sha256").update(`accessor|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${nonPlainFp(snap.value)}`).digest("hex"); // F-2: stable fingerprint of the single-read snapshot, never unique-per-call
         if (snap.nonPlain) return createHash("sha256").update(`nonplain|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${nonPlainFp(snap.value)}`).digest("hex");
         const memo = identityMemoKey(snap.value, cacheIdentity ?? (v !== null && typeof v === "object" ? v : undefined));
         if (memo !== null) return memo;
-        if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}|${Date.now()}:${Math.random()}`).digest("hex"); // F-11: unique per call — identity-only revision serves stale memo after non-enumerable/symbol mutation
+        if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}|${nonPlainFp(snap.value)}`).digest("hex"); // F-2: stable snapshot fingerprint, never unique-per-call
         let key = "";
         try { key = mcpConfigKey(snap.value); } catch { return createHash("sha256").update(`unkeyable|${String(snap.value)}`).digest("hex"); }
         return createHash("sha256").update(key).digest("hex");
