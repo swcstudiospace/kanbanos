@@ -974,6 +974,65 @@ export class PhoenixSupervisor {
     // against the spawned child in an early poll stays pinned for later
     // polls instead of being torn down and re-dialed per poll.
     const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    // F-5: pin spawned-child identity ONCE for the whole readiness sequence
+    // (not recaptured per poll iteration, which reset pid-reuse pinning), and
+    // keep spawnSync (ps/powershell) off the per-poll/send path: on Linux
+    // liveness re-reads /proc synchronously (no spawn); on other platforms
+    // the start time is pinned with at most the initial/lazy spawnSync calls
+    // until captured, then pidAlive is kill(pid,0) only (childStillOurs'
+    // exit check at call sites covers our own child). Fail closed until the
+    // non-Linux pin is captured.
+    const procStatUncached = (pid: number): { state: string; startTime: string } | null => {
+      try {
+        if (process.platform === "linux") {
+          const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+          const close = raw.lastIndexOf(")");
+          if (close < 0) return null;
+          const rest = raw.slice(close + 2).split(" ");
+          return { state: rest[0] ?? "", startTime: rest[19] ?? "" };
+        }
+        if (process.platform === "win32") {
+          const out = spawnSync(
+            "powershell.exe",
+            ["-NoProfile", "-NonInteractive", "-Command", `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString("o") }`],
+            { encoding: "utf8", timeout: 2_000, windowsHide: true },
+          );
+          const text = typeof out.stdout === "string" ? out.stdout.trim() : "";
+          if (out.status !== 0 || text === "") return null;
+          return { state: "R", startTime: text.split(/\r?\n/)[0]?.trim() ?? "" };
+        }
+        const stat = spawnSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 500 });
+        const text = typeof stat.stdout === "string" ? stat.stdout.trim() : "";
+        const state = text.split(/\s+/)[0] ?? "";
+        if (stat.status !== 0 || state === "") return null;
+        const rawStart = text.slice(state.length).trim().replace(/\s+/g, " ");
+        const parsedStart = Date.parse(rawStart);
+        return { state, startTime: Number.isFinite(parsedStart) ? String(Math.floor(parsedStart / 1000)) : rawStart };
+      } catch { return null; }
+    };
+    const pinnedChildPid = expectedChild.pid;
+    let childStartTime = pinnedChildPid !== undefined ? procStatUncached(pinnedChildPid)?.startTime : undefined;
+    if (childStartTime === "") childStartTime = undefined;
+    const pidAlive = (): boolean => {
+      const pid = expectedChild.pid;
+      if (pid === undefined) return false;
+      try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EPERM") return false; }
+      if (process.platform === "linux") {
+        const now = procStatUncached(pid);
+        if (now === null || now.state.startsWith("Z")) return false;
+        if (childStartTime) return now.startTime !== "" && now.startTime === childStartTime;
+        // F-54: lazy pin on first successful stat (child just spawned).
+        childStartTime = now.startTime !== "" ? now.startTime : undefined;
+        return childStartTime !== undefined;
+      }
+      if (!childStartTime) {
+        const pinnedAt = procStatUncached(pid);
+        if (pinnedAt === null || pinnedAt.state.startsWith("Z") || pinnedAt.startTime === "") return false;
+        childStartTime = pinnedAt.startTime;
+      }
+      return true;
+    };
+    const childSendable = (): boolean => childStillOurs() && pidAlive();
     try {
     while (Date.now() < deadline) {
       if (isExited() || this.#stopRequested) return { kind: "exited" };
@@ -1012,68 +1071,7 @@ export class PhoenixSupervisor {
         // `ps` on other POSIX, `tasklist` on Windows. kill(pid,0)+cached exit
         // flags alone pass zombies/just-exited children whose exit event
         // libuv has not processed, reopening the fresh-dial harvest race.
-        const procStatUncached = (pid: number): { state: string; startTime: string } | null => {
-          try {
-            if (process.platform === "linux") {
-              const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
-              const close = raw.lastIndexOf(")");
-              if (close < 0) return null;
-              const rest = raw.slice(close + 2).split(" ");
-              // rest[0]=state(field3); starttime is field22 => rest[19].
-              return { state: rest[0] ?? "", startTime: rest[19] ?? "" };
-            }
-            if (process.platform === "win32") {
-              // F-26: CreationDate is the pid-reuse discriminator on Windows —
-              // tasklist has no start time, so query CIM for it; an empty/absent
-              // start time makes pidAlive fail closed below instead of passing
-              // for any live process that reused the child pid.
-              const out = spawnSync(
-                "powershell.exe",
-                ["-NoProfile", "-NonInteractive", "-Command", `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString("o") }`],
-                { encoding: "utf8", timeout: 2_000, windowsHide: true },
-              );
-              const text = typeof out.stdout === "string" ? out.stdout.trim() : "";
-              if (out.status !== 0 || text === "") return null;
-              return { state: "R", startTime: text.split(/\r?\n/)[0]?.trim() ?? "" };
-            }
-            // F-7: one `ps` (stat+lstart together, short timeout) instead of
-            // two synchronous 2s spawns per pidAlive call on the send path.
-            const stat = spawnSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 500 });
-            const text = typeof stat.stdout === "string" ? stat.stdout.trim() : "";
-            const state = text.split(/\s+/)[0] ?? "";
-            if (stat.status !== 0 || state === "") return null;
-            const rawStart = text.slice(state.length).trim().replace(/\s+/g, " ");
-            const parsedStart = Date.parse(rawStart);
-            return { state, startTime: Number.isFinite(parsedStart) ? String(Math.floor(parsedStart / 1000)) : rawStart };
-          } catch { return null; }
-        };
-        const childPid = expectedChild.pid;
-        let childStartTime = childPid !== undefined ? procStatUncached(childPid)?.startTime : undefined;
-        // F-3: always read a fresh (uncached) stat — a cached alive stat
-        // within a TTL could pass after the genuine child exited and the
-        // port was taken over, harvesting the bearer on a fresh dial.
-        const pidAlive = (): boolean => {
-          const ok = ((): boolean => {
-          const pid = expectedChild.pid;
-          if (pid === undefined) return false;
-          try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EPERM") return false; }
-          const now = procStatUncached(pid);
-          if (now === null || now.state.startsWith("Z")) return false;
-          if (childStartTime) {
-            if (!now.startTime || now.startTime !== childStartTime) return false;
-          } else if (childPid !== undefined) {
-            // F-54: start-time capture can miss at probe start (child just
-            // spawned, /proc not yet visible) — capture lazily on the first
-            // successful stat instead of failing closed forever; an empty
-            // start-time still fails closed (reuse/zombie indistinguishable).
-            childStartTime = now.startTime !== "" ? now.startTime : undefined;
-            if (!childStartTime) return false;
-          }
-          return true;
-          })();
-          return ok;
-        };
-        const childSendable = (): boolean => childStillOurs() && pidAlive();
+        // F-5: procStatUncached/childStartTime/pidAlive/childSendable are pinned once above, outside the poll loop.
         const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent);
         const reusePinned = unauthenticated.socket !== undefined && !unauthenticated.socket.destroyed && !this.#forbidsReuse(unauthenticated.headers);
         if (unauthenticated.status === 401 && header !== null && token !== null && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {

@@ -86,6 +86,7 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     const unrelated = { other: { status: "connected", transport: "http", toolCount: 3 } };
     expect(hasLiveSubstrateMcpEntry(unrelated)).toBe(false);
     expect(hasLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true); // F-1: real URL-less pooled projection under `substrate` is not proved revoked while connected
+    expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // F-30: URL-less under `substrate` is indistinguishable from a legitimate distinct-port user server kept by resolveEffective — trusted verification must not treat it as provably live
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://127.0.0.1:7410/" } })).toBe(true);
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://[::ffff:127.0.0.1]:7410/" } })).toBe(true); // F-1: mapped-IPv6 loopback is provably live per canonical isLoopbackHost
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://localhost..:7410/" } })).toBe(true); // F-1: trailing-dot localhost likewise

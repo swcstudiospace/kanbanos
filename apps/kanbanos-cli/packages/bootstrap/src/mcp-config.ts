@@ -340,7 +340,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   // included) would hand the token to whoever owns the target port with no
   // per-call responder authentication; a squatter harvesting it while genuine
   // Substrate is down could forge the HMAC register proof and decrypt
-  // steeringTokenCiphertext (key sha256(token)). Keep the entry itself,
+  // steeringTokenCiphertext (key sha256(token\0sessionId\0nonce\0proof)). Keep the entry itself,
   // strip only the bearer — substrate attach/steering authenticates on the
   // pinned-socket register path, not via MCP bearer presentation.
   // F-82: recognition is by VALUE, not header name — a `Bearer ${SUBSTRATE_TOKEN}`

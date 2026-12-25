@@ -98,6 +98,7 @@ import {
   getSubstrateAttachStatus,
   getToolkitSnapshot,
   hasLiveSubstrateMcpEntry,
+  hasProvablyLiveSubstrateMcpEntry,
   liveSubstrateMcpEntryNames,
   pauseSubstrateSteering,
   receiveSubstrateSteering,
@@ -449,14 +450,12 @@ export class KanbanOSProtocolAgentServer {
       const liveNow = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
       assertCurrent();
       if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
-      // F-50/F-51: the pre-proxy trusted state is ABSENT entry (resolveEffective
-      // removes built-in 7410 on enable; no replacement is merged yet), so ANY
-      // live entry counts as failure — including the real URL-less pooled
-      // {status:'connected',transport:'http'} projection under the canonical
-      // `substrate` key, which hasProvablyLiveSubstrateMcpEntry misses (no
-      // URL/bearer) and would leave a squatter-reachable entry live forever.
-      // hasLiveSubstrateMcpEntry keeps renamed unrelated URL-less servers out.
-      const stillBuiltIn = hasLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
+      // F-30: trusted verification must use the PROVABLY-live predicate —
+      // a URL-less connected projection under `substrate` is kept by
+      // resolveEffective for a legitimate distinct-port user server named
+      // `substrate`, so treating it as built-in here would throw on every
+      // trusted refresh forever for such sessions.
+      const stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
       if (stillBuiltIn) throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`), { provablyLive: true as const });
       assertDisconnectProved();
     };

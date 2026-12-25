@@ -39,8 +39,8 @@ export const SUBSTRATE_MAX_RESPONSE_BYTES = 64 * 1024;
 /** F-45: bound steering message size so pending (≤16) cannot exhaust memory/context. Matches the wire schema (kanbanosSteeringRequestSchema max 8000). */
 export const SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH = 8000;
 export const SUBSTRATE_TOKEN_ENV_VAR = "SUBSTRATE_TOKEN";
-/** F-32: wire format of `steeringTokenCiphertext` in the default register POST (normative in specs/phoenix-supervision.md §7): AES-256-GCM under key sha256(token) ONLY — the SHA-256 of the shared SUBSTRATE_TOKEN credential; the challenge nonce is deliberately NOT part of the key (see defaultRegister), serialized base64url(iv).base64url(authTag).base64url(ciphertext). */
-export const STEERING_TOKEN_CIPHERTEXT_FORMAT = "aes-256-gcm:sha256(token):base64url(iv).base64url(tag).base64url(ciphertext)";
+/** F-32/F-52: wire format of `steeringTokenCiphertext` in the default register POST (normative in specs/phoenix-supervision.md §7): AES-256-GCM under key sha256(token\0sessionId\0preSendNonce\0preSendProof) — see defaultRegister — serialized base64url(iv).base64url(authTag).base64url(ciphertext). */
+export const STEERING_TOKEN_CIPHERTEXT_FORMAT = "aes-256-gcm:sha256(token\\0sessionId\\0nonce\\0proof):base64url(iv).base64url(tag).base64url(ciphertext)";
 export const SUBSTRATE_MCP_SERVER_NAME = "substrate";
 export const SUBSTRATE_PROBE_TIMEOUT_MS = 3_000;
 export const SUBSTRATE_REGISTER_TIMEOUT_MS = 5_000;
@@ -273,11 +273,11 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
     const prefix = /^(raw|spki|sha256):/i.exec(fp)?.[1]?.toLowerCase();
     if (prefix === "sha256") return null; // hash-only pin: handled via presented key in verifyAttestation
     if (prefix === undefined) {
-      // F-53: a bare pin is a FINGERPRINT (hash), never key material — key
-      // material requires an explicit raw:/spki: prefix (or PEM). Bare
-      // 64-hex is handled as a sha256 hash pin in verifyAttestation; any
-      // other bare form fails closed instead of being misread as a key.
-      return null;
+      // Bare 64-hex is a raw Ed25519 key (32 bytes) only — the disjoint
+      // counterpart to sha256:-prefixed hash pins in verifyAttestation.
+      // Any other bare form fails closed instead of being misread as a key.
+      if (!/^[0-9a-fA-F]{64}$/.test(fp)) return null;
+      return createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(fp, "hex")]), format: "der", type: "spki" });
     }
     const body = fp.slice(fp.indexOf(":") + 1);
     if (prefix === "raw") {
@@ -300,14 +300,14 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // fall back to process.env, which may belong to a different host/env channel.
   const pinned = pinnedEd25519Key(fingerprint);
   const keys: KeyObject[] = pinned !== null ? [pinned] : [];
-  // F-2: sha256:<hash> (and bare 64-hex-as-hash) pins bind the responder-
-  // presented key: accept it only when its SHA-256 (raw/SPKI both tried)
-  // equals the pin, then verify the signature with that bound key.
+  // F-2: sha256:<hash> pins bind the responder-presented key: accept it
+  // only when its SHA-256 (raw/SPKI both tried) equals the pin, then verify
+  // the signature with that bound key.
   const fpTrim = fingerprint?.trim() ?? "";
   // F-8: interpretations are disjoint — bare 64-hex is the raw key only
   // (pinnedEd25519Key above); only an explicit `sha256:` prefix is a hash
   // pin. Trying both for bare hex would trust the decoded public key itself.
-  const hashPin = /^(?:sha256:)?([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // F-53: bare 64-hex is a hash fingerprint, sha256:-prefixed or not
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
@@ -520,16 +520,14 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // post-POST check alone cannot protect already-delivered credentials.
     const preSend = await verifyResponder(challenge.socket);
     if (forbidsReuse(preSend.headers) || preSend.socket === undefined || !isSameSocketConnection(preSend.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
-    // F-6/F-70: never put the raw steering token in the POST body. Encrypt
-    // it (AES-256-GCM) under sha256(token) ONLY — the challenge nonce is
-    // deliberately NOT in the key: a logged nonce plus a later token leak
-    // must not be the extra ingredient that decrypts a logged ciphertext,
-    // and HMAC proof of the token gives a responder no capability beyond
-    // the bearer possession it already proved. Honest scope (F-22): this
-    // protects only observers WITHOUT SUBSTRATE_TOKEN. Every holder of the
-    // shared credential — including every other local session — can decrypt
-    // ANY session's ciphertext from an obtained POST body: there is NO
-    // per-session isolation against token holders, and no such claim is made.
+    // F-6/F-70/F-52: never put the raw steering token in the POST body.
+    // Encrypt it (AES-256-GCM) under the session/nonce/proof-bound key
+    // sha256(token\0sessionId\0preSend.nonce\0preSendProof) derived below.
+    // Honest scope (F-22): a body-only observer — even a SUBSTRATE_TOKEN
+    // holder who merely obtains a POST body — cannot decrypt, lacking the
+    // preSend nonce/proof; the attested responder that served preSend knows
+    // all four ingredients and decrypts by design, so there is no isolation
+    // against that responder (or anyone holding body + nonce + proof).
     let steeringTokenCiphertext: string | undefined;
     if (steeringToken !== undefined) {
       // F-52: bind the key to this session's attestation (sessionId + nonce
