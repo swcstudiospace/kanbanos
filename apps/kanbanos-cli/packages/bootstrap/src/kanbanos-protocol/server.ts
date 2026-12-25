@@ -100,6 +100,7 @@ import {
   hasLiveSubstrateMcpEntry,
   hasProvablyLiveSubstrateMcpEntry,
   liveSubstrateMcpEntryNames,
+  provablyLiveSubstrateMcpEntryNames,
   pauseSubstrateSteering,
   receiveSubstrateSteering,
   toggleToolkitTool,
@@ -458,7 +459,7 @@ export class KanbanOSProtocolAgentServer {
       if (stillBuiltIn) {
         // F-8 (round2): a URL-less connected projection may merely be disconnect-lag from the previous untrusted state, not a surviving entry — actively disconnect the live names and re-list once before failing trusted verification (avoids retry/evict loops on reconciling projections).
         try {
-          for (const name of liveSubstrateMcpEntryNames(liveNow, this.context.deps.env)) {
+          for (const name of provablyLiveSubstrateMcpEntryNames(liveNow, this.context.deps.env)) { // F-3: disconnect only provably built-in entries — never a URL-less user `substrate` server (left disconnected with no reload following here)
             try { await boundedApp(() => record.app.disconnectMcpServer?.(name), "disconnectMcpServer"); } catch { /* re-list below decides */ }
           }
           assertCurrent();

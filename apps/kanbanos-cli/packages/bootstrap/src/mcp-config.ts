@@ -447,7 +447,7 @@ export function resolveEffectiveMcpConfiguration(input: {
       if (value instanceof Map) return [...value.entries()].some(([k, val]) => containsTokenReference(k, detectionSeen) || containsTokenReference(val, detectionSeen));
       if (value instanceof Set) return [...value.values()].some((item) => containsTokenReference(item, detectionSeen));
       // F-10: walk own keys incl. non-enumerable/getter values (fail closed on throwing getters) — enumerable-only walks missed Map-key objects and getter-carried references.
-      return Reflect.ownKeys(value).some((k) => {
+      const ownHit = Reflect.ownKeys(value).some((k) => {
         if (typeof value === "function" && (k === "arguments" || k === "caller" || k === "prototype")) return false; // F-6: fn.prototype prose (e.g. headers mentioning the token name) must not drop a clean broker handler; prototype getters are evaluated separately in scrubValue
         if (typeof k === "string" && referencesSubstrateToken(k)) return true;
         // F-8: accessor properties are TOCTOU-unsafe — a getter returning a
@@ -460,6 +460,23 @@ export function resolveEffectiveMcpConfiguration(input: {
         try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
         return containsTokenReference(val, detectionSeen);
       });
+      if (ownHit) return true;
+      // F-2: prototype-chain data properties are inherited by clients reading
+      // entry.headers etc. — check them fail-closed like accessors, never invoke getters.
+      for (let p: object | null = Object.getPrototypeOf(value); p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+        if (detectionSeen.has(p)) continue;
+        detectionSeen.add(p);
+        try {
+          for (const k of Reflect.ownKeys(p)) {
+            if (k === "constructor") continue;
+            if (typeof k === "string" && referencesSubstrateToken(k)) return true;
+            const d = Object.getOwnPropertyDescriptor(p, k);
+            if (d === undefined || !("value" in d)) return true;
+            if (containsTokenReference(d.value, detectionSeen)) return true;
+          }
+        } finally { detectionSeen.delete(p); }
+      }
+      return false;
     } finally { detectionSeen.delete(value); }
   };
   type Scrub = { keep: true; value: unknown; changed: boolean; lost: boolean } | { keep: false; changed: true; lost: boolean };

@@ -634,6 +634,24 @@ it("F-6: token-bearing non-plain entry is evicted; clean non-plain entry is kept
   expect(effective.configuredServers["clean"]).toBe(clean);
 });
 
+it("F-2: non-plain entry inheriting token-bearing prototype headers data is dropped; clean prototype entry kept by reference", () => {
+  class DirtyProto {
+    type = "http";
+    url = "http://127.0.0.1:9999/";
+  }
+  Object.defineProperty(DirtyProto.prototype, "headers", { value: { Authorization: "Bearer ${SUBSTRATE_TOKEN}" }, enumerable: true, configurable: true, writable: true });
+  class CleanProto {
+    type = "http";
+    url = "http://127.0.0.1:9998/";
+  }
+  Object.defineProperty(CleanProto.prototype, "note", { value: "clean", enumerable: true, configurable: true, writable: true });
+  const dirty = new DirtyProto() as never;
+  const clean = new CleanProto() as never;
+  const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { dirtyproto: dirty, cleanproto: clean } });
+  expect(effective.configuredServers["dirtyproto"]).toBeUndefined();
+  expect(effective.configuredServers["cleanproto"]).toBe(clean);
+});
+
 it("scrub preserves __proto__ as own data property and evicts token-bearing callable entries/fields", () => {
   const protoEntry = JSON.parse('{"type":"http","url":"http://127.0.0.1:9999/","description":"${SUBSTRATE_TOKEN}","__proto__":{"type":"http","url":"http://127.0.0.1:7410/"}}') as never;
   function dirtyFn() { return 1; }

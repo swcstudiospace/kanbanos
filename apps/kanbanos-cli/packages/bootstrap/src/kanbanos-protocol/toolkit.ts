@@ -211,7 +211,31 @@ export function liveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiv
   // live solely by key evicted every session. Require provable 7410/bearer
   // evidence for every key; a URL-less projection has none.
   return Object.entries(live as Record<string, unknown>)
-    .filter(([, entry]) => isLiveSubstrateMcpEntryStillPresent(entry, hostEnv)) // F-7: URL-less connected remote projection under any key counts live for revocation (renamed pooled 7410 connection is indistinguishable)
+    .filter(([name, entry]) => isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && (name === "substrate" || has7410OrSubstrateBearer(entry, hostEnv))) // F-1: URL-less projections count only under `substrate`; other keys require provable 7410/bearer evidence (real projections omit URL/bearer for unrelated servers too)
+    .map(([name]) => name);
+}
+
+/** Per-entry provable verdict for the trusted path: 7410/bearer evidence
+ * only — a URL-less projection proves no target under any key, including
+ * `substrate` (a legitimate user-defined `substrate` server at a distinct
+ * URL has exactly that projection and must not fail trusted verification
+ * or be disconnected as built-in). */
+function isProvablyLiveSubstrateEntry(entry: unknown, hostEnv?: SubstrateLiveEnv): boolean {
+  if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
+  try {
+    if (typeof entry === "string") return urlTargetsLoopback7410(entry.replace(/\u0000/g, ""));
+    if (entry === null || typeof entry !== "object") return false;
+    const rec = entry as Record<string, unknown>;
+    const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
+    if (status !== undefined && status !== "connected" && status !== "connecting") return false;
+    return entryUrls(rec).some(urlTargetsLoopback7410);
+  } catch { return true; } // F-39: unreadable entry fail-closes to still-live
+}
+
+export function provablyLiveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiveEnv): string[] {
+  if (live === null || typeof live !== "object" || Array.isArray(live)) return [];
+  return Object.entries(live as Record<string, unknown>)
+    .filter(([, entry]) => isProvablyLiveSubstrateEntry(entry, hostEnv))
     .map(([name]) => name);
 }
 
@@ -229,7 +253,7 @@ export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: Substr
   if (live === null || typeof live !== "object" || Array.isArray(live)) return false;
   return Object.entries(live as Record<string, unknown>).some(([name, entry]) => {
     if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
-    if (name === "substrate" && isLiveSubstrateMcpEntryStillPresent(entry, hostEnv)) return true; // F-3: URL-less connected/connecting pooled projection under `substrate` counts live for trusted verification (fail-closed, per doc above)
+    // F-3: no `substrate`-key URL-less clause on the trusted path — a legitimate user-defined `substrate` server at a distinct URL has exactly that URL-less projection, so counting it would retry trusted refresh forever or disconnect the user's server. Only provable 7410/bearer evidence counts here (revocation via liveSubstrateMcpEntryNames keeps the substrate-key clause).
     // F-2: any-host 7410 (e.g. attacker.example:7410) is built-in for the
     // trusted path — canonical removal treats it as such because the host
     // may resolve to loopback, so a surviving direct-7410 entry of any
