@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { providerLoginRulesFileSchema } from "@kanbanos/shared";
+import {
+  declarativeProviderLoginFlow,
+  providerLoginRulesFileSchema,
+  type ProviderLoginRuleEntry,
+} from "@kanbanos/shared";
 import type { OAuthCredential } from "@kanbanos/auth";
 import {
   createProviderLoginPort,
@@ -412,5 +417,48 @@ describe("provider login protocol handlers", () => {
         fields: { apiKey: "sk-1" },
       }),
     ).resolves.toEqual({ status: "configured" });
+  });
+});
+
+// 修复依据（first version, 2026-12-21）：登录成功后只有命中 Built-in 模板才会创建 Personal Provider；
+// 没有模板的可登录供应商会在登录完成后静默地不产生任何可用 provider。这里对真实生成文件和 Built-in 配置
+// 做核对，把现存缺口显式列出：新增模板后必须从名单里删除对应 id，名单才会收缩。
+describe("provider login template coverage (generated rules vs built-in templates)", () => {
+  const builtinTemplateIds = new Set(
+    (
+      JSON.parse(
+        readFileSync(
+          new URL("../../../../../config/provider/kanbanos-builtin.json", import.meta.url),
+          "utf8",
+        ),
+      ).config.providerConfigRules.templateRules as { templateId: string }[]
+    ).map((template) => template.templateId),
+  );
+  const generatedRules = providerLoginRulesFileSchema.parse(
+    JSON.parse(
+      readFileSync(
+        new URL("../../../../../config/provider/omp-provider-login.generated.json", import.meta.url),
+        "utf8",
+      ),
+    ),
+  );
+
+  // 与 materializeLoginProvider 的候选顺序一致：规则模板 id、providerId、omp-<providerId>，其后前缀 omp-<providerId>-。
+  function hasMaterializeTemplate(entry: ProviderLoginRuleEntry): boolean {
+    const preferred = [...new Set([...(entry.templateIds ?? []), entry.id, `omp-${entry.id}`])];
+    if (preferred.some((id) => builtinTemplateIds.has(id))) return true;
+    const prefix = `omp-${entry.id}-`;
+    return [...builtinTemplateIds].some((id) => id.startsWith(prefix));
+  }
+
+  it("lists every supported login rule without a built-in template, and nothing else", () => {
+    const supported = generatedRules.providers.filter(
+      (entry) => declarativeProviderLoginFlow(entry).ok,
+    );
+    const withoutTemplate = supported
+      .filter((entry) => !hasMaterializeTemplate(entry))
+      .map((entry) => entry.id)
+      .sort();
+    expect(withoutTemplate).toEqual(["github-copilot", "gitlab-duo-agent", "openai-codex", "stencil"]);
   });
 });

@@ -331,4 +331,57 @@ describe("declarativeProviderLoginFlow", () => {
       missing: ["clientId"],
     });
   });
+
+  // 修复依据：kimi-code 的 device/token 端点含 `{base}` 占位，且规则带 `headersHook: kimi-fingerprint`。
+  // 旧分类漏掉 headersHook，把它当作声明式流程，端点还留着字面 `{base}`，登录会请求无效 URL。
+  // 现在 headersHook 归为 hook 依赖，流程明确拒绝；占位在可解析时展开，不可解析时视为缺字段。
+  it("refuses kimi-code as hook-dependent through its headersHook", () => {
+    for (const id of ["kimi-code", "kimi-code-global"]) {
+      expect(classifyProviderLoginRule(entry(id))).toEqual({
+        flow: "hook",
+        hooks: ["kimi-fingerprint"],
+      });
+      expect(declarativeProviderLoginFlow(entry(id))).toEqual({
+        ok: false,
+        reason: "hook",
+        hooks: ["kimi-fingerprint"],
+        missing: [],
+      });
+    }
+  });
+
+  it("expands the {auth} placeholder of the stencil oauth rule from authUrl", () => {
+    expect(declarativeProviderLoginFlow(entry("stencil"))).toEqual({
+      ok: true,
+      flow: {
+        kind: "oauth-code",
+        providerId: "stencil",
+        clientId: "omp",
+        authorizationEndpoint: "https://auth.stencil.so/oauth/authorize",
+        tokenEndpoint: "https://auth.stencil.so/oauth/token",
+        scopes: ["openid", "profile", "email", "offline_access"],
+      },
+    });
+  });
+
+  it("refuses a rule whose placeholder cannot be expanded instead of posting to it", () => {
+    const unresolved: ProviderLoginRuleEntry = {
+      id: "placeholder-device",
+      name: "Placeholder Device",
+      authKind: "device-code",
+      login: {
+        kind: "device-code",
+        clientId: { value: "cid" },
+        device: { url: { value: "{base}/api/device" } },
+        token: { url: { value: "https://idp.test/token" } },
+        scopes: [],
+      },
+    };
+    expect(declarativeProviderLoginFlow(unresolved)).toEqual({
+      ok: false,
+      reason: "missing-field",
+      hooks: [],
+      missing: ["deviceAuthorizationEndpoint"],
+    });
+  });
 });

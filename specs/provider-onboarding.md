@@ -9,6 +9,15 @@ Status: specification, 2026-12-19 (milestone v2.0 phases 4–5). Owner rulings: 
 - Skip is always available. A skipped or partially configured onboarding resumes from Settings → Models (`ModelProviderSection` / `ProviderTemplatePicker`), which opens the same sub-forms. The blocking provider gate (`useProviderAvailabilityLoginEntryGuard` → `WelcomeScreen`) is unchanged.
 - Credentials are validated through `provider/validate` before being persisted; they are stored only in the existing credential store (per-provider multi-field records). They never appear in results, events, logs, screenshots or the onboarding record.
 
+## Login rule mapping (first version, 2026-12-21)
+
+The generated rules (`config/provider/omp-provider-login.generated.json`) map to the engine flow only when the rule is declarative (`device-code` or `oauth-code`, or a native custom hook: `github-copilot`, `kilo`, `mistral-vibe-sign-in`, `snowflake`) and every endpoint and client id resolves from the rule itself.
+
+- `{base}` and `{auth}` placeholders expand from the rule's `baseUrl` and `authUrl` values. The environment overrides (`*_OAUTH_HOST`, `STENCIL_*`) are not read in this mapping. An endpoint that still holds a placeholder is `missing-field`, never a literal URL.
+- A `headersHook` (kimi-fingerprint on `kimi-code` and `kimi-code-global`) adds request headers that a rule cannot express, so it is a hook dependency and the provider is refused with that hook named.
+- A login that completes with no matching built-in template creates no personal provider. The shared `providerLogin` port logs a warning. Coverage is pinned by `provider-login.test.ts`: `github-copilot`, `gitlab-duo-agent`, `openai-codex` and `stencil` have no template yet (guess: they need template entries from oh-my-pi, not in this checkout).
+- Not yet covered (open): `openrouter` (oauth-code without a client id, JSON token exchange returning `key`), the hook-dependent providers (`devin`, `cursor`, `antigravity-cli`, `google-ai-ultra`, `cloudflare-*`, `kimi-*`), the cloud-credential providers (`amazon-bedrock`, `google-vertex`), and the runtime access type for OAuth tokens (refresh and expiry; today a login token is stored as `access.apiKey`).
+
 ## State machine
 
 ```mermaid

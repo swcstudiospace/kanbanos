@@ -1824,10 +1824,18 @@ export async function runKanbanOSProtocolAgent(
                 ...(entry.templateIds === undefined ? {} : { templateIds: entry.templateIds }),
                 ...(endpoint === undefined ? {} : { endpoint }),
               });
-              logger.info("Provider login materialized personal providers", {
-                providerId: entry.id,
-                createdProviderIds,
-              });
+              // 修复依据：登录成功但没有命中 Built-in 模板时不会产生可用 provider，此前只记 info，难以发现。
+              // 现在显式告警，缺口由 provider-login.test.ts 的模板覆盖名单固定（见 specs/provider-onboarding.md）。
+              if (createdProviderIds.length === 0) {
+                logger.warn("Provider login completed without a matching built-in template", {
+                  providerId: entry.id,
+                });
+              } else {
+                logger.info("Provider login materialized personal providers", {
+                  providerId: entry.id,
+                  createdProviderIds,
+                });
+              }
             },
           }),
     });
