@@ -1044,7 +1044,14 @@ export class SubstrateSessionRegistry {
       // verifier-only branch below, which exists for senders that never had
       // a local record.
       const queuedSender = request as SteeringRequest & { senderGeneration?: number };
-      if (queuedSender.senderGeneration !== undefined) return false;
+      const senderStillAttachedAsIntakeIncarnation = [...this.#sessions.values()].some(
+        (other) =>
+          other.sessionId !== record.sessionId &&
+          other.state === "attached" &&
+          other.agentId === request.fromAgentId &&
+          other.generation === queuedSender.senderGeneration,
+      );
+      if (queuedSender.senderGeneration !== undefined && !senderStillAttachedAsIntakeIncarnation) return false;
       const staleLocalSender = [...this.#sessions.values()].some(
         (other) =>
           other.sessionId !== record.sessionId &&
