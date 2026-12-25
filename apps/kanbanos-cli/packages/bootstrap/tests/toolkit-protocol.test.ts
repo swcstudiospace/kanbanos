@@ -85,7 +85,7 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
   });
   it("F-4: URL-less connected projection under an unrelated key is not a live substrate entry; under 'substrate' it is", () => {
     const unrelated = { other: { status: "connected", transport: "http", toolCount: 3 } };
-    expect(hasLiveSubstrateMcpEntry(unrelated)).toBe(false);
+    expect(hasLiveSubstrateMcpEntry(unrelated)).toBe(true); // F-7: renamed URL-less connected remote projection counts live for revocation
     expect(hasLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true); // F-1: real URL-less pooled projection under `substrate` is not proved revoked while connected
     expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true); // F-3: URL-less connected under `substrate` is the real pooled projection — trusted verification fails closed until absent (F-8)
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // URL-less projection under any other key proves no target

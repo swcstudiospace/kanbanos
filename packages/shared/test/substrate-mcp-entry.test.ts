@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
   isBuiltInSubstrateMcpEntry,
+  isLoopbackHost,
   isProvablyLiveSubstrateMcpEntry,
 } from "../src/substrate-mcp-entry.js";
 
 // F-12: href and nested connection.url/type are entry URL/transport sources,
 // unified across the canonical predicate and the provably-live check.
 describe("F-12 substrate MCP entry URL sources", () => {
+  it("F-1: isLoopbackHost accepts exact 127.0.0.1 and rejects other 127.* aliases", () => {
+    expect(isLoopbackHost("127.0.0.1")).toBe(true);
+    expect(isLoopbackHost("127.0.0.2")).toBe(false);
+    expect(isLoopbackHost("::ffff:127.0.0.1")).toBe(true);
+    expect(isLoopbackHost("::ffff:127.0.0.2")).toBe(false);
+  });
   it("connection-only 7410 http entry is built-in", () => {
     expect(
       isBuiltInSubstrateMcpEntry({ connection: { type: "http", url: "http://127.0.0.1:7410/" } }),

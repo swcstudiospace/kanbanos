@@ -466,6 +466,7 @@ function substrateHttpRoundTrip(
     );
     req.on("error", fail);
     const send = () => {
+      if (socket === undefined) socket = req.socket as Socket | undefined; // F-4: re-read pre-assigned socket — the 'socket' event may have fired before registration
       if (sent || settled) return;
       // F-1: validate on EVERY request (incl. fresh dial / queueMicrotask path,
       // before sent=true or any header write): socket must exist, be alive,

@@ -211,9 +211,7 @@ export function liveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiv
   // live solely by key evicted every session. Require provable 7410/bearer
   // evidence for every key; a URL-less projection has none.
   return Object.entries(live as Record<string, unknown>)
-    .filter(([name, entry]) =>
-      isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) &&
-      (name === "substrate" || has7410OrSubstrateBearer(entry, hostEnv)))
+    .filter(([, entry]) => isLiveSubstrateMcpEntryStillPresent(entry, hostEnv)) // F-7: URL-less connected remote projection under any key counts live for revocation (renamed pooled 7410 connection is indistinguishable)
     .map(([name]) => name);
 }
 

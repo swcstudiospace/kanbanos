@@ -455,8 +455,8 @@ export function resolveEffectiveMcpConfiguration(input: {
         // while the MCP client later invokes it. Fail closed on any accessor.
         const desc = Object.getOwnPropertyDescriptor(value, k);
         let val: unknown;
-        // F-10: a benign accessor yielding a clean value is not a token
-        // reference — read it once and recurse; only a throw fails closed.
+        // F-5: never invoke caller getters — an accessor is TOCTOU-unsafe (clean now, token later on the by-reference instance), so fail closed without calling it.
+        if (desc !== undefined && !("value" in desc)) return true;
         try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
         return containsTokenReference(val, detectionSeen);
       });
@@ -482,11 +482,8 @@ export function resolveEffectiveMcpConfiguration(input: {
             if (k === "constructor") continue;
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined || "value" in d || typeof d.get !== "function") continue;
-            // F-10: evaluate once on the prototype object; drop only on a
-            // token yield or a throw — a harmless getter must not evict.
-            let yielded: unknown;
-            try { yielded = d.get.call(protoObj); } catch { return { keep: false, changed: true, lost: true }; }
-            if (typeof yielded === "string" && referencesSubstrateToken(yielded, true)) return { keep: false, changed: true, lost: true };
+            // F-5: never invoke prototype getters — fail closed on any accessor without calling it.
+            return { keep: false, changed: true, lost: true };
           }
         }
       }
@@ -533,10 +530,8 @@ export function resolveEffectiveMcpConfiguration(input: {
           for (const k of Reflect.ownKeys(p)) {
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined || "value" in d || typeof d.get !== "function") continue;
-            let yielded: unknown;
-            try { yielded = d.get.call(value); } catch { return { keep: false, changed: true, lost: true }; }
-            if (typeof yielded === "string" && referencesSubstrateToken(yielded, true)) return { keep: false, changed: true, lost: true };
-            if (yielded !== null && (typeof yielded === "object" || typeof yielded === "function") && containsTokenReference(yielded, new Set())) return { keep: false, changed: true, lost: true };
+            // F-5: never invoke prototype getters on caller objects — any accessor fails closed.
+            return { keep: false, changed: true, lost: true };
           }
         }
         return { keep: true, value, changed: false, lost: false };
@@ -555,7 +550,7 @@ export function resolveEffectiveMcpConfiguration(input: {
         // scrubbed copy (the copy carries a data prop, so a later token-
         // yielding getter on the source is never invoked by the client);
         // a throwing getter still drops fail-closed in the read below.
-        if (desc !== undefined && !("value" in desc)) changed = true;
+        if (desc !== undefined && !("value" in desc)) { changed = true; lost = true; continue; } // F-5: drop accessor fields without invoking the getter
         let val: unknown;
         try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
         const childInCredential = inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(key));
@@ -614,7 +609,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     // F-3: evict EVERY URL-less explicit-remote survivor regardless of
     // name/token-stripping — a renamed {type:'http'} with no bearer at all
     // still defaults to port 7410 in the client (7410 squatter risk).
-    if (stripped !== undefined && ((strippedUrl === undefined && remote) || isBuiltInSubstrateMcpEntry(stripped))) { // F-1: also evict explicit 7410-targeting survivors on the substrateEnabled===undefined path (canonical predicate covers 7410/bearer/URL-less-remote); a renamed {type:'http'} with a non-token header still defaults to 7410
+    if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped) && (strippedUrl !== undefined || tokenStrippedNames.has(name) || input.substrateEnabled !== undefined)) { // F-2: URL-less explicit-remote entries are evicted only on a defined substrateEnabled path or after token stripping — on the undefined path a legitimate default/alternate-field entry is kept (no evidence the client defaults it to 7410)
       delete configured[name];
     }
     } catch { delete configured[name]; } // F-7 fail-closed on throwing getters

@@ -310,12 +310,12 @@ export function isLoopbackHost(rawHost: string): boolean {
   if (h.startsWith("[")) h = h.slice(1, h.endsWith("]") ? -1 : undefined);
   h = h.replace(/\.+$/, "");
   if (h === "localhost" || h.endsWith(".localhost")) return true;
-  if (/^127\.\d+\.\d+\.\d+$/.test(h) || h === "127.1" || h === "2130706433" || h === "0x7f000001")
+  if (h === "127.0.0.1" || h === "127.1" || h === "2130706433" || h === "0x7f000001")
     return true;
   if (h === "::1" || h === "0:0:0:0:0:0:0:1") return true;
   if (
     /^(?:0*:){5}ffff:(?:127\.0\.0\.1|7f00:0*1)$/.test(h) ||
-    /^::ffff:(?:127\.\d+\.\d+\.\d+|7f00:0*1)$/.test(h)
+    /^::ffff:(?:127\.0\.0\.1|7f00:0*1)$/.test(h)
   )
     return true;
   return false;

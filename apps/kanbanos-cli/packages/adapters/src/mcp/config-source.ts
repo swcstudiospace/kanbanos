@@ -108,7 +108,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // so instances stay `instanceof` the original constructor (the cloned
         // own fields shadow, detaching caller mutation of those fields).
         const clonedProtoObj = cloneSnapshotWithFallback(protoDesc.value, seen);
-        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, protoDesc.value as object); } catch { /* keep cloned shape */ } // F-6 (round2): parent on the ORIGINAL prototype object so instances stay `instanceof` the original constructor (own shadowed props above/below win); severing to Object.prototype broke instanceof
+        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, Object.prototype); } catch { /* keep cloned shape */ } // F-3: sever from the live original prototype so post-clone additions/mutations cannot leak into the pristine clone
         // F-3: shadow ancestor-prototype own props (closest wins) so later
         // grandparent mutation cannot leak through the original-prototype parent.
         try {
@@ -195,7 +195,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
               } catch { /* keep cloned-proto shape for this key */ }
             }
           }
-          Object.setPrototypeOf(clonedProto, proto); // parent on the original prototype so instanceof Map/Set/Date survives; all clone-time chain props shadowed above
+          Object.setPrototypeOf(clonedProto, Object.prototype); // F-3: sever from live original prototype; clone-time chain props shadowed above
           Object.setPrototypeOf(out, clonedProto);
         } catch { try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } }
         return out;
@@ -287,8 +287,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // Object.create(proto) copy loses internal slots and #private brands
       // and throws TypeError on normal method/private access. Keep the
       // original by reference so restored values behave like the original.
-      seen.set(value, value);
-      return value;
+      // F-3: fall through to the detached copy below — never keep the live original by reference in a pristine clone
     }
     // F-5: detached copy parented on a cloned intermediate prototype
     // (every chain level shadowed), never the live original prototype.
@@ -303,7 +302,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         } catch { /* keep cloned-proto shape for this key */ }
       }
     }
-    try { Object.setPrototypeOf(clonedProto, proto); } catch { /* keep cloned-proto shape */ } // F-2: parent on the original prototype (like the builtin branch) so instanceof/constructor survive; cloned shadows above win over the live chain
+    try { Object.setPrototypeOf(clonedProto, Object.prototype); } catch { /* keep cloned-proto shape */ } // F-3: sever from live original prototype so later additions cannot leak into the pristine clone
     const detached: Record<string, unknown> = Object.create(clonedProto) as Record<string, unknown>;
     seen.set(value, detached);
     for (const k of Reflect.ownKeys(value)) {
@@ -412,7 +411,7 @@ function deepFingerprint(value: unknown): string | null {
   // after adoption) must never yield a stable/null fingerprint callers treat
   // as "unchanged" — return a unique sentinel hash so every comparison
   // mismatches and the fast path fails closed to a full refresh/restore.
-  try { return createHash("sha256").update(fp(value)).digest("hex"); } catch { return `#unfingerprintable:${++fpRefSeq}`; } // F-56/F-4: unique sentinel per failed walk so every comparison mismatches (null baseline made fpMutated=false and served mutations as trusted)
+  try { return createHash("sha256").update(fp(value)).digest("hex"); } catch { return "#unfingerprintable"; } // F-8: stable sentinel — callers treat a sentinel/null baseline as never-proven (fpOk=false, fpMutated=true), never as equality
 }
 
 export interface McpConfigSourceRegistry {
@@ -675,7 +674,7 @@ function createConfigView(
           // mutation — require fingerprint stability too. F-19: record
           // the raw snapshot on this path when unset (restore paths keep
           // lastRawSnapshot pointing at prepare's mutated object).
-          const fpOk = currentFingerprint !== null && deepFingerprint(current) === currentFingerprint; // F-7: null baseline never proves unchanged — fall through to full refresh
+          const fpOk = currentFingerprint !== null && !currentFingerprint.startsWith("#unfingerprintable") && deepFingerprint(current) === currentFingerprint; // F-8: null/sentinel baseline never proves unchanged
           if (k === currentKey && fpOk) { if (lastRawSnapshot === undefined) lastRawSnapshot = current; return current; }
         }
       }
@@ -700,7 +699,7 @@ function createConfigView(
         try { mutatedKey = mcpConfigKey(current); } catch { mutatedKey = null; }
         // F-20: handler/prototype-only mutation leaves mutatedKey unchanged.
         const currentFp = deepFingerprint(current);
-        const fpMutated = currentFingerprint !== null && currentFp !== currentFingerprint;
+        const fpMutated = currentFingerprint === null || currentFingerprint.startsWith("#unfingerprintable") || currentFp === null || currentFp.startsWith("#unfingerprintable") || currentFp !== currentFingerprint; // F-8: null/sentinel baseline counts as mutated, never silently disables detection
         if (!fpMutated && (mutatedKey ?? "\u0000unkeyable") === currentKey) { lastRefreshFailureKey = undefined; } else if (fpMutated || (mutatedKey ?? "\u0000unkeyable") !== currentKey) {
           let handled = false;
           try {
@@ -715,7 +714,7 @@ function createConfigView(
               // (currentKey stays the pristine key; lastRawSnapshot=fresh
               // keeps later reads on the pristine clone).
               const freshFp = deepFingerprint(fresh);
-              if (freshKey === mutatedKey && (currentFp === null || currentFp.startsWith("#unfingerprintable:") || freshFp === null || freshFp.startsWith("#unfingerprintable:") || freshFp === currentFp)) { // F-4: unfingerprintable (sentinel) never proves equality — restore pristine
+              if (freshKey === mutatedKey && (currentFp === null || currentFp.startsWith("#unfingerprintable") || freshFp === null || freshFp.startsWith("#unfingerprintable") || freshFp === currentFp)) { // F-8: sentinel never proves equality — restore pristine
                 let restored: typeof current | undefined;
                 try { restored = pristineClone !== undefined ? stableSnapshotClone(pristineClone) : undefined; } catch { restored = undefined; }
                 if (restored !== undefined) {
@@ -783,7 +782,7 @@ function createConfigView(
       try { curJsonKey = mcpConfigKey(current); } catch { curJsonKey = null; }
       const curFpElse = deepFingerprint(current);
       const nextFpElse = deepFingerprint(next);
-      const driftedElse = (curJsonKey === null || curJsonKey !== currentKey) || (currentFingerprint !== null && curFpElse !== currentFingerprint);
+      const driftedElse = (curJsonKey === null || curJsonKey !== currentKey) || currentFingerprint === null || currentFingerprint.startsWith("#unfingerprintable") || curFpElse === null || curFpElse.startsWith("#unfingerprintable") || curFpElse !== currentFingerprint; // F-8: null/sentinel baseline is drifted, never unchanged
       const nextDriftedElse = nextFpElse !== currentFingerprint; // F-2: a fresh handler-only swap (same JSON key, untouched current) must still be adopted
       if (driftedElse && curJsonKey !== null && curJsonKey === nextKey && curFpElse !== null && nextFpElse === curFpElse && pristineClone !== undefined) {
         let restoredElse: typeof current | undefined;

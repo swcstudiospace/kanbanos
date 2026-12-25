@@ -864,7 +864,7 @@ export class PhoenixSupervisor {
     const header = bearer.authorizationHeader();
     assertBinaryArgsClean(this.#binaryArgs, header?.slice("Bearer ".length));
     // binaryPath: screen only for actual bearer material/fragments (screenMarkers=false) — marker substrings in dir/file names (…/token-server, …/auth-helper) are legitimate.
-    assertBinaryArgsClean([this.#binaryPath], header?.slice("Bearer ".length), true); // F-10: screen markers in binaryPath too, not only bearer windows
+    assertBinaryArgsClean([this.#binaryPath], header?.slice("Bearer ".length), false); // F-6: path screened only for an actual bearer value, never marker substrings in legitimate paths
     const generation = this.#lifecycleGeneration;
     const child = spawn(this.#binaryPath, [...this.#binaryArgs], {
       env: {
@@ -1253,6 +1253,7 @@ export class PhoenixSupervisor {
       // to the pinned one, so no Authorization header leaves this process on a
       // swapped socket.
       const send = () => {
+        if (socket === undefined) socket = request.socket as Socket | undefined; // F-4: re-read pre-assigned socket if 'socket' event already fired
         if (sent || settled) return;
         // F-68: re-validate at send time — a timeout/destroy racing socket
         // assignment must not setHeader/end on a destroyed request.
