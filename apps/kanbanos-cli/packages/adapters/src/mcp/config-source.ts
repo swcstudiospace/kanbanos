@@ -92,7 +92,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // F-9: detach from Base.prototype — every clone-time prop is already
         // shadowed above, so post-clone additions to Base.prototype must not
         // leak into the pristine restore.
-        try { Object.setPrototypeOf(wrapper["prototype"] as object, Object.prototype); } catch { /* keep Base chain */ }
+        try { Object.setPrototypeOf(wrapper["prototype"] as object, baseProto); } catch { /* keep Base chain */ } // F-5: chain wrapper.prototype to Base.prototype so restored instances stay `instanceof` the original constructor and inherit later prototype methods; clone-time props remain shadowed above
       } catch { /* wrapper keeps Base prototype */ }
     } else {
       wrapper = function (this: unknown, ...args: unknown[]) { if (new.target) return Reflect.construct(src as unknown as new (...a: unknown[]) => object, args, new.target as unknown as new (...a: unknown[]) => object); return src.apply(this, args); } as unknown as Record<string, unknown>;
@@ -107,7 +107,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // so instances stay `instanceof` the original constructor (the cloned
         // own fields shadow, detaching caller mutation of those fields).
         const clonedProtoObj = cloneSnapshotWithFallback(protoDesc.value, seen);
-        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, Object.prototype); } catch { /* keep cloned shape */ } // F-9: detached; ancestor shadows below isolate post-clone mutation
+        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, protoDesc.value as object); } catch { /* keep cloned shape */ } // F-5: chain cloned prototype to the original prototype so `instanceof` the original constructor and later prototype methods survive; clone-time props remain shadowed above
         // F-3: shadow ancestor-prototype own props (closest wins) so later
         // grandparent mutation cannot leak through the original-prototype parent.
         try {

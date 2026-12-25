@@ -52,9 +52,16 @@ export const PHOENIX_PID_HEADER = "x-kanbanos-phoenix-pid";
  */
 export class BearerHandle {
   #token: string | null;
+  readonly #redacted: boolean;
 
-  private constructor(token: string | null) {
+  private constructor(token: string | null, redacted = false) {
     this.#token = token;
+    this.#redacted = redacted;
+  }
+
+  /** F-4: detached snapshot for record() — present() reflects liveness at snapshot time but never yields the token. */
+  static redacted(present: boolean): BearerHandle {
+    return new BearerHandle(present ? "" : null, true);
   }
 
   /** Fresh bearer: 32 bytes from the OS CSPRNG, base64url-encoded. Exists only in supervisor memory. */
@@ -74,7 +81,7 @@ export class BearerHandle {
 
   /** `Authorization` header value for the supervisor's own loopback calls, or null when revoked. */
   authorizationHeader(): string | null {
-    return this.#token === null ? null : `Bearer ${this.#token}`;
+    return this.#redacted || this.#token === null ? null : `Bearer ${this.#token}`; // F-4: redacted snapshots never yield material
   }
 
   /** Drops the token reference. A relaunch always generates a fresh bearer. */
@@ -501,7 +508,7 @@ export class PhoenixSupervisor {
       port: this.#port,
       portSource: this.#portSource,
       launchAttempts: this.#launchAttempts,
-      bearer: this.#bearer,
+      bearer: BearerHandle.redacted(this.#bearer.present()), // F-4: never hand out the live handle/token (or via authorizationHeader) through record()
     };
   }
 

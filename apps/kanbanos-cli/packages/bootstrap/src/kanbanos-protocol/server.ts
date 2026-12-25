@@ -457,7 +457,7 @@ export class KanbanOSProtocolAgentServer {
       // server kept by resolveEffectiveMcpConfiguration, so treating it as
       // still-built-in via hasLiveSubstrateMcpEntry would throw on every
       // trusted refresh forever.
-      const stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env) || hasLiveSubstrateMcpEntry(liveNow, this.context.deps.env); // F-8: URL-less connected projection under `substrate` must also prove absent
+      const stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env); // F-2: provably-only — URL-less projection under `substrate` is indistinguishable from a distinct-port user server (F-30), so hasLiveSubstrateMcpEntry must not be OR'd in or trusted refresh retries forever
       if (stillBuiltIn) throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`), { provablyLive: true as const });
       assertDisconnectProved();
     };

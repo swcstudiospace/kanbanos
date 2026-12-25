@@ -2475,7 +2475,7 @@ export async function runKanbanOSProtocolAgent(
             : narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv);
           appOptionsWithPerSessionRealmPlugin = { ...appOptions, realmPlugin: perSessionRealmPlugin };
         }
-        let liveSessionId: string | undefined = appOptions.sessionId; // F-10: known before createKanbanOSApp resolves; sessions created before assignment must not permanently read false
+        let liveSessionId: string | undefined = undefined; // F-1: fail closed until createdApp.sessionId is assigned below — caller-supplied appOptions.sessionId may be remapped by createKanbanOSApp and must not report another session's verified attach
         // F-1: audit per-session Realm disable attempts (merged telemetry+caller env) via the startup plugin seam, the per-session plugin, or the warn sink when neither exists.
         const perSessionWarn = (source: string, offHonoured: boolean): void =>
           logger.warn("Realm connector disable attempt (no Realm plugin registered)", {

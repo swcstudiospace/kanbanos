@@ -461,7 +461,7 @@ function substrateHttpRoundTrip(
         socket === undefined ||
         socket.destroyed ||
         req.destroyed ||
-        (socket.remoteAddress !== "127.0.0.1" && socket.remoteAddress !== "::ffff:127.0.0.1")
+        !isLoopbackHost(socket.remoteAddress ?? "") // F-3: accept every loopback spelling assertLoopbackHttpUrl accepts (localhost/::1 may resolve to ::1); isLoopbackHost("") is false so undefined fails closed
       ) {
         fail(new SubstrateUnverifiedResponderError());
         req.destroy();
