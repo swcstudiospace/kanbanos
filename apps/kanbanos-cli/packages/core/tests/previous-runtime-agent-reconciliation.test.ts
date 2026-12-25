@@ -744,4 +744,20 @@ describe("undelivered background notifications after restart", () => {
     await second.executeTurn("second turn");
     expect(requestText(requests.at(-1)!).match(/<task-id>task-held<\/task-id>/g)).toHaveLength(1);
   });
+
+  it("delivers them even when discarding an earlier user input fails", async () => {
+    const { store } = await storeWithAdmittedInputs([
+      { id: "typed", kind: "sendText", text: "queued before the crash" },
+      { id: "wake", kind: "backgroundNotification", text: RESULT },
+    ]);
+    store.settleSessionInput = async () => {
+      throw new Error("ledger unavailable");
+    };
+    const requests: ModelInputMessage[][] = [];
+
+    const runtime = buildRuntime(store, requests);
+    await runtime.resumeFromStore();
+    await runtime.executeTurn("first turn after crash");
+    expect(requestText(requests[0]!)).toContain("<task-id>task-held</task-id>");
+  });
 });

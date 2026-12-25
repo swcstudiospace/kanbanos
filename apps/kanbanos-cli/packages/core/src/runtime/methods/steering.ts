@@ -59,7 +59,6 @@ import {
   type RuntimeMessageEntry,
 } from "../../agent/message-history.js";
 import type { AgentRuntimeInternal } from "../internal.js";
-import type { TaskNotificationRuntimeCommand } from "../command-queue.js";
 import { heldBackgroundNotificationCommand } from "./background-notifications.js";
 
 function hasSteerInput(request: Pick<TurnSteerInput, "attachments" | "input" | "intent">): boolean {
@@ -1617,14 +1616,14 @@ export async function discardPersistedPendingSteerInputs(
     const queuedIds = new Set(
       this.runtimeCommandQueue.snapshot().map((command) => String(command.id)),
     );
-    const held: TaskNotificationRuntimeCommand[] = [];
+    // 先认领后台通知再结算用户输入：某条结算失败不能让通知错过本次运行。
+    this.heldBackgroundNotifications = admitted
+      .filter((record) => record.kind === "backgroundNotification" && !queuedIds.has(record.id))
+      .map((record) =>
+        heldBackgroundNotificationCommand(record, this.branchGeneration, traceContext),
+      );
     for (const record of admitted) {
-      if (record.kind === "backgroundNotification") {
-        if (!queuedIds.has(record.id)) {
-          held.push(heldBackgroundNotificationCommand(record, this.branchGeneration, traceContext));
-        }
-        continue;
-      }
+      if (record.kind === "backgroundNotification") continue;
       await this.sessionStore?.settleSessionInput?.({
         id: record.id,
         sessionID: this.sessionId,
@@ -1632,7 +1631,6 @@ export async function discardPersistedPendingSteerInputs(
         reason: "session_resumed",
       });
     }
-    this.heldBackgroundNotifications = held;
   } catch (error) {
     this.logger?.warn("Failed to sweep admitted session inputs on resume", {
       ...traceContextToLogContext(traceContext),
