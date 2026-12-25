@@ -230,7 +230,7 @@ export function hasLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveE
 export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveEnv): boolean {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return false;
   return Object.entries(live as Record<string, unknown>).some(([name, entry]) => {
-    if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && (name === "substrate" || has7410OrSubstrateBearer(entry, hostEnv))) return true; // F-4: URL-less pooled projection under `substrate` counts live
+    if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true; // F-7: URL-less connected under `substrate` alone proves nothing — a legitimate user substrate-named server must not wedge trusted verification
     // F-2: any-host 7410 (e.g. attacker.example:7410) is built-in for the
     // trusted path — canonical removal treats it as such because the host
     // may resolve to loopback, so a surviving direct-7410 entry of any

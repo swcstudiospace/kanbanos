@@ -500,13 +500,9 @@ export function resolveEffectiveMcpConfiguration(input: {
         const out: unknown[] = [];
         let changed = false;
         let lost = false;
-        let elementIndex = 0;
-        for (const item of value) {
-          // F-1: an accessor element must force a copy — returning the
-          // original array would let the getter be re-invoked later and
-          // yield a token reference after a clean first read.
+        for (let elementIndex = 0; elementIndex < value.length; elementIndex += 1) {
           const elementDesc = Object.getOwnPropertyDescriptor(value, String(elementIndex));
-          elementIndex += 1;
+          const item = elementDesc !== undefined && "value" in elementDesc ? elementDesc.value : undefined;
           if (elementDesc !== undefined && !("value" in elementDesc)) changed = true;
           const r = scrubValue(item, seen, inCredentialMap);
           if (!r.keep) { changed = true; lost = true; continue; }

@@ -223,10 +223,10 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           return copyOwn(withClonedProto(out));
         }
       } catch { /* failed builtin clone falls through to the usable original below */ }
-      // Object.create(proto) copies have no internal slots (methods throw
-      // incompatible-receiver, entries lost) — hand out the original.
-      seen.set(value, value);
-      return value;
+      const detachedBuiltin: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+      seen.set(value, detachedBuiltin);
+      for (const k of Reflect.ownKeys(value)) { const d = Object.getOwnPropertyDescriptor(value, k); try { if (d !== undefined && !("value" in d)) Object.defineProperty(detachedBuiltin, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true }); else Object.defineProperty(detachedBuiltin, k, { value: cloneSnapshotWithFallback(d?.value, seen), writable: true, enumerable: d?.enumerable ?? true, configurable: true }); } catch { /* keep shape */ } }
+      return detachedBuiltin;
     }
     // F-40: Object.create(proto) copies lose #private fields and internal
     // slots, so instances whose prototype carries accessors/methods (or a
@@ -282,9 +282,11 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         };
         if (value instanceof URL) { const out = new URL(value.href); seen.set(value, out); return copyOwnUrl(out); }
         if (value instanceof URLSearchParams) { const out = new URLSearchParams(value); seen.set(value, out); return copyOwnUrl(out); }
-      } catch { /* fall through to by-reference */ }
-      seen.set(value, value);
-      return value;
+      } catch { /* fall through to detached copy */ }
+      const detachedNative: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+      seen.set(value, detachedNative);
+      for (const k of Reflect.ownKeys(value)) { const d = Object.getOwnPropertyDescriptor(value, k); try { if (d !== undefined && !("value" in d)) Object.defineProperty(detachedNative, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true }); else Object.defineProperty(detachedNative, k, { value: cloneSnapshotWithFallback(d?.value, seen), writable: true, enumerable: d?.enumerable ?? true, configurable: true }); } catch { /* keep shape */ } }
+      return detachedNative;
     }
     // F-5: detached copy parented on a cloned intermediate prototype
     // (every chain level shadowed), never the live original prototype.
@@ -408,7 +410,7 @@ function deepFingerprint(value: unknown): string | null {
   // after adoption) must never yield a stable/null fingerprint callers treat
   // as "unchanged" — return a unique sentinel hash so every comparison
   // mismatches and the fast path fails closed to a full refresh/restore.
-  try { return createHash("sha256").update(fp(value)).digest("hex"); } catch { return createHash("sha256").update("fp-throw").digest("hex"); } // F-5: stable sentinel — a time/random sentinel mismatches every read and forces a full prepare per getSnapshot (DoS)
+  try { return createHash("sha256").update(fp(value)).digest("hex"); } catch { return null; } // F-1: null never proves unchanged — callers treat null baseline/current as mismatch and fail closed to full refresh/restore
 }
 
 export interface McpConfigSourceRegistry {
@@ -696,7 +698,7 @@ function createConfigView(
         try { mutatedKey = mcpConfigKey(current); } catch { mutatedKey = null; }
         // F-20: handler/prototype-only mutation leaves mutatedKey unchanged.
         const currentFp = deepFingerprint(current);
-        const fpMutated = currentFingerprint !== null && currentFp !== null && currentFp !== currentFingerprint;
+        const fpMutated = currentFingerprint !== null && currentFp !== currentFingerprint;
         if (!fpMutated && (mutatedKey ?? "\u0000unkeyable") === currentKey) { lastRefreshFailureKey = undefined; } else if (fpMutated || (mutatedKey ?? "\u0000unkeyable") !== currentKey) {
           let handled = false;
           try {
@@ -778,7 +780,7 @@ function createConfigView(
       try { curJsonKey = mcpConfigKey(current); } catch { curJsonKey = null; }
       const curFpElse = deepFingerprint(current);
       const nextFpElse = deepFingerprint(next);
-      const driftedElse = (curJsonKey === null || curJsonKey !== currentKey) || (currentFingerprint !== null && curFpElse !== null && curFpElse !== currentFingerprint);
+      const driftedElse = (curJsonKey === null || curJsonKey !== currentKey) || (currentFingerprint !== null && curFpElse !== currentFingerprint);
       const nextDriftedElse = nextFpElse !== currentFingerprint; // F-2: a fresh handler-only swap (same JSON key, untouched current) must still be adopted
       if (driftedElse && curJsonKey !== null && curJsonKey === nextKey && curFpElse !== null && nextFpElse === curFpElse && pristineClone !== undefined) {
         let restoredElse: typeof current | undefined;

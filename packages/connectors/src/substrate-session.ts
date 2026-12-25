@@ -329,7 +329,7 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // hash interpretation so an operator provisioning the natural bare-hex
   // SPKI fingerprint (no `sha256:` prefix) does not fail every attestation.
   // Trust still requires the presented key's SPKI digest to equal the pin.
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // F-1: bare 64-hex is ONLY the raw-key pin above — never also a hash pin (one value, one meaning)
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1] ?? (/^[0-9a-fA-F]{64}$/.test(fpTrim) ? fpTrim : undefined); // F-2: bare 64-hex is also tried as an SPKI SHA-256 hash pin (see F-5 comment above)
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
@@ -910,7 +910,7 @@ export class SubstrateSessionRegistry {
     // F-17: snapshot only the known primitive fields (single reads) — caller
     // mutation of the original object after acceptance cannot reach pending.
     const { requestId, targetSessionId, fromAgentId, message, fromAgentToken } = request;
-    record.pending.push(Object.freeze({ requestId, targetSessionId, fromAgentId, message, ...(fromAgentToken !== undefined ? { fromAgentToken } : {}) }));
+    record.pending.push(Object.freeze({ requestId, targetSessionId, fromAgentId, message, ...(fromAgentToken !== undefined ? { fromAgentToken } : {}), senderGeneration: senderRecord?.generation, targetGeneration: record.generation } as SteeringRequest)); // F-8: bind queued steering to intake incarnations
     return { status: "accepted", requestId: request.requestId };
   }
 
@@ -956,6 +956,9 @@ export class SubstrateSessionRegistry {
             createHash("sha256").update(request.fromAgentToken ?? "").digest(),
             createHash("sha256").update(sender.steeringToken ?? "").digest(),
           );
+        const queued = request as SteeringRequest & { senderGeneration?: number; targetGeneration?: number };
+        if (queued.targetGeneration !== undefined && queued.targetGeneration !== record.generation) return false; // F-8: target reused since intake
+        if (queued.senderGeneration !== undefined && queued.senderGeneration !== sender.generation) return false; // F-8: sender reused since intake — token match alone must not authenticate a new incarnation
         return tokenOk && (verifier === undefined || verifier(request));
       }
       const staleLocalSender = [...this.#sessions.values()].some(

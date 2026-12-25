@@ -213,7 +213,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       const entry = { value: out, nonPlain: false };
       seen.set(value, entry);
       let nonPlain = false;
-      for (const item of value) { try { const r = snapshotCallerInput(item, seen); out.push(r.value); nonPlain ||= r.nonPlain; } catch { out.push(undefined); nonPlain = true; } entry.nonPlain = nonPlain; }
+      for (let idx = 0; idx < value.length; idx += 1) { try { const d = Object.getOwnPropertyDescriptor(value, String(idx)); if (d === undefined) { out.length = idx + 1; nonPlain = true; } else if (!("value" in d)) throw new Error("accessor element"); else { const r = snapshotCallerInput(d.value, seen); out.push(r.value); nonPlain ||= r.nonPlain; } } catch { out.length = idx; out.push(undefined); nonPlain = true; } entry.nonPlain = nonPlain; }
       // F-5: copy extra own keys (non-index/symbol/non-enumerable) like object
       // keys and flag nonPlain — dropping them lost values downstream and let
       // later mutation serve a stale memo key computed on the stripped copy.
@@ -221,7 +221,8 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
         if (k === "length" || (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k))) continue;
         nonPlain = true; entry.nonPlain = true;
         const desc = Object.getOwnPropertyDescriptor(value, k);
-        const raw = desc !== undefined && "value" in desc ? desc.value : (value as unknown as Record<PropertyKey, unknown>)[k];
+        const raw = desc !== undefined && "value" in desc ? desc.value : undefined;
+        if (desc === undefined || !("value" in desc)) nonPlain = true;
         const r = snapshotCallerInput(raw, seen);
         Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
         nonPlain ||= r.nonPlain; entry.nonPlain = nonPlain;
@@ -253,8 +254,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       try {
         if (typeof k === "symbol") { nonPlain = true; entry.nonPlain = true; }
         desc = Object.getOwnPropertyDescriptor(value, k);
-        const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
-        if (desc === undefined || !("value" in desc)) nonPlain = true;
+        if (desc === undefined || !("value" in desc)) throw new Error("snapshotCallerInput: accessor/missing descriptor is not a single-read data value");
         const r = snapshotCallerInput(raw, seen);
         Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
         nonPlain ||= r.nonPlain;
@@ -342,7 +342,7 @@ export async function createAppMcpConfigurationSource(input: {
       // F-7: hash credential values — the raw key is retained long-lived in
       // prepareCache, so it must never embed raw secrets (rotation still
       // changes the hash and invalidates).
-      const substrateKey = createHash("sha256").update(JSON.stringify([substrateTokenValues, substrateAliasNames, Object.entries(substrateEnvMap).sort(([a], [b]) => (a < b ? -1 : 1)), Object.entries(process.env).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex"); // F-1/F-7: ALL entries of both scrub channels (authoritative + process.env)
+      const substrateKey = createHash("sha256").update(JSON.stringify([substrateTokenValues, substrateAliasNames])).digest("hex"); // F-4: token/alias-relevant entries only — unrelated env churn must not invalidate the memo on every read
       const computerUse = input.runtimeFeatures?.computerUse === true;
       const explicit = options.runtimeConfig?.mcp;
       // F-5: key every input by content (mcpConfigKey recomputed per read),

@@ -262,7 +262,7 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, sc
   if (bearer !== "") {
     for (const source of [bearer, ...encoded]) {
       const lower = source.toLowerCase();
-      for (let i = 0; i + 24 <= lower.length; i += 1) lowerWindows.push(lower.slice(i, i + 24));
+      for (let i = 0; i + 12 <= lower.length; i += 1) lowerWindows.push(lower.slice(i, i + 12)); // F-10: 12-char windows catch <24-char bearer fragments in argv/path
     }
   }
   for (const arg of args) {
@@ -342,11 +342,11 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, sc
     const alnum = (s: string) => s.replace(/[^a-z0-9]/gi, "").toLowerCase();
     const alnumNeedles = needles.map(alnum).filter((n) => n !== "");
     const alnumWindows: string[] = [];
-    for (const source of alnumNeedles) for (let i = 0; i + 24 <= source.length; i += 1) alnumWindows.push(source.slice(i, i + 24));
+    for (const source of alnumNeedles) for (let i = 0; i + 12 <= source.length; i += 1) alnumWindows.push(source.slice(i, i + 12));
     // F-14: reject any >=12-char fragment (already-computed fragments and
     // 12-char windows of the bearer alnum form) in joined alnum form — a
     // 23-char visible fragment with separators must not slip past 24-windows.
-    const alnumFragments = fragments.map(alnum).filter((n) => n.length >= 24); // F-7: >=24 only, never 12-char windows
+    const alnumFragments = fragments.map(alnum).filter((n) => n.length >= 12); // F-10: >=12 so short fragments in path/argv are rejected
     const joinedLower = joinedAlnum.toLowerCase();
     // F-46: 12-char windows over EVERY alnum needle form (raw bearer plus
     // base64/base64url/hex/reversed), not only the raw bearer — a 12–23-char
@@ -864,7 +864,7 @@ export class PhoenixSupervisor {
     const header = bearer.authorizationHeader();
     assertBinaryArgsClean(this.#binaryArgs, header?.slice("Bearer ".length));
     // binaryPath: screen only for actual bearer material/fragments (screenMarkers=false) — marker substrings in dir/file names (…/token-server, …/auth-helper) are legitimate.
-    assertBinaryArgsClean([this.#binaryPath], header?.slice("Bearer ".length), false);
+    assertBinaryArgsClean([this.#binaryPath], header?.slice("Bearer ".length), true); // F-10: screen markers in binaryPath too, not only bearer windows
     const generation = this.#lifecycleGeneration;
     const child = spawn(this.#binaryPath, [...this.#binaryArgs], {
       env: {
@@ -1015,9 +1015,7 @@ export class PhoenixSupervisor {
     // pidAlive re-runs ps/powershell on every check to re-verify start time
     // and zombie state (F-4) — kill(pid,0) alone passes zombies/reused pids.
     // Fail closed until the non-Linux pin is captured.
-    const statCache = new Map<number, { at: number; value: { state: string; startTime: string } | null }>();
-    const procStatUncached = (pid: number): { state: string; startTime: string } | null => {
-      if (process.platform !== "linux") { const hit = statCache.get(pid); if (hit !== undefined && Date.now() - hit.at < 500) return hit.value; } // F-15: ps/PowerShell spawnSync per check blocks the event loop; cache 500ms on non-Linux (Linux /proc read is cheap)
+    const procStatUncached = (pid: number): { state: string; startTime: string } | null => { // F-9: no cache — liveness must be re-verified synchronously at send time on every platform
       const compute = (): { state: string; startTime: string } | null => {
       try {
         if (process.platform === "linux") {
@@ -1048,9 +1046,7 @@ export class PhoenixSupervisor {
         return { state, startTime: rawStart };
       } catch { return null; }
       };
-      const result = compute();
-      if (process.platform !== "linux") statCache.set(pid, { at: Date.now(), value: result }); // F-15
-      return result;
+      return compute();
     };
     const pinnedChildPid = expectedChild.pid;
     let childStartTime = pinnedChildPid !== undefined ? procStatUncached(pinnedChildPid)?.startTime : undefined;
