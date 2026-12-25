@@ -1471,19 +1471,24 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
   it("F-14 (review): fallback system-tool resolver accepts only the canonical realpath-verified shape", () => {
     const id = (p: string) => p;
     const nodeC = "C:\\Program Files\\nodejs\\node.exe";
-    expect(fallbackWindowsWhereExePath({}, id, nodeC)).toBe("c:\\windows\\system32\\where.exe");
-    expect(fallbackWindowsComSpecPath({}, id, nodeC)).toBe("c:\\windows\\system32\\cmd.exe");
-    expect(fallbackWindowsComSpecPath({ ComSpec: "C:\\Temp\\evil\\cmd.exe" }, id, nodeC)).toBe(
+    const corroborated = { SystemRoot: "C:\\Windows", SystemDrive: "C:" };
+    // F-13 (review): no corroborated root trusts nothing (like the csc
+    // gate) — a planted <execPath-drive>:\Windows\System32\<tool> on a
+    // writable non-system drive must not be executed on spelling+realpath.
+    expect(fallbackWindowsWhereExePath({}, id, nodeC)).toBeNull();
+    expect(fallbackWindowsComSpecPath({}, id, "D:\\portable\\node.exe")).toBeNull();
+    expect(fallbackWindowsWhereExePath(corroborated, id, nodeC)).toBe("c:\\windows\\system32\\where.exe");
+    expect(fallbackWindowsComSpecPath(corroborated, id, nodeC)).toBe("c:\\windows\\system32\\cmd.exe");
+    expect(fallbackWindowsComSpecPath({ ...corroborated, ComSpec: "C:\\Temp\\evil\\cmd.exe" }, id, nodeC)).toBe(
       "c:\\windows\\system32\\cmd.exe",
     );
-    expect(fallbackWindowsComSpecPath({}, () => "C:\\Temp\\evil\\cmd.exe", nodeC)).toBeNull();
-    expect(fallbackWindowsComSpecPath({}, null as never, nodeC)).toBeNull();
-    // F-14 (review): drives come only from execPath — spoofed
-    // SystemDrive/ComSpec on another drive, and a driveless execPath with
-    // no hardcoded C: fallback, both fail closed.
+    expect(fallbackWindowsComSpecPath(corroborated, () => "C:\\Temp\\evil\\cmd.exe", nodeC)).toBeNull();
+    expect(fallbackWindowsComSpecPath(corroborated, null as never, nodeC)).toBeNull();
+    // F-14 (review): spoofed SystemDrive/ComSpec on another drive cannot
+    // move the anchor off the corroborated root.
     expect(
       fallbackWindowsComSpecPath(
-        { SystemDrive: "D:", ComSpec: "D:\\Windows\\System32\\cmd.exe" },
+        { SystemRoot: "C:\\Windows", SystemDrive: "C:", ComSpec: "D:\\Windows\\System32\\cmd.exe" },
         id,
         nodeC,
       ),

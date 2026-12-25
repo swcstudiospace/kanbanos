@@ -237,22 +237,16 @@ describe("process provider registry runtime", () => {
           // publish landing between poll and catch (or a shape regression
           // cleared by catch time) against a different snapshot than the
           // one that timed out, weakening the exact-revision contract.
-          const currentRevision = polledSnapshotRevision;
-          const mm = parseBuiltinRevision(currentRevision);
-          const currentMismatch = polledAccountMismatch;
           lastStaleSnapshotRevision = polledSnapshotRevision;
           lastStaleDiskRevision = lastIssuedRevision;
-          const expectedRev = lastIssuedRevision; // F-14: same pinned revision the final window uses
           // F-13/F-14 (this round): a present-but-unparseable CURRENT
           // revision is a genuine shape regression and FAILS HERE with
-          // the loop error as cause, instead of consuming the retry
-          // budget silently until the final window. A momentarily absent
-          // snapshot (currentRevision === undefined, mid-republish) is
-          // NOT fatal here even if the last poll recorded a revision —
-          // it is retried/caught up in the final window below; a caught-up
-          // account mismatch also fails here.
-          const snapRev = mm;
-          const snapMismatch = currentMismatch;
+          // the loop error as cause (via polledFatalKind below), instead
+          // of consuming the retry budget silently until the final
+          // window. A momentarily absent snapshot
+          // (polledSnapshotRevision === undefined, mid-republish) is
+          // NOT fatal here — it is retried/caught up in the final window
+          // below; a caught-up account mismatch also fails here.
           // F-16 (review): fatality comes from the last completely captured
           // poll (polledFatalKind, set inside assertObservedExact), not from
           // re-deriving it from possibly-reset polled vars in this catch.

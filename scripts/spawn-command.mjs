@@ -526,27 +526,26 @@ export function trustedWindowsComSpecPath(env = process.env, resolveRealPath = r
   return resolveTrustedWindowsSystemTool(env, "cmd.exe", resolveRealPath);
 }
 
-// F-14 (review round): stripped-CI fallback — when no corroborated system
-// root can be derived (SystemRoot/windir/SystemDrive absent or stripped),
-// every shell spawn previously threw instead of using the real system
-// tool. Fall back to the canonical <drive>:\Windows\System32|SysWOW64\<tool>
-// on the SystemDrive / execPath drive, but only when the injected resolver
-// (realpathSync in production) verifies it exists and the resolved path is
-// exactly that canonical admin-protected shape — a junction out of it, a
-// temp segment, or a %VAR% spelling fails closed (null).
+// F-14 (review round) + F-13 (review): stripped-CI fallback — like the
+// csc gate, no corroborated system root trusts nothing. Anchoring solely
+// to the execPath drive would execute a planted
+// <drive>:\Windows\System32\<tool> when node runs from a writable
+// non-system drive (canonical spelling + realpath equality are not
+// provenance there). Fall back only under the corroborated root
+// (resolveTrustedWindowsSystemRoot), on that root's drive/dir, when the
+// injected resolver (realpathSync in production) verifies the resolved
+// path is exactly <root>\System32|SysWOW64\<tool> — a junction out of
+// it, a temp segment, or a %VAR% spelling fails closed (null).
 export function fallbackWindowsSystemToolPath(env = process.env, resolveRealPath = realpathSync, fileName, execPath = process.execPath) {
   if (!resolveRealPath || typeof fileName !== "string") return null;
-  // F-14 (review): the drive is anchored ONLY to process.execPath — not to
-  // the single attacker-controllable env vars SystemDrive/ComSpec, and not
-  // to a hardcoded C:. A planted <drive>:\Windows\System32\<tool> named via
-  // a spoofed ComSpec/SystemDrive in a stripped env must never be accepted;
-  // `env` is retained for call-site compatibility but no longer consulted.
-  const drive = typeof execPath === "string" ? /^([a-zA-Z]:)/.exec(execPath)?.[1].toLowerCase() : null;
-  if (!drive) return null;
+  void execPath;
+  const root = resolveTrustedWindowsSystemRoot(env);
+  if (!root) return null;
   const candidates = [];
   for (const dir of ["System32", "SysWOW64"])
-    candidates.push(normalizeWindowsAbsolutePath(`${drive}\\Windows\\${dir}\\${fileName}`));
-  const shape = new RegExp(`^${drive}\\\\windows\\\\(?:system32|syswow64)\\\\${fileName.replace(".", "\\.")}$`, "i");
+    candidates.push(normalizeWindowsAbsolutePath(`${root}\\${dir}\\${fileName}`));
+  const rootEsc = root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const shape = new RegExp(`^${rootEsc}\\\\(?:system32|syswow64)\\\\${fileName.replace(".", "\\.")}$`, "i");
   for (const c of candidates.filter(Boolean)) {
     if (/[%!]/.test(c)) continue;
     const segs = c.slice(3).split("\\");
