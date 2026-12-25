@@ -652,6 +652,7 @@ function createConfigView(
       const curFpElse = deepFingerprint(current);
       const nextFpElse = deepFingerprint(next);
       const driftedElse = (curJsonKey === null || curJsonKey !== currentKey) || (currentFingerprint !== null && curFpElse !== null && curFpElse !== currentFingerprint);
+      const nextDriftedElse = nextFpElse !== currentFingerprint; // F-2: a fresh handler-only swap (same JSON key, untouched current) must still be adopted
       if (driftedElse && curJsonKey !== null && curJsonKey === nextKey && curFpElse !== null && nextFpElse === curFpElse && pristineClone !== undefined) {
         let restoredElse: typeof current | undefined;
         try { restoredElse = stableSnapshotClone(pristineClone); } catch { restoredElse = undefined; }
@@ -659,7 +660,7 @@ function createConfigView(
           current = restoredElse; syncFingerprint(); notifyGen += 1;
           if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
         }
-      } else if (nextKey !== currentKey || driftedElse) {
+      } else if (nextKey !== currentKey || driftedElse || nextDriftedElse) {
         try {
           logger?.debug("MCP configuration snapshot published", {
             serverNames: Object.keys(next.servers),

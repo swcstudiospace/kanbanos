@@ -605,6 +605,37 @@ it("F-20: handler-field-only mutation (prepareRevision) restores pristine withou
   }
 });
 
+it("F-2: fresh handler-only swap with same JSON fields is adopted via fingerprint drift", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-handler-swap-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  const handlerA = Object.assign(() => "a", { mode: "a" });
+  const handlerB = Object.assign(() => "b", { mode: "b" });
+  const snapA = { enabled: true, servers: { node_repl: { type: "stdio", command: "node", handler: handlerA } as never } };
+  const snapB = { enabled: true, servers: { node_repl: { type: "stdio", command: "node", handler: handlerB } as never } };
+  let rev = 0;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: () => (rev === 0 ? snapA : snapB) as never,
+    prepareRevision: () => String(rev),
+  });
+  try {
+    const first = source.getSnapshot() as unknown as { servers: Record<string, { handler: { mode: string } }> };
+    expect(first.servers.node_repl!.handler.mode).toBe("a");
+    rev = 1;
+    const next = source.getSnapshot() as unknown as { servers: Record<string, { handler: { mode: string } }> };
+    expect(next.servers.node_repl!.handler.mode).toBe("b");
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-20: handler-prototype-only mutation (prepareRevision) restores pristine without a JSON-visible change", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-handler-proto-only-"));
   const config = join(root, "config.json");

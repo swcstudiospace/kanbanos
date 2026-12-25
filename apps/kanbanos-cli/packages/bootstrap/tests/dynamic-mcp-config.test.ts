@@ -474,6 +474,7 @@ it("F-88: SUBSTRATE_TOKEN is deep-scrubbed from every entry shape and top-level 
   });
   expect(JSON.stringify(effective.configuredServers)).not.toMatch(/substrate_token/i);
   expect(effective.configuredServers["renamed"]).toMatchObject({ url: "http://127.0.0.1:7410/", env: { KEEP: "1" } });
+  expect((effective.configuredServers["renamed"] as unknown as { headers: unknown }).headers).toEqual([{ name: "x-keep", value: "1" }]);
 });
 
 it("F-97: renamed 7410 entry is evicted on toggle-off and url-less token-bearing survivor is stripped", () => {

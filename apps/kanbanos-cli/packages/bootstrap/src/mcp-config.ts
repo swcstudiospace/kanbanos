@@ -359,8 +359,8 @@ export function resolveEffectiveMcpConfiguration(input: {
   // F-3: union host + process env (values and alias names) — never a single
   // `??` winner, so a bearer bearing either channel's token is scrubbed.
   const substrateEnvMap = substrateEnvSupplied ? { ...input.substrateEnv } : { ...process.env };
-  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
-  const substrateAliasNames = Object.entries(substrateEnvMap).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k);
+  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
+  const substrateAliasNames = [...new Set([...Object.entries(substrateEnvMap), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k))];
   // F-10: encoded forms of the token (base64/base64url/hex/url-encoded) count
   // as references; alias names count only as $NAME/${NAME} expansions or
   // whole-identifier words of reasonable length (never bare substrings, so a
@@ -476,7 +476,7 @@ export function resolveEffectiveMcpConfiguration(input: {
           // single-element tuple to the client.
           if (Array.isArray(item) && item.length >= 2 && typeof item[0] === "string" && Array.isArray(r.value) && r.value.length < item.length) { changed = true; continue; }
           // headers/env pair whose value leaf was scrubbed: drop the pair.
-          if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && ((("name" in (item as Record<string, unknown>)) || ("key" in (item as Record<string, unknown>))) && (("value" in (item as Record<string, unknown>)) || ("val" in (item as Record<string, unknown>)))) || (r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))))) { changed = true; continue; }
+          if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && ((("name" in (item as Record<string, unknown>)) || ("key" in (item as Record<string, unknown>))) && (("value" in (item as Record<string, unknown>)) || ("val" in (item as Record<string, unknown>)))) || (r.lost && r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))))) { changed = true; continue; }
           out.push(r.value);
           changed ||= r.changed;
         }
