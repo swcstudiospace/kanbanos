@@ -34,7 +34,7 @@ export interface McpConfigurationSourceOptions extends McpConfigurationLoaderOpt
    * is unchanged and the loaded entry reference is unchanged, getSnapshot
    * serves the current snapshot without re-running prepare. Absent means
    * prepare re-runs on every read (legacy live-flip behaviour). */
-  prepareRevision?: () => string;
+  prepareRevision?: (servers?: Record<string, McpServerConfig>, pluginServers?: Record<string, McpServerConfig>, enabled?: boolean) => string;
 }
 
 /** F-1/F-5: clone for pristine restore points. structuredClone throws when the
@@ -268,7 +268,8 @@ function createConfigView(
   let revisionInit = false;
   const readRevision = (): string | undefined => {
     if (!prepareRevision) return undefined;
-    try { return prepareRevision(); } catch { return undefined; }
+    // F-3: pass loader-owned maps so in-place mutation under the same loaded reference changes the revision (fast path must not serve stale).
+    try { const loaded = entry.current(); return prepareRevision(loaded.configuration.servers, loaded.pluginServers, loaded.configuration.enabled); } catch { return undefined; }
   };
   try { lastLoaded = entry.current(); } catch { lastLoaded = undefined; }
   lastRevision = readRevision();
@@ -392,7 +393,7 @@ function createConfigView(
         // fresh snapshot() and adopt it, instead of serving the mutation forever.
         let mutatedKey: string | null = null;
         try { mutatedKey = mcpConfigKey(current); } catch { mutatedKey = null; }
-        if (mutatedKey === currentKey) { lastRefreshFailureKey = undefined; } else if (mutatedKey !== currentKey) {
+        if ((mutatedKey ?? "\u0000unkeyable") === currentKey) { lastRefreshFailureKey = undefined; } else if ((mutatedKey ?? "\u0000unkeyable") !== currentKey) {
           let handled = false;
           try {
             const fresh = snapshot();
@@ -455,6 +456,9 @@ function createConfigView(
             } else if (mutatedKey !== null) {
               // No restore possible: adopt the current content key without notifying. Keeping lastRawSnapshot=next makes the next read return stably instead of queueing a notification per read (unbounded microtask loop).
               currentKey = mutatedKey;
+            } else {
+              // F-6: unkeyable mutated content (mutatedKey===null) with no pristine clone — adopt sentinel so subsequent reads take the stable branch instead of re-running prepare+snapshot() per read.
+              currentKey = "\u0000unkeyable";
             }
           } else { lastRefreshFailureKey = undefined; }
         }

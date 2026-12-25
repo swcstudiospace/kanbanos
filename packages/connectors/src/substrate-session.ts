@@ -304,7 +304,8 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // presented key: accept it only when its SHA-256 (raw/SPKI both tried)
   // equals the pin, then verify the signature with that bound key.
   const fpTrim = fingerprint?.trim() ?? "";
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
+  // F-2: bare 64-hex is also accepted as a hash pin (in addition to the raw-key interpretation in pinnedEd25519Key): the presented key is trusted only when its digest equals the pin.
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1] ?? (/^[0-9a-fA-F]{64}$/.test(fpTrim) ? fpTrim : undefined);
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
@@ -424,13 +425,25 @@ function substrateHttpRoundTrip(
     req.on("error", fail);
     const send = () => {
       if (sent || settled) return;
-      if (req.destroyed || (socket !== undefined && socket.destroyed)) { fail(new SubstrateUnverifiedResponderError()); return; }
-      sent = true;
-      if (expectedSocket !== undefined && (socket !== expectedSocket || socket?.destroyed)) {
+      // F-1: validate on EVERY request (incl. fresh dial / queueMicrotask path,
+      // before sent=true or any header write): socket must exist, be alive,
+      // and be a loopback peer — undefined remoteAddress is not proof.
+      if (
+        socket === undefined ||
+        socket.destroyed ||
+        req.destroyed ||
+        (socket.remoteAddress !== "127.0.0.1" && socket.remoteAddress !== "::ffff:127.0.0.1")
+      ) {
         fail(new SubstrateUnverifiedResponderError());
         req.destroy();
         return;
       }
+      if (expectedSocket !== undefined && socket !== expectedSocket) {
+        fail(new SubstrateUnverifiedResponderError());
+        req.destroy();
+        return;
+      }
+      sent = true;
       for (const [key, value] of Object.entries(deferredHeaders)) req.setHeader(key, value);
       if (init.body !== undefined) req.write(init.body);
       req.end();

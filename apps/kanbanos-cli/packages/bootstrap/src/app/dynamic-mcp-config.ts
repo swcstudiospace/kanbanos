@@ -202,7 +202,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       const entry = { value: out, nonPlain: false };
       seen.set(value, entry);
       let nonPlain = false;
-      for (const item of value) { const r = snapshotCallerInput(item, seen); out.push(r.value); nonPlain ||= r.nonPlain; entry.nonPlain = nonPlain; }
+      for (const item of value) { try { const r = snapshotCallerInput(item, seen); out.push(r.value); nonPlain ||= r.nonPlain; } catch { out.push(undefined); nonPlain = true; } entry.nonPlain = nonPlain; }
       // F-5: copy extra own keys (non-index/symbol/non-enumerable) like object
       // keys and flag nonPlain — dropping them lost values downstream and let
       // later mutation serve a stale memo key computed on the stripped copy.
@@ -227,17 +227,20 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       // F-5: preserve enumerability (and copy symbol keys, flagged nonPlain
       // for memo purposes) — forcing enumerable:true exposed deliberately
       // non-enumerable fields in mcpConfigKey/JSON and the handed-out copy.
-      if (typeof k === "symbol") { nonPlain = true; entry.nonPlain = true; }
-      const desc = Object.getOwnPropertyDescriptor(value, k);
-      const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
-      if (desc === undefined || !("value" in desc)) nonPlain = true;
-      const r = snapshotCallerInput(raw, seen);
-      Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
-      nonPlain ||= r.nonPlain;
+      // F-4: a throwing getter on one property must not drop the whole subtree — preserve siblings, flag nonPlain (memo bypass; structural failures still throw below).
+      try {
+        if (typeof k === "symbol") { nonPlain = true; entry.nonPlain = true; }
+        const desc = Object.getOwnPropertyDescriptor(value, k);
+        const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
+        if (desc === undefined || !("value" in desc)) nonPlain = true;
+        const r = snapshotCallerInput(raw, seen);
+        Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+        nonPlain ||= r.nonPlain;
+      } catch { nonPlain = true; }
       entry.nonPlain = nonPlain;
     }
     return { value: out, nonPlain };
-  } catch { return { value: Array.isArray(value) ? [] : {}, nonPlain: true }; }
+  } catch (error) { throw error; } // F-4: structural snapshot failures fail the read instead of silently returning an empty subtree
 }
 
 export async function createAppMcpConfigurationSource(input: {
@@ -385,7 +388,8 @@ export async function createAppMcpConfigurationSource(input: {
       // on miss only); mutating per read broke entry identity for holders.
       return { ...mcp, servers, trustedOfficialCuaServerNames: [...mcp.trustedOfficialCuaServerNames] };
     },
-    prepareRevision() {
+    // F-3: revision must also cover loader-owned servers/pluginServers (+enabled) — they can mutate/reload in place under the same loaded reference.
+    prepareRevision(servers?: Record<string, McpServerConfig>, pluginServers?: Record<string, McpServerConfig>, enabled?: boolean) {
       const substrateEnabled =
         typeof options.substrateEnabled === "function"
           ? options.substrateEnabled()
@@ -414,7 +418,7 @@ export async function createAppMcpConfigurationSource(input: {
         // mcpConfigKey/fingerprint/ids may embed a literal bearer value.
         return createHash("sha256").update(`${key}|${ids}|${deep}`).digest("hex");
       };
-      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), envParts.toSorted(), revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers)]); // F-7: hashed token values only
+      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), envParts.toSorted(), revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers), enabled ?? null, revOf(servers), revOf(pluginServers)]); // F-7: hashed token values only; F-3: loader-owned maps included
     },
   };
   // 同一进程内输入相同的会话共用一组 watcher 与读盘结果；prepare 仍按会话执行。

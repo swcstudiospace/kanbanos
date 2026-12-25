@@ -440,7 +440,8 @@ export class PhoenixSupervisor {
       throw new Error(`phoenix preferred port must be an integer in 1-65535, got ${preferredPort}`);
     }
     this.#binaryPath = options.binaryPath;
-    this.#binaryArgs = options.binaryArgs ?? [];
+    // F-5: copy (and freeze) so external mutation after construction cannot bypass construction-time screening.
+    this.#binaryArgs = Object.freeze([...(options.binaryArgs ?? [])]);
     assertBinaryArgsClean(this.#binaryArgs);
     this.#preferredPort = preferredPort;
     this.#readyTimeoutMs = options.readyTimeoutMs ?? PHOENIX_READY_TIMEOUT_MS;
