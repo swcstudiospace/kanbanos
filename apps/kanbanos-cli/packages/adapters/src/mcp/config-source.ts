@@ -347,17 +347,13 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
     // copied back afterwards (original public fields restored) — so
     // #private methods keep working on restored copies while public-field
     // mutation of a handed-out copy cannot poison the pristine point.
-    // F-32: a facade receiver's proto chain contains a cloned prototype
-    // absent from the pristine value's chain; a borrowed receiver (another
-    // instance, a plain object, undefined) does not — dynamic-this calls
-    // on such receivers must run on the receiver itself, not the original.
-    const valueProtoChain = new Set<object>();
-    for (let p: object | null = Object.getPrototypeOf(value); p !== null; p = Object.getPrototypeOf(p)) valueProtoChain.add(p);
-    const isFacadeReceiver = (recv: unknown): boolean => {
-      if (recv === null || (typeof recv !== "object" && typeof recv !== "function") || recv === value) return false;
-      for (let p: object | null = Object.getPrototypeOf(recv as object); p !== null; p = Object.getPrototypeOf(p)) if (!valueProtoChain.has(p)) return true;
-      return false;
-    };
+    // F-39: facade detection is identity against the actual detached object
+    // created for this value (assigned below), never a prototype-chain
+    // heuristic — a subclass instance or Object.create(customProto)
+    // borrower has chain entries absent from value's chain yet must run
+    // on the receiver itself, honoring its overrides/private state.
+    let facadeObject: object | null = null;
+    const isFacadeReceiver = (recv: unknown): boolean => facadeObject !== null && recv === facadeObject;
     const callOnOriginal = (recv: unknown, call: () => unknown): unknown => {
       if (recv === null || (typeof recv !== "object" && typeof recv !== "function") || recv === value) return call();
       const recvObj = recv as Record<PropertyKey, unknown>;
@@ -373,29 +369,156 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
       // F-30: remap `value` wherever it appears in the result — direct
       // return, direct field, nested in containers ({self:this}, [this]),
       // Map/Set entries — so the caller never receives the pristine original.
-      const mapResult = (r: unknown, seen = new Set<object>()): unknown => {
+      // F-40: remap `value` everywhere it can surface — writable data (in
+      // place), non-writable/configurable data (redefined), frozen data
+      // (shallow copy, frozen restored), accessors and #private-backed
+      // members (proxy surrogate: getters/methods run on the target so
+      // private brands hold, and every returned value is remapped), and
+      // closures (wrapped so a captured original maps to the facade).
+      const mappedCache = new Map<object, unknown>();
+      const containsValue = (root: unknown, seenC = new Set<object>()): boolean => {
+        if (root === value) return true;
+        if (root === null || (typeof root !== "object" && typeof root !== "function")) return false;
+        const o = root as object;
+        if (seenC.has(o)) return false;
+        seenC.add(o);
+        try {
+          if (root instanceof Map) { for (const [k, v] of root) if (containsValue(k, seenC) || containsValue(v, seenC)) return true; }
+          else if (root instanceof Set) { for (const v of root) if (containsValue(v, seenC)) return true; }
+          if (typeof root === "function") return false;
+          for (const k of Reflect.ownKeys(o)) { const d = Object.getOwnPropertyDescriptor(o, k); if (d !== undefined && "value" in d && containsValue(d.value, seenC)) return true; }
+        } catch { return false; }
+        return false;
+      };
+      const hasPrivateBrandFor = (root: object): boolean => {
+        try {
+          const ctor = (Object.getPrototypeOf(root) as { constructor?: unknown } | null)?.constructor;
+          if (srcHasPrivate(ctor)) return true;
+          for (let p: object | null = Object.getPrototypeOf(root); p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+            for (const k of Reflect.ownKeys(p)) { const d = Object.getOwnPropertyDescriptor(p, k); if (d === undefined) continue; if ("value" in d && srcHasPrivate(d.value)) return true; if (d.get !== undefined && srcHasPrivate(d.get)) return true; if (d.set !== undefined && srcHasPrivate(d.set)) return true; }
+          }
+          for (const k of Reflect.ownKeys(root)) { const d = Object.getOwnPropertyDescriptor(root, k); if (d === undefined) continue; if ("value" in d && srcHasPrivate(d.value)) return true; if (d.get !== undefined && srcHasPrivate(d.get)) return true; if (d.set !== undefined && srcHasPrivate(d.set)) return true; }
+        } catch { return false; }
+        return false;
+      };
+      type IterResult2 = { done?: boolean; value?: unknown };
+      const mapResult = (r: unknown): unknown => {
         if (r === value) return recvObj;
         if (r === null || (typeof r !== "object" && typeof r !== "function")) return r;
         const ro = r as object;
-        if (seen.has(ro)) return r;
-        seen.add(ro);
+        const hit = mappedCache.get(ro);
+        if (hit !== undefined) return hit;
+        if (typeof r === "function") {
+          const fn = r as (this: unknown, ...args: unknown[]) => unknown;
+          const wrapped = function (this: unknown, ...args: unknown[]) { return mapResult(Reflect.apply(fn, this === value ? recvObj : this, args)); } as unknown as (...a: unknown[]) => unknown;
+          mappedCache.set(ro, wrapped);
+          try { for (const k of Reflect.ownKeys(ro)) { if (k === "length" || k === "name" || k === "prototype") continue; const d = Object.getOwnPropertyDescriptor(ro, k); if (d !== undefined && "value" in d) { try { Object.defineProperty(wrapped, k, { value: mapResult(d.value), writable: true, enumerable: d.enumerable, configurable: true }); } catch { /* keep fn shape */ } } } } catch { /* keep fn shape */ }
+          return wrapped;
+        }
+        // Nested iterators/thenables (e.g. from a closure): map every
+        // yielded/resolved value so the original never surfaces.
         try {
-          if (Array.isArray(r)) { for (let i = 0; i < r.length; i += 1) (r as unknown[])[i] = mapResult(r[i], seen); }
-          else if (r instanceof Map) { for (const [k, v] of [...r.entries()]) { const nk = mapResult(k, seen); const nv = mapResult(v, seen); if (nk !== k || nv !== v) { r.delete(k); r.set(nk, nv); } } }
-          else if (r instanceof Set) { for (const v of [...r.values()]) { const nv = mapResult(v, seen); if (nv !== v) { r.delete(v); r.add(nv); } } }
-          else { for (const k of Reflect.ownKeys(r)) { const d = Object.getOwnPropertyDescriptor(r, k); if (d !== undefined && "value" in d && d.writable) { try { Object.defineProperty(r, k, { ...d, value: mapResult(d.value, seen) }); } catch { /* keep field */ } } } }
+          const cand = r as { next?: unknown; throw?: unknown; then?: unknown };
+          if (typeof cand.next === "function" && typeof cand.throw === "function") {
+            const syncSelf = typeof (ro as Record<symbol, unknown>)[Symbol.iterator] === "function" && ((ro as Record<symbol, unknown>)[Symbol.iterator] as (this: unknown) => unknown).call(ro) === ro;
+            const asyncSelf = typeof (ro as Record<symbol, unknown>)[Symbol.asyncIterator] === "function" && ((ro as Record<symbol, unknown>)[Symbol.asyncIterator] as (this: unknown) => unknown).call(ro) === ro;
+            if (syncSelf || asyncSelf) {
+              const src = r as { next: (v?: unknown) => IterResult2 | Promise<IterResult2>; throw: (e: unknown) => IterResult2 | Promise<IterResult2>; return?: (v?: unknown) => IterResult2 | Promise<IterResult2> };
+              const stepSync = (res: IterResult2): IterResult2 => ({ done: res.done === true, value: mapResult(res.value) });
+              const w: Record<PropertyKey, unknown> = {
+                next: (v?: unknown) => { const out = src.next(v); return out instanceof Promise ? out.then(stepSync) : stepSync(out as IterResult2); },
+                throw: (e: unknown) => { const out = src.throw(e); return out instanceof Promise ? out.then(stepSync) : stepSync(out as IterResult2); },
+                return: (v?: unknown) => { const out = typeof src.return === "function" ? src.return(v) : { done: true, value: v }; return out instanceof Promise ? out.then(stepSync) : stepSync(out as IterResult2); },
+              };
+              if (syncSelf) w[Symbol.iterator] = () => w;
+              if (asyncSelf) w[Symbol.asyncIterator] = () => w;
+              mappedCache.set(ro, w);
+              return w;
+            }
+          }
+          if (typeof cand.then === "function") { const wp = Promise.resolve(r as PromiseLike<unknown>).then((v) => mapResult(v)); mappedCache.set(ro, wp); return wp; }
+        } catch { /* fall through to structural remap */ }
+        try {
+          if (Array.isArray(r)) {
+            if (!Object.isFrozen(r)) {
+              mappedCache.set(ro, r);
+              for (let i = 0; i < r.length; i += 1) { try { (r as unknown[])[i] = mapResult(r[i]); } catch { /* keep element */ } }
+              for (const k of Reflect.ownKeys(r)) { if (k === "length" || (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k))) continue; const d = Object.getOwnPropertyDescriptor(r, k); if (d !== undefined && "value" in d && (d.writable || d.configurable)) { try { Object.defineProperty(r, k, { ...d, value: mapResult(d.value) }); } catch { /* keep field */ } } }
+              return r;
+            }
+            const copyArr: unknown[] = [];
+            mappedCache.set(ro, copyArr);
+            for (let i = 0; i < r.length; i += 1) copyArr.push(mapResult(r[i]));
+            for (const k of Reflect.ownKeys(r)) { if (k === "length" || (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k))) continue; const d = Object.getOwnPropertyDescriptor(r, k); if (d !== undefined && "value" in d) { try { Object.defineProperty(copyArr, k, { value: mapResult(d.value), writable: true, enumerable: d.enumerable, configurable: true }); } catch { /* keep field */ } } }
+            Object.freeze(copyArr);
+            return copyArr;
+          }
+          if (r instanceof Map) { mappedCache.set(ro, r); for (const [k, v] of [...r.entries()]) { const nk = mapResult(k); const nv = mapResult(v); if (nk !== k || nv !== v) { r.delete(k); r.set(nk, nv); } } }
+          else if (r instanceof Set) { mappedCache.set(ro, r); for (const v of [...r.values()]) { const nv = mapResult(v); if (nv !== v) { r.delete(v); r.add(nv); } } }
+          else {
+            const protoR = Object.getPrototypeOf(ro);
+            let hasOwnAccessor = false; let hasProtoAccessor = false; let frozenDataContains = false;
+            for (const k of Reflect.ownKeys(ro)) { const d = Object.getOwnPropertyDescriptor(ro, k); if (d === undefined) continue; if (!("value" in d)) hasOwnAccessor = true; else if (!d.writable && !d.configurable && containsValue(d.value)) frozenDataContains = true; }
+            for (let p: object | null = protoR; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) { for (const k of Reflect.ownKeys(p)) { const d = Object.getOwnPropertyDescriptor(p, k); if (d !== undefined && !("value" in d)) { hasProtoAccessor = true; break; } } if (hasProtoAccessor) break; }
+            const privateBrand = hasPrivateBrandFor(ro);
+            const builtinInternal = ro instanceof Date || ro instanceof RegExp || ro instanceof ArrayBuffer || ArrayBuffer.isView(ro) || (typeof URL !== "undefined" && ro instanceof URL) || (typeof URLSearchParams !== "undefined" && ro instanceof URLSearchParams);
+            if (frozenDataContains && !privateBrand && !builtinInternal) {
+              // Frozen data cannot be redefined and a proxy get trap may
+              // not substitute it (proxy invariant) — return a mapped
+              // shallow copy with the same frozen state.
+              const copy: Record<PropertyKey, unknown> = Object.create(protoR) as Record<PropertyKey, unknown>;
+              mappedCache.set(ro, copy);
+              for (const k of Reflect.ownKeys(ro)) { const d = Object.getOwnPropertyDescriptor(ro, k); if (d === undefined) continue; try { if ("value" in d) Object.defineProperty(copy, k, { value: mapResult(d.value), writable: d.writable, enumerable: d.enumerable, configurable: d.configurable }); else Object.defineProperty(copy, k, { enumerable: d.enumerable, configurable: d.configurable, get: d.get ? function (this: unknown) { return mapResult((d.get as (this: unknown) => unknown).call(this === ro ? copy : this)); } : undefined, set: d.set ? function (this: unknown, v: unknown) { (d.set as (this: unknown, v: unknown) => void).call(this === ro ? copy : this, v === value ? recvObj : v); } : undefined }); } catch { /* keep copy field */ } }
+              if (Object.isFrozen(ro)) Object.freeze(copy); else if (Object.isSealed(ro)) Object.seal(copy); else if (!Object.isExtensible(ro)) Object.preventExtensions(copy);
+              return copy;
+            }
+            if (privateBrand || hasOwnAccessor || hasProtoAccessor) {
+              const boundFns = new Map<PropertyKey, unknown>();
+              const proxy: object = new Proxy(ro, {
+                get(t, k) {
+                  const v = Reflect.get(t, k, t);
+                  if (typeof v === "function") {
+                    const bf = boundFns.get(k);
+                    if (bf !== undefined) return bf;
+                    const origFn = v as (this: unknown, ...args: unknown[]) => unknown;
+                    const bound = function (this: unknown, ...args: unknown[]) { return mapResult(Reflect.apply(origFn, t, args.map((a) => a === value ? recvObj : a))); } as unknown as (...a: unknown[]) => unknown;
+                    boundFns.set(k, bound);
+                    return bound;
+                  }
+                  return mapResult(v);
+                },
+                set(t, k, v) { return Reflect.set(t, k, v === value ? recvObj : v, t); },
+                defineProperty(t, k, d) { const nd: PropertyDescriptor = { ...d }; if ("value" in nd) nd.value = mapResult(nd.value); return Reflect.defineProperty(t, k, nd); },
+                getOwnPropertyDescriptor(t, k) {
+                  const d = Reflect.getOwnPropertyDescriptor(t, k);
+                  if (d === undefined) return undefined;
+                  if ("value" in d) return { ...d, value: mapResult(d.value) };
+                  const og = d.get; const os = d.set;
+                  return { ...d, get: og !== undefined ? function (this: unknown) { return mapResult(og.call(this === proxy ? t : this)); } : undefined, set: os !== undefined ? function (this: unknown, v: unknown) { os.call(this === proxy ? t : this, v === value ? recvObj : v); } : undefined };
+                },
+              });
+              mappedCache.set(ro, proxy);
+              return proxy;
+            }
+            mappedCache.set(ro, r);
+            for (const k of Reflect.ownKeys(ro)) { const d = Object.getOwnPropertyDescriptor(ro, k); if (d !== undefined && "value" in d && (d.writable || d.configurable)) { try { Object.defineProperty(r, k, { ...d, value: mapResult(d.value) }); } catch { /* keep field */ } } }
+            return r;
+          }
         } catch { /* keep result shape */ }
         return r;
       };
       let finished = false;
+      let isSynced = false; // F-41: original is pristine between generator segments
       const syncIn = (): void => {
         const curKeys = new Set<PropertyKey>(Reflect.ownKeys(recvObj));
         for (const k of curKeys) { const d = Object.getOwnPropertyDescriptor(recvObj, k); if (d !== undefined && "value" in d) { try { Object.defineProperty(value, k, { value: d.value, writable: true, enumerable: origOwn.get(k)?.enumerable ?? true, configurable: true }); } catch { /* keep original field */ } } }
         // F-23: a field deleted from the facade must be absent on the
         // original for the call, or the method reads the pristine value.
         for (const k of origOwn.keys()) if (!curKeys.has(k)) { try { delete (value as Record<PropertyKey, unknown>)[k]; } catch { /* keep original field */ } }
+        isSynced = true;
       };
       const syncOut = (): void => {
+        if (!isSynced) return; // F-41: between segments original is pristine; copying it back would clobber facade edits
         const afterKeys = new Set<PropertyKey>();
         for (const k of Reflect.ownKeys(value)) {
           const d = Object.getOwnPropertyDescriptor(value, k);
@@ -411,6 +534,7 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
       const restorePristine = (): void => {
         for (const k of Reflect.ownKeys(value)) if (!origOwn.has(k)) { try { delete (value as Record<PropertyKey, unknown>)[k]; } catch { /* keep added field */ } }
         for (const [k, d] of origOwn) { try { if (d !== undefined) Object.defineProperty(value, k, d); } catch { /* keep synced field */ } }
+        isSynced = false;
       };
       let sessionRef: FacadeSession | undefined;
       // F-29: between generator steps (and after a yielded segment) copy
@@ -489,8 +613,8 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
           if (typeof r.next === "function" && typeof r.throw === "function") {
             const syncIter = typeof r[Symbol.iterator] === "function" ? r[Symbol.iterator] : undefined;
             const asyncIter = typeof r[Symbol.asyncIterator] === "function" ? r[Symbol.asyncIterator] : undefined;
-            if (syncIter !== undefined && (syncIter.call(result) as unknown) === result) return wrapSyncGen(r);
-            if (asyncIter !== undefined && (asyncIter.call(result) as unknown) === result) return wrapAsyncGen(r);
+            if (syncIter !== undefined && (syncIter.call(result) as unknown) === result) { const w = wrapSyncGen(r); afterSegment(); return w; } // F-41: body not yet run — restore pristine now so an abandoned generator leaves the original clean (next() re-syncs)
+            if (asyncIter !== undefined && (asyncIter.call(result) as unknown) === result) { const w = wrapAsyncGen(r); afterSegment(); return w; } // F-41: same for async generators
           }
           if (typeof (result as { then?: unknown }).then === "function") {
             return Promise.resolve(result as PromiseLike<unknown>).then((v) => { finish(); return mapResult(v); }, (e: unknown) => { finish(); throw e; });
@@ -605,6 +729,7 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
       }
     }
     const detached: Record<string, unknown> = Object.create(clonedProto) as Record<string, unknown>;
+    facadeObject = detached; // F-39: identity for isFacadeReceiver
     seen.set(value, detached);
     for (const k of Reflect.ownKeys(value)) {
       // F-6: symbol-keyed state is copied, not silently dropped

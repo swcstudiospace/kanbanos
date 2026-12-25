@@ -985,6 +985,11 @@ it("F-1 (round3): restored class-instance handler with #private state still work
     constructor(mode: string) { ctorCalls += 1; this.#mode = mode; }
     reveal() { return this.#mode; }
     getMode() { return this.mode; }
+    makeFrozen() { return Object.freeze({ self: this }); }
+    makeGetter() { const self = this; return { get self() { return self; } }; }
+    makeWrapper() { class W { #s: unknown; constructor(s: unknown) { this.#s = s; } get() { return this.#s; } } return new W(this); }
+    makeClosure() { const self = this; return { getSelf: () => self }; }
+    *gen() { yield this.mode; }
   }
   const handler = new Handler("secret-pristine");
   const memoized = { enabled: true, servers: { node_repl: { type: "stdio", command: "node", handler } as never } };
@@ -1008,6 +1013,18 @@ it("F-1 (round3): restored class-instance handler with #private state still work
     expect(restored.servers.node_repl!.handler.getMode()).toBe("pristine"); // F-17: public fields are synced from the facade copy, not the mutated original
     expect(ctorCalls).toBe(1); // constructor side effects must not re-run per restore (no Reflect.construct)
     expect(restored.servers.extra).toBeUndefined();
+    // F-39/F-40/F-41: borrowed subclass receiver, frozen/getter/#private/closure results, abandoned generator
+    const h = restored.servers.node_repl!.handler as unknown as Handler & { makeFrozen(): { self: unknown }; makeGetter(): { self: unknown }; makeWrapper(): { get(): unknown }; makeClosure(): { getSelf(): unknown }; gen(): Generator<string> };
+    class Sub extends Handler { constructor() { super("sub-secret"); } }
+    expect(Reflect.apply(h.reveal, new Sub(), [])).toBe("sub-secret"); // borrowed receiver runs on itself, not the pristine original
+    expect(h.makeFrozen().self).toBe(h);
+    expect(h.makeGetter().self).toBe(h);
+    expect(h.makeWrapper().get()).toBe(h);
+    expect(h.makeClosure().getSelf()).toBe(h);
+    (h as { mode: string }).mode = "facade-mutated";
+    void h.gen(); // abandoned before any step
+    expect(handler.mode).toBe("pristine"); // F-41: original restored at generator creation, not left synced
+    expect(h.getMode()).toBe("facade-mutated");
   } finally {
     source.close();
     await rm(root, { recursive: true, force: true });

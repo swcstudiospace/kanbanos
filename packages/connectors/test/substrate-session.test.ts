@@ -1090,7 +1090,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     }
   });
 
-  it("F-3/F-36: bare raw-hex pin and sha256: hash pin attach, bare 64-hex digest pin is rejected; bare raw pin needs no public-key header", async () => {
+  it("F-3/F-42: bare raw-hex pin, sha256: hash pin, and bare 64-hex digest pin attach; bare raw pin needs no public-key header", async () => {
     for (const mode of ["bare", "sha256", "barehash"] as const) {
       let port = 0;
       const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -1131,7 +1131,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
           substrateUrl: () => `http://127.0.0.1:${port}/`,
         });
         await attachSession(registry, scheduler);
-        expect(registry.getStatus("s1")?.state).toBe(mode === "barehash" ? "needs-credentials" : "attached"); // F-36: bare digest pin has no valid single meaning — attestation fails closed
+        expect(registry.getStatus("s1")?.state).toBe("attached"); // F-42: bare 64-hex tried as raw key and as hash pin (spec §7) — legacy bare-SHA-256 deployments migrate without reprovisioning
       } finally {
         await new Promise<void>((r) => server.close(() => r()));
       }
