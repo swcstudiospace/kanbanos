@@ -1125,4 +1125,49 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it("F-1: port-less loopback URL attests against the dialled default port 80, not '127.0.0.1:'", async (ctx) => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
+    const fingerprint = `raw:${spki.subarray(-32).toString("hex")}`;
+    const server = createServer((req, res) => {
+      const nonce = req.headers["x-kanbanos-substrate-challenge"];
+      if (typeof nonce === "string") {
+        const expected = "127.0.0.1:80"; // genuine signer bound to port 80 (getsockname)
+        const payload = ["kanbanos-substrate-attestation/v1", nonce, expected, expected].map((f) => `${Buffer.byteLength(f, "utf8")}:${f}`).join("");
+        const proof = sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
+        res.writeHead(200, {
+          "x-kanbanos-substrate": "kanbanos-substrate",
+          "x-kanbanos-substrate-proof": proof,
+          "x-kanbanos-substrate-actual-endpoint": expected,
+          "x-kanbanos-substrate-public-key": spki.toString("base64url"),
+          "content-type": "application/json",
+        });
+        res.end("{}");
+        return;
+      }
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "x-kanbanos-substrate": "kanbanos-substrate", "content-type": "application/json" });
+        res.end(JSON.stringify({ agentId: "agent:s1" }));
+      });
+    });
+    const bound = await new Promise<boolean>((resolve) => {
+      server.once("error", () => resolve(false));
+      server.listen(80, "127.0.0.1", () => resolve(true));
+    });
+    if (!bound) { ctx.skip(); return; } // port 80 unavailable/unprivileged here: skip, never vacuous-pass
+    try {
+      const { registry, scheduler } = setup({
+        probe: undefined, // defaultProbe
+        register: undefined, // defaultRegister
+        serverKeyFingerprint: () => fingerprint,
+        substrateUrl: () => "http://127.0.0.1/", // port-less: dials 80
+      });
+      await attachSession(registry, scheduler);
+      expect(registry.getStatus("s1")?.state).toBe("attached");
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });

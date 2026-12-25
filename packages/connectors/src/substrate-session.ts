@@ -307,9 +307,13 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
 function expectedEndpointOf(parsed: URL): string {
   // Loopback aliases dial the normative 127.0.0.1 listener, whose
   // getsockname() reports 127.0.0.1; normalize aliases to it.
+  // A port-less (or default-port) URL parses with port "" but dials the
+  // scheme default (80 for http:, as in substrateHttpRoundTrip), so the
+  // expected endpoint must carry that port, not a bare trailing colon.
+  const port = parsed.port === "" ? (parsed.protocol === "https:" ? "443" : "80") : parsed.port;
   const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (isLoopbackHost(host)) return `127.0.0.1:${parsed.port}`;
-  return `${parsed.hostname}:${parsed.port}`;
+  if (isLoopbackHost(host)) return `127.0.0.1:${port}`;
+  return `${parsed.hostname}:${port}`;
 }
 function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, expectedEndpoint: string, fingerprint: string | undefined): boolean {
   // F-2: fail closed on the caller-supplied fingerprint channel only; never
