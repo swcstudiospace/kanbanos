@@ -137,7 +137,7 @@ const originalHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => { handlers.set(channel, handler); originalHandle(channel, handler); };
 // 等状态连续 1500ms 不变，视为在途的检查/下载结果处理都已收口。
 // 产品不暴露「检查收口」信号，这里用状态稳定代替固定延时点击。
-async function settleStartupCheck(predicate) {
+async function settleStartupCheck(predicate, allowInFlight = false) {
   // F-17 (review): signature includes requests/wireHeaders/tokenCalls —
   // a late resolver call with no state change and no finished response
   // must reset the stability clock, otherwise the monotonic
@@ -163,18 +163,24 @@ async function settleStartupCheck(predicate) {
   // still being processed lands as a signature change and resets).
   const entryResponsesFinished = responsesFinished;
   let lastHeld = false;
+  let prevHeld = false;
   let lastInFlight = 0;
   for (;;) {
     const now = Date.now();
     const current = signature();
-    const held = (!predicate || predicate());
+    // F-14 (review): held must be continuous and (unless the early-click
+    // scenario explicitly allows it) no response may be in flight — a
+    // constant serverInFlight=1 signature must not pass as settled.
+    const held = (!predicate || predicate()) && (allowInFlight || serverInFlight === 0);
     lastHeld = held; lastInFlight = serverInFlight;
     // F-14 (review): ONE clock — a signature change OR a held drop resets
     // it, and a full window must also pass since the last response
     // finished. A late response whose processing produced the current
     // signature therefore cannot exit mid-flight: counts in the signature
     // do not include response-processing state, the finish window does.
-    if (!held || current !== last) settledSince = held ? now : null;
+    if (!held) settledSince = null;
+    else if (prevHeld === false || current !== last) settledSince = now;
+    prevHeld = held;
     last = current;
     if (held && settledSince === null) settledSince = now;
     const finishFresh = responsesFinished > entryResponsesFinished && lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < 1500;
@@ -207,6 +213,9 @@ async function clickInstall() {
 }
 (async () => {
   await app.whenReady();
+  // F-15 (review): per-process counter starts at 0 for this phase — phase
+  // A calls can never be attributed to phase B (separate processes).
+  globalThis.__smokeTokenCalls = 0; globalThis.__smokeTokenPatchError = null;
   const feed = phase === 'A' ? await listen('3.19.1') : await listen(scenario.remoteVersion);
   setSmokeOrigin(feed.url);
   await initAutoUpdater({
@@ -220,7 +229,11 @@ async function clickInstall() {
     // packaged feed and must not be cited as its real-wire gate; a configured
     // resolver returning a secret must simply never reach this generic wire.
     resolveKanbanOSJwtToken: async () => { globalThis.__smokeTokenCalls = (globalThis.__smokeTokenCalls || 0) + 1; // F-17 (review): after admission result-B.json is already written — patch its tokenCalls synchronously on any late call so B.tokenCalls===0 cannot pass vacuously for a resolver call between admission and exit.
-      if (globalThis.__smokeAdmitted) { try { const p = resolve(root, 'result-B.json'); const cur = JSON.parse(readFileSync(p, 'utf8')); cur.tokenCalls = globalThis.__smokeTokenCalls; writeFileSync(p, JSON.stringify(cur, null, 2)); } catch {} } return 'tok-secret-wire-rollback'; },
+      // F-15 (review): audit every call to a phase-owned file (never
+      // throw-swallowed); after admission also patch result-B.json and
+      // record any patch error for the outer gate instead of {}.
+      try { writeFileSync(resolve(root, 'token-calls-' + phase + '.txt'), String(globalThis.__smokeTokenCalls)); } catch (e) { globalThis.__smokeTokenPatchError = String(e?.message ?? e); }
+      if (globalThis.__smokeAdmitted) { try { const p = resolve(root, 'result-B.json'); const cur = JSON.parse(readFileSync(p, 'utf8')); cur.tokenCalls = globalThis.__smokeTokenCalls; writeFileSync(p, JSON.stringify(cur, null, 2)); } catch (e) { globalThis.__smokeTokenPatchError = String(e?.message ?? e); } } return 'tok-secret-wire-rollback'; },
     resolveEndpointOrigin: () => feed.url,
   });
   let result = {};
@@ -272,7 +285,7 @@ async function clickInstall() {
       // 此时状态还是恢复出的伪 ready，点击走「确认恢复出的 pending」分支，而不是其后的普通安装分支。
       await waitForState(() => requests.some((url) => url.includes('/manifest')));
       // F-17 (round-4): settle while the manifest is still held (constant in-flight signature) — proves the click-during-check race instead of deadlocking on serverInFlight>0.
-      await settleStartupCheck(() => requests.some((url) => url.includes('/manifest')));
+      await settleStartupCheck(() => requests.some((url) => url.includes('/manifest')), true);
       beforeInstall = getAutoUpdaterState();
       await clickInstall();
       // 点击已发生在检查在途期间；放行被扣住的 manifest，让在途检查的裁决落地。

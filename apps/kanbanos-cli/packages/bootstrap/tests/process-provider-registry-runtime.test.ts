@@ -150,6 +150,8 @@ describe("process provider registry runtime", () => {
       // 收尾再有界轮询等快照追平最后一次落盘写入后才做 getProvider 断言——
       // “>= 任一新 revision”会放行快照尚未反映盘上最新写入的过期快照。
       const initialRevision = builtin.revision as number;
+      // F-29 (review): pin the expected suffix from the initial snapshot.
+      const initialSuffix = (runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision ?? "").split(":").slice(2).join(":");
       // F-15 (review round-3): the retry guarantee "incrementing revision
       // ensures new content" only holds for safe integers — at/above 2^53
       // `+1` is lost (2^53+1===2^53), the rewrite is byte-identical and the
@@ -197,7 +199,10 @@ describe("process provider registry runtime", () => {
       const assertObservedExact = (expectedRevision: number) => {
         const next = runtime.runtime.registryService.getSnapshot();
         if (!next) {
-          // F-16: leave the last captured poll's diagnostics/fatality intact.
+          // F-28 (review): the LAST poll is undefined — reset fatality so
+          // a stale shape/mismatch from an earlier poll in this attempt
+          // cannot fail fast, and a stale null cannot mask a shape fail.
+          polledFatalKind = null; polledSnapshotRevision = undefined; polledAccountMismatch = false;
           throw new Error("snapshot momentarily undefined (mid-republish); retrying poll");
         }
         polledSnapshotRevision = next.config.kanbanosBuiltinRevision;
@@ -309,7 +314,7 @@ describe("process provider registry runtime", () => {
             String(lastIssuedRevision) &&
           freshSnap.account.basedOnKanbanOSBuiltinRevision ===
             freshSnap.config.kanbanosBuiltinRevision;
-        if (freshMatches) {
+        if (freshMatches && freshSnap.config.kanbanosBuiltinRevision.split(":").slice(2).join(":") === initialSuffix) {
           observed = true;
         } else {
           const freshRevision = lastIssuedRevision + 1;
@@ -368,6 +373,9 @@ describe("process provider registry runtime", () => {
         const next = afterRead;
         lastPolledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         expect(parseBuiltinRevision(next.config.kanbanosBuiltinRevision)).toBe(String(expectedDiskRevision));
+        // F-29 (review): suffix must match the initial snapshot's suffix —
+        // correct digits with a corrupted suffix is not 'caught up'.
+        expect(next.config.kanbanosBuiltinRevision.split(":").slice(2).join(":")).toBe(initialSuffix);
         expect(next.account.basedOnKanbanOSBuiltinRevision).toBe(next.config.kanbanosBuiltinRevision);
         // F-7/F-15: assert provider state against this same captured snapshot:
         // pin the snapshot identity (revision+account) around the getProvider()
@@ -387,22 +395,11 @@ describe("process provider registry runtime", () => {
         }
         expect(after.config.kanbanosBuiltinRevision).toBe(pinnedRevision);
         expect(after.account.basedOnKanbanOSBuiltinRevision).toBe(pinnedRevision);
-        // F-14 (this round): record a read/parse failure of the
-        // post-getProvider disk read into the same diagnostics as the
-        // earlier read, instead of losing it (waitFor still retries).
-        let diskAfterProvider: number;
-        try {
-          diskAfterProvider = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
-        } catch (readError) {
-          lastDiskReadError = readError instanceof Error ? `${readError.name}: ${readError.message}` : String(readError);
-          throw readError;
-        }
-        lastDiskReadError = undefined;
-        lastObservedDiskRevision = diskAfterProvider;
-        // F-12: disk must still match the pinned snapshot after
-        // getProvider — disk moving during the provider read fails this
-        // poll (retried by waitFor) instead of passing on a stale pair.
-        expect(diskAfterProvider).toBe(expectedDiskRevision);
+        // F-30 (review): no second post-getProvider disk read — a
+        // concurrent writer/watcher rename landing there spuriously
+        // failed a correct poll until the 6s timeout, masking the real
+        // failure. Snapshot identity is already pinned around getProvider.
+        lastObservedDiskRevision = diskRevision;
         expect(provider).toBeUndefined();
       };
       try {

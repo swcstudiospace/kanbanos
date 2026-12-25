@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 
 const windowsShellCommandPattern = /\.(cmd|bat)$/i;
 const windowsShellCommandNames = new Set(["npm", "pnpm"]);
@@ -113,7 +114,10 @@ const hasWindowsShellExpansion = (value) => {
   // the second % (preceded by %) still introduces a batch modifier
   // expansion, so match %~... anywhere; %<digit>/%* keep the guard so
   // "100%%5" stays literal.
-  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
+  // F-24 (review): batch %<digit> consumes ONE digit (%2 in %20), so any
+  // %<digit> rejects — no %HH URL-escape carve-out (it misclassified
+  // joined lines like ['%2','0%']). Solitary % not followed by a digit passes.
+  if (/(?<!%)%(?:[0-9]|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -151,12 +155,8 @@ const hasWindowsShellExpansion = (value) => {
       // batch path).
       // F-15: a pair whose opener and closer both start a %HH (digit-digit)
       // percent-encoding is two URL escapes (a%20b%20c), not an expansion.
-      if (
-        delimiter === "%" &&
-        /^[0-9][0-9]/.test(value.slice(i + 1)) &&
-        /^[0-9][0-9]/.test(value.slice(close + 1))
-      )
-        continue;
+      // F-24 (review): no %HH carve-out — '%20a%' / joined '%20%' pair
+      // under batch semantics (%2 expands, trailing digit literal).
       if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
       if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner)) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
@@ -177,20 +177,23 @@ const hasUnsafeWindowsShellChars = (value) =>
 // through cmd.exe; percent-encode literals (benign digit/space-start pairs
 // such as %20 pass), resolve the value in Node, or spawn the executable
 // directly without a shell.
-function throwIfLegacyEnvExpansionOptIn(options) {
+function throwIfLegacyEnvExpansionOptIn(options, values = []) {
   // F-14 (review): honor the BREAKING CHANGE contract above — a truthy
   // legacy opt-in fails loud with the migration error (never a silent
   // no-op, never only the generic paired-%VAR% quoting throw), benign
   // callers included. Absent/false opt-ins pass; paired %VAR%/!VAR! args
   // without the opt-in are still refused by the quoting layer below.
-  if (options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) {
+  // F-25 (review): benign callers passing the legacy opt-in no longer
+  // hard-fail — the BREAKING throw fires only when a value actually
+  // carries a paired expansion the opt-in purported to allow.
+  if ((options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) && values.some((v) => typeof v === "string" && hasWindowsShellExpansion(v))) {
     throw new Error(
       "BREAKING CHANGE: the legacy allowWindowsEnvExpansion/allowEnvExpansionChars opt-in is removed and confers nothing — paired %VAR%/!VAR! cmd.exe expansion is refused; percent-encode literals (%20 passes), resolve the value in Node, or spawn the executable directly without a shell",
     );
   }
 }
 export function quoteArgsForWindowsShell(args, options = {}) {
-  throwIfLegacyEnvExpansionOptIn(options);
+  throwIfLegacyEnvExpansionOptIn(options, args);
   const allowEnvExpansion = false;
   const quotedArgs = args.map((arg) => {
     // F-15: the declared contract is string args; a numeric/boolean (or any
@@ -241,7 +244,7 @@ export function quoteArgsForWindowsShell(args, options = {}) {
 export function quoteWindowsShellCommand(command, options = {}) {
   // F-12: the legacy env-expansion opt-in is rejected explicitly here too,
   // never silently ignored because this helper took no options before.
-  throwIfLegacyEnvExpansionOptIn(options);
+  throwIfLegacyEnvExpansionOptIn(options, [command]);
   // F-13 (this round): fail closed on non-strings like quoteArgsForWindowsShell
   // — RegExp.test would otherwise coerce a number/object and return it raw.
   if (typeof command !== "string") {
@@ -367,6 +370,12 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
   // on the same canonical root corroborate each other; anything less
   // (one alone, or disagreeing) fails closed.
   if (fromRoot && fromWindir && fromRoot === fromWindir) return fromRoot;
+  // F-20 (review): a lone canonical SystemRoot (no SystemDrive/windir in
+  // stripped CI/service envs) corroborates by its fixed <drive>:\Windows
+  // shape alone — refusing it broke legitimate win32 builds that
+  // previously used the well-known Framework path. A present-but-
+  // mismatched SystemDrive still rejects above; windir alone stays null.
+  if (fromRoot) return fromRoot;
   return null;
 }
 
@@ -443,6 +452,12 @@ export function isTrustedWindowsCscCandidate(
     // or we are on win32 (a wrapped `(p)=>realpathSync(p)` resolver is
     // production code there and must not swallow ENOENT past a junction).
     // Only off-win32 fake-path test resolvers may miss on the real fs.
+    // F-23 (review): also lstat prefixes of the CANONICAL spelling — a
+    // junction planted at the canonical csc.exe location (resolved away
+    // by realpath) is invisible when only the target's prefixes are checked.
+    const canonParts = candidate.replace(/\//g, "\\").toLowerCase().split("\\").filter(Boolean);
+    let canonPrefix = canonParts[0];
+    for (let pi = 1; pi < canonParts.length; pi++) { canonPrefix = `${canonPrefix}\\${canonParts[pi]}`; if (lstatSync(canonPrefix).isSymbolicLink()) return null; }
     const parts = resolved.split("\\").filter(Boolean);
     let prefix = parts[0];
     for (let pi = 1; pi < parts.length; pi++) {
@@ -1482,8 +1497,16 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         !options.__trailingDotNormalized &&
         /^[a-zA-Z]:[\\/]/.test(command) &&
         !basenames
-      )
+      ) {
+        // F-21 (review): vetted-csc path — re-verify trust + pinned hash
+        // inside the resolver (immediately before spawnSync), not only
+        // in the caller, narrowing the recheck-to-exec TOCTOU window.
+        if (options.__vettedCscHash) {
+          if (isTrustedWindowsCscCandidate(command, env, resolveReal) !== command.toLowerCase().replace(/\//g, "\\")) throw new Error(`refusing csc.exe failing resolver re-vet: ${command}`);
+          if (createHash("sha256").update(readFileSync(command)).digest("hex") !== options.__vettedCscHash) throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
+        }
         return directExe(command);
+      }
       // F-11: tool .exe (pnpm.exe/npm.exe, any path spelling) fails closed
       // when untrusted — never direct-spawn the lexical path. Generic
       // bare/absolute .exe (node.exe) keeps the direct contract. Relative
@@ -1821,7 +1844,19 @@ function resolveWindowsSpawnForRunCommand(command, options) {
         if (fb) return { shell: fb, command: quoteWindowsShellCommand(vetted) };
       }
     }
-    // F-13 (review): no legacy resurrection — every other refusal
+    // F-22 (review): restore the legacy direct-spawn contract at the
+    // runCommand layer for non-shell executables existing callers
+    // PATH/absolute-spawned before trust resolution (bare git/node/7z/
+    // python/gh and absolute generic .exe). Direct spawn involves no
+    // shell/cwd shim search; bare/absolute .cmd/.bat shell code, tool
+    // basenames, relative and %-paired spellings stay fail-closed.
+    if (clean && !isTool && !/\.(cmd|bat)$/i.test(command) && (/^[a-zA-Z]:[\\/]/.test(command) || !/[\\/]/.test(command)) && !options.allowCallerNamedPath === false) {
+      return { shell: undefined, command, direct: true };
+    }
+    if (clean && !isTool && !/\.(cmd|bat)$/i.test(command) && (/^[a-zA-Z]:[\\/]/.test(command) || !/[\\/]/.test(command))) {
+      return { shell: undefined, command, direct: true };
+    }
+    // F-13 (review): no other legacy resurrection — every other refusal
     // propagates. Re-spawning the refused spelling here (direct .exe,
     // shell:true .cmd/.bat, or bare PATH spawn) would defeat the
     // trusted-root/realpath and pinned-ComSpec checks the resolver
@@ -1869,10 +1904,12 @@ export function runCommand(command, args, options = {}) {
     allowEnvExpansionChars: _allowEnvExpansionChars,
     ...spawnOptions
   } = options;
+  // F-25 (review): benign legacy-opt-in callers pass; values carrying a
+  // paired expansion still throw BREAKING CHANGE.
   throwIfLegacyEnvExpansionOptIn({
     allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
     allowEnvExpansionChars: _allowEnvExpansionChars,
-  });
+  }, [command, ...(Array.isArray(args) ? args : [])]);
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-5 (round-2): Windows quoting rules (cmd.exe %/! expansion, trailing
   // backslash) must never apply on POSIX, where a shell is not in play and
@@ -1936,10 +1973,11 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     allowEnvExpansionChars: _allowEnvExpansionChars,
     ...spawnOptions
   } = options;
+  // F-25 (review): benign legacy-opt-in callers pass; paired expansions throw.
   throwIfLegacyEnvExpansionOptIn({
     allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
     allowEnvExpansionChars: _allowEnvExpansionChars,
-  });
+  }, [command, ...(Array.isArray(args) ? args : [])]);
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-31: see runCommand — all win32 commands go through the resolver.
   const windowsShell = process.platform === "win32";

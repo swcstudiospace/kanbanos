@@ -173,7 +173,7 @@ try {
       resolve(sourceRoot, "Program.cs"),
       generatedAssemblyInfoPath,
     ],
-    { allowCallerNamedPath: true },
+    { allowCallerNamedPath: true, __vettedCscHash: cscHash },
   );
 } catch (error) {
   // F-22: only a trust refusal is a re-check failure; a compiler exit

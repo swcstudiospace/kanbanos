@@ -42,29 +42,27 @@ import { _electron } from "playwright-core";
 {
   const a = process.argv;
   const has = (f) => a.includes(f);
-  const legs = [
-    has("--platform-leg") && has("--platform-leg-if-capable"),
-    has("--appimage") && has("--nsis"),
-    has("--platform-leg") && has("--appimage"),
-    has("--platform-leg") && has("--nsis"),
-    // F-16 (review): --platform-leg-if-capable pushes the opposite leg
-    // flag below, so combining it with an explicit opposite leg must
-    // fail loud here, before any push masks the conflict.
-    has("--platform-leg-if-capable") && has("--appimage"),
-    has("--platform-leg-if-capable") && has("--nsis"),
-    (a.filter((x) => x === "--platform-leg").length > 1),
-    (a.filter((x) => x === "--platform-leg-if-capable").length > 1),
-  ];
+  const legFlags = ["--platform-leg", "--platform-leg-if-capable", "--appimage", "--nsis", "--appimage-if-linux", "--nsis-if-windows"];
+  const legOccurrences = a.filter((x) => legFlags.includes(x)).length;
+  // F-17 (review): exactly one leg flag total — duplicates of any leg
+  // flag (--appimage + --appimage-if-linux included) and any combination
+  // (--platform-leg-if-capable + an explicit leg, appimage + nsis) fail
+  // loud before any flag-push below can mask or duplicate the conflict.
+  const legs = [legOccurrences > 1];
   if (legs.some(Boolean)) { console.error("FAIL auto-update-source-security-behavioral-smoke: conflicting/duplicate platform flags"); process.exit(1); }
 }
 if (process.argv.includes("--platform-leg-if-capable") && !process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
   else {
-    console.log(
-      `SKIP auto-update-source-security-behavioral-smoke (platform-leg-if-capable): no AppImage/NSIS leg on ${process.platform} — no platform evidence on this host; use the :generic script on this host and a linux/win32 runner (or standalone :appimage/:nsis) for platform evidence`,
+    // F-17 (review): off-platform is a loud failure (exit 1), never a
+    // SKIP+0 that lets a headline PASS carry zero platform legs. Use
+    // the :generic script on this host; platform evidence needs a
+    // linux/win32 runner.
+    console.error(
+      `FAIL auto-update-source-security-behavioral-smoke (platform-leg-if-capable): no AppImage/NSIS leg on ${process.platform} — no platform evidence on this host; use the :generic script here and a linux/win32 runner (or standalone :appimage/:nsis) for platform evidence`,
     );
-    process.exit(0);
+    process.exit(1);
   }
 }
 if (process.argv.includes("--platform-leg")) {
@@ -107,23 +105,22 @@ const variant =
 // AppImage/NSIS evidence — cite only the on-platform leg. Standalone
 // --nsis/--appimage also fail loud (assertions below) off-platform.
 if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") {
-  // F-12: legacy -if- chained legs SKIP+pass off-platform (restored
-  // contract); the standalone :nsis (--nsis) script stays fail-loud.
-  console.log(
-    `SKIP auto-update-source-security-behavioral-smoke (nsis): requires win32 host, skipping on ${process.platform} — run the :nsis script on Windows for evidence`,
+  // F-17 (review): off-platform fails loud (exit 1) — a SKIP+0 here let
+  // a chained headline PASS with zero platform legs executed.
+  console.error(
+    `FAIL auto-update-source-security-behavioral-smoke (nsis): requires win32 host, refusing to SKIP on ${process.platform} — run the :nsis script on Windows for evidence`,
   );
-  process.exit(0);
+  process.exit(1);
 }
 // F-14/F-15 (this round): electron-updater exports AppImageUpdater only on
 // Linux, so the chained gate's AppImage leg must SKIP off-Linux instead of
 // crashing before the win32 NSIS leg; standalone --appimage stays fail-loud.
 if (process.argv.includes("--appimage-if-linux") && process.platform !== "linux") {
-  // F-12: legacy -if- chained legs SKIP+pass off-platform (restored
-  // contract); the standalone :appimage (--appimage) script stays fail-loud.
-  console.log(
-    `SKIP auto-update-source-security-behavioral-smoke (appimage): requires linux host, skipping on ${process.platform} — run the :appimage script on Linux for evidence`,
+  // F-17 (review): off-platform fails loud (exit 1), never SKIP+0.
+  console.error(
+    `FAIL auto-update-source-security-behavioral-smoke (appimage): requires linux host, refusing to SKIP on ${process.platform} — run the :appimage script on Linux for evidence`,
   );
-  process.exit(0);
+  process.exit(1);
 }
 const desktopDir = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopDir, "../..");
@@ -293,6 +290,7 @@ async function settle(predicate, windowMs = 1500) {
   // pre-entry finish still being processed lands as a signature change
   // (responsesFinished/state) during the settle and resets the clock.
   const entryResponsesFinished = responsesFinished;
+  let prevHeld = false;
   for (;;) {
     const now = Date.now();
     const cur = signature();
@@ -302,7 +300,12 @@ async function settle(predicate, windowMs = 1500) {
     // finished. Independent clocks let a late signature change exit with
     // only the post-change window while the worker is still processing
     // the response that produced that signature.
-    if (!held || cur !== last) settledSince = held ? now : null;
+    // F-14 (review): track held continuously — a predicate rise after a
+    // drop restarts the clock even when the signature is unchanged, so a
+    // flapping predicate cannot exit on a window it was not held through.
+    if (!held) settledSince = null;
+    else if (prevHeld === false || cur !== last) settledSince = now;
+    prevHeld = held;
     last = cur;
     if (held && settledSince === null) settledSince = now;
     const finishFresh = responsesFinished > entryResponsesFinished && lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < WINDOW;
@@ -392,7 +395,11 @@ const snapshotRequestHeaders = (value) => {
       if (!desc) val = { type: 'missing' };
       else if ('value' in desc) val = snap(desc.value, depth + 1);
       else if (desc.get) {
-        val = { type: 'accessor', hasGet: true, hasSet: !!desc.set };
+        // F-19 (review): electron-updater reads requestHeaders at request
+        // time, invoking getters — snapshot must invoke the getter too,
+        // or a credential behind an accessor never appears and passes.
+        try { val = { type: 'accessor', hasGet: true, hasSet: !!desc.set, value: snap(v[prop], depth + 1) }; }
+        catch (e) { val = { type: 'accessor', hasGet: true, hasSet: !!desc.set, getError: String(e?.message ?? e) }; }
       }
       else val = { type: 'accessor', hasGet: false, hasSet: !!desc.set };
       entries.push({ key: String(k), enumerable: !!desc?.enumerable, configurable: !!desc?.configurable, writable: !!desc?.writable, value: val });
@@ -534,7 +541,7 @@ try {
   // Authorization key at any depth, any credential-named header under any
   // name (api-key/token/secret/cookie/...), and any Bearer-valued header,
   // before anything is forwarded to the loopback fixture.
-  const findCredential = (v, seen = new Set()) => { if (!v || typeof v !== 'object' || seen.has(v)) return false; seen.add(v); return Object.entries(v).some(([k, val]) => { const lk = k.toLowerCase(); if (lk === 'authorization' || /(^|[-_])(auth|api[-_]?key|token|secret|credential|cookie|password)([-_]|$)/.test(lk) || lk.includes('apitoken') || lk.includes('access-token') || lk.includes('accesstoken')) return true; if (typeof val === 'string' && /^Bearer\s+/i.test(val.trim())) return true; return findCredential(val, seen); }); };
+  const findCredential = (v, seen = new Set()) => { if (!v || typeof v !== 'object' || seen.has(v)) return false; seen.add(v); return Object.entries(v).some(([k, val]) => { const lk = k.toLowerCase(); if (lk === 'authorization' || /(^|[-_])(auth|api[-_]?key|token|secret|credential|cookie|password)([-_]|$)/.test(lk) || lk.includes('apitoken') || lk.includes('access-token') || lk.includes('accesstoken')) return true; if (typeof val === 'string' && (/^Bearer\s+/i.test(val.trim()) || /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(val) || Object.values(TOKENS).some((t) => t && val.includes(t)))) return true; return findCredential(val, seen); }); };
   // F-16 (review): serialize check/download wire use on one lock — during a
   // download ghOrigExecutor.request is patched to the impl below, and a
   // concurrent checkForUpdates request must queue behind the patch/restore
@@ -545,7 +552,7 @@ try {
   const ghRequestImpl = (options) => new Promise((resolveReq, rejectReq) => {
     const rawUrl = String(options?.href ?? options?.url ?? ((options?.host ?? '') + (options?.path ?? '')) ?? '');
     ghRequests.push({ url: rawUrl, headers: { ...(options?.headers ?? {}) } });
-    if (findCredential(options?.headers ?? {}) || findCredential(options ?? {})) { rejectReq(new Error('credential header rejected at packaged GitHub wire executor (request leg)')); return; }
+    if (findCredential(options?.headers ?? {}) || findCredential(options ?? {}) || /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(rawUrl) || Object.values(TOKENS).some((t) => t && rawUrl.includes(t)) || JSON.stringify(options ?? {}).includes('tok-') && /secret/.test(JSON.stringify(options ?? {}))) { rejectReq(new Error('credential header rejected at packaged GitHub wire executor (request leg)')); return; }
     // F-13: route to the distinct-version (3.19.9) endpoints so this leg
     // cannot reuse the 3.19.1 package cached by earlier legs.
     const localPath = ghLocalPath(rawUrl);

@@ -1362,8 +1362,19 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     get(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop);
       // F-20 (round-4): passive inspection keys (util.inspect/assert/React probe these string keys) never record — only application-member accesses do.
-      if (prop === "then" || prop === "constructor" || prop === "prototype" || prop === "toJSON" || prop === "inspect" || prop === "$$typeof" || prop === "_owner" || prop === "nodeType") return undefined;
-      if (typeof prop === "symbol") return undefined;
+      // F-27 (review): 'then'/'constructor' are application-relevant
+      // (awaiting the app, instanceof probes) — record them, still
+      // returning undefined so the dummy stays non-thenable.
+      if (prop === "then" || prop === "constructor") { recordAccess(prop); return undefined; }
+      if (prop === "prototype" || prop === "toJSON" || prop === "inspect" || prop === "$$typeof" || prop === "_owner" || prop === "nodeType") return undefined;
+      if (typeof prop === "symbol") {
+        // F-27 (review): record non-well-known symbol accesses; only
+        // passive inspection symbols (util.inspect/assert machinery)
+        // stay silent.
+        const passive = [Symbol.toPrimitive, Symbol.toStringTag, Symbol.iterator, Symbol.hasInstance, Symbol.asyncIterator, Symbol.isConcatSpreadable, Symbol.species, Symbol.match, Symbol.matchAll, Symbol.replace, Symbol.search, Symbol.split, Symbol.unscopables, Symbol.for("nodejs.util.inspect.custom")];
+        if (!passive.includes(prop)) recordAccess(String(prop));
+        return undefined;
+      }
       // F-15 (this round): record on GET for mutating and unknown members,
       // not only on call — a stored reference probed via
       // `typeof app.setModel === 'function'` or a newly added member
@@ -1408,7 +1419,9 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // optionals report absent via `in` like the real pre-login app,
       // even though a direct get still reaches the recording stub.
       // Capability probes must not believe the mutating surface exists.
-      if (knownOptionalMembers.has(prop)) return false;
+      // F-26 (review): coherent surface — mutating optionals read as a
+      // function via get, so `in` must agree (present).
+      if (knownOptionalMembers.has(prop)) return mutatingOptionalMembers.has(prop);
       // Unknown members report absent WITHOUT recording: a legitimate
       // `'x' in app` capability probe must not spuriously fail; only a
       // direct get/call of an unknown member records (in `get` above).
@@ -1418,14 +1431,18 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     // (own keys + known optionals), so spread/Object.assign/JSON via
     // ownKeys+descriptor cannot miss a member a direct read would see.
     ownKeys(target) {
-      // F-19 (review): enumeration agrees with `in` absent semantics —
-      // absent optionals (mutating included) are NOT listed, so
-      // spread/Object.assign/keys cannot leak stub existence.
-      return Reflect.ownKeys(target);
+      // F-26 (review): enumeration agrees with get/in — mutating stubs
+      // are listed so spread/Object.assign cannot silently lose them.
+      const own = Reflect.ownKeys(target);
+      return [...own, ...[...mutatingOptionalMembers].filter((k) => !own.includes(k))];
     },
     getOwnPropertyDescriptor(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) {
         return Reflect.getOwnPropertyDescriptor(target, prop);
+      }
+      // F-26 (review): descriptor agrees with get/in for mutating stubs.
+      if (typeof prop === "string" && mutatingOptionalMembers.has(prop)) {
+        return { configurable: true, enumerable: true, writable: true, value: recordingStub(prop) };
       }
       return undefined;
     },
@@ -1546,16 +1563,17 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   // F-19 (review): absent-optionals semantics across `in`/keys/
   // descriptor/spread — mutating stubs are reachable only via direct
   // get (stable identity, records on call), never enumerated.
-  assert.equal("setModel" in app, false);
+  // F-26 (review): coherent surface — mutating stub present via get/in/keys/descriptor/spread alike.
+  assert.equal("setModel" in app, true);
   assert.equal(app.setModel, app.setModel);
   assert.equal((app as unknown as Record<string, unknown>).constructor, undefined);
   assert.equal((app as unknown as Record<string, unknown>).prototype, undefined);
   unexpected.length = 0;
   assert.equal("getMode" in app, false);
-  assert.equal(Object.keys(app).includes("setModel"), false);
-  assert.equal(({ ...app } as Record<string, unknown>).setModel, undefined);
+  assert.equal(Object.keys(app).includes("setModel"), true);
+  assert.equal(({ ...app } as Record<string, unknown>).setModel, app.setModel);
   assert.equal(Object.keys(app).includes("getMode"), false);
-  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel"), undefined);
+  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel")?.value, app.setModel);
   assert.equal(Object.getOwnPropertyDescriptor(app, "getMode"), undefined);
   assert.equal(Object.keys(app).includes("totallyUnknownMember"), false);
   app.getMode?.();
