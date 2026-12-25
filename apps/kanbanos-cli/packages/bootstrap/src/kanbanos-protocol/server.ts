@@ -439,7 +439,8 @@ export class KanbanOSProtocolAgentServer {
       const liveNow = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
       assertCurrent();
       if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
-      if (hasLiveSubstrateMcpEntry(liveNow)) throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`);
+      const stillBuiltIn = liveNow !== null && typeof liveNow === "object" && Object.values(liveNow as Record<string, unknown>).some((e) => { let s = ""; try { s = JSON.stringify(e ?? null) ?? ""; } catch { return /substrate_token/i.test(String(e)); } return /(?:127\.0\.0\.1|localhost|\[::1\]|::ffff:127\.0\.0\.1)[:\]]7410(?![0-9])/.test(s) || /substrate_token/i.test(s); });
+      if (stillBuiltIn) throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`);
     };
     let disconnectError: unknown;
     if (substrate !== undefined && !trustedAtEntry) {

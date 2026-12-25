@@ -304,7 +304,7 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // presented key: accept it only when its SHA-256 (raw/SPKI both tried)
   // equals the pin, then verify the signature with that bound key.
   const fpTrim = fingerprint?.trim() ?? "";
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1] ?? (/^[0-9a-fA-F]{64}$/.test(fpTrim) ? fpTrim : undefined);
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
@@ -424,6 +424,7 @@ function substrateHttpRoundTrip(
     req.on("error", fail);
     const send = () => {
       if (sent || settled) return;
+      if (req.destroyed || (socket !== undefined && socket.destroyed)) { fail(new SubstrateUnverifiedResponderError()); return; }
       sent = true;
       if (expectedSocket !== undefined && (socket !== expectedSocket || socket?.destroyed)) {
         fail(new SubstrateUnverifiedResponderError());

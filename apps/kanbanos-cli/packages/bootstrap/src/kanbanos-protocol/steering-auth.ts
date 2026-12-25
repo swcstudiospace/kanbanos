@@ -75,8 +75,10 @@ export function verifyProductionSteeringSender(
     // sender/target generations and still verify, or the session was reused.
     if (snap.senderGeneration !== undefined || snap.targetGeneration !== undefined) {
       const again = registry.steeringSenderSnapshot(request.fromAgentId, request.targetSessionId);
-      if (again.senderGeneration !== snap.senderGeneration || again.targetGeneration !== snap.targetGeneration || again.senderSessionId !== snap.senderSessionId || again.steeringToken !== snap.steeringToken) return false;
+      if (again.senderGeneration !== snap.senderGeneration || again.targetGeneration !== snap.targetGeneration || again.senderSessionId !== snap.senderSessionId || again.steeringToken !== snap.steeringToken || again.targetAgentId !== snap.targetAgentId) return false;
       if (!again.targetFound || !again.targetAttached || again.targetPaused || again.ambiguousSender || !again.targetVerified || !again.senderVerified) return false;
+      if (again.targetAgentId !== undefined && again.targetAgentId === request.fromAgentId) return false;
+      if (again.senderSessionId === undefined || again.steeringToken === undefined || again.steeringToken === "") return false;
       trustedToken = again.steeringToken;
     }
     if (trustedToken === undefined || trustedToken === "") return false;

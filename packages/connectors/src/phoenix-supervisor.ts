@@ -16,7 +16,7 @@
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { Agent, request as httpRequest } from "node:http";
 import { createServer, type Socket } from "node:net";
 
@@ -342,7 +342,9 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     if (upper === "HOME") {
       // F-16: world-writable/ephemeral dirs (/tmp/evil etc.) are not a home —
       // a child trusting HOME there would read attacker-planted config.
-      const worldWritable = value !== undefined && /^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(value);
+      let worldWritable = value !== undefined && /^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(value);
+      if (!worldWritable && value !== undefined) { try { worldWritable = (statSync(value).mode & 0o002) !== 0; } catch { /* nonexistent HOME: segment checks below still gate it */ } }
+      if (!worldWritable && value !== undefined && /(^|[\\/])\.([\\/]|$)/.test(value)) worldWritable = true;
       // F-7: no strict home-shape allowlist — /var/root, /workspace,
       // container-managed homes etc. are legitimate; the world-writable
       // check above plus absolute/control-char/`..` checks cover the threat.
@@ -360,7 +362,8 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
         if (safe.length > 0) env[key] = safe.join(";");
       } else {
         const SAFE_PATH_DIRS = new Set(["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/opt/local/bin"]);
-        const safe = value.split(":").map((e) => e.trim().replace(/\/+$/, "") || "/").filter((e) => SAFE_PATH_DIRS.has(e));
+        const normPosix = (p: string): string => { const abs = p.startsWith("/"); const out: string[] = []; for (const seg of p.split("/")) { if (seg === "" || seg === ".") continue; if (seg === "..") { out.pop(); continue; } out.push(seg); } return (abs ? "/" : "") + out.join("/") || "/"; };
+        const safe = value.split(":").map((e) => normPosix(e.trim())).filter((e) => SAFE_PATH_DIRS.has(e));
         if (safe.length > 0) env[key] = safe.join(":");
       }
       continue;
@@ -999,9 +1002,7 @@ export class PhoenixSupervisor {
         // F-7: cache the synchronous liveness result briefly so a slow
         // `ps` cannot stall every send; the spawn is still re-checked
         // by childStillOurs()/exit state on each call.
-        let pidAliveCache: { at: number; pid: number; ok: boolean } | undefined;
         const pidAlive = (): boolean => {
-          if (childStillOurs() && pidAliveCache?.pid === expectedChild.pid && Date.now() - pidAliveCache.at < 100) return pidAliveCache.ok;
           const ok = ((): boolean => {
           const pid = expectedChild.pid;
           if (pid === undefined) return false;
@@ -1015,7 +1016,6 @@ export class PhoenixSupervisor {
           }
           return true;
           })();
-          pidAliveCache = { at: Date.now(), pid: expectedChild.pid ?? -1, ok };
           return ok;
         };
         const childSendable = (): boolean => childStillOurs() && pidAlive();

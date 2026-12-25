@@ -450,10 +450,12 @@ export function resolveEffectiveMcpConfiguration(input: {
     if (typeof value === "string") return referencesSubstrateToken(value, inCredentialMap) ? { keep: false, changed: true, lost: true } : { keep: true, value, changed: false, lost: false };
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return { keep: true, value, changed: false, lost: false };
     if (typeof value === "function") {
-      // F-4: never hand a function/enby-reference value to the client — a
-      // clean-at-scrub getter/closure can yield the token when later
-      // invoked (TOCTOU). Fail closed by dropping it.
-      return { keep: false, changed: true, lost: true };
+      // Clean callables (broker handlers) stay by reference; token-bearing
+      // or accessor-carrying ones fail closed. Prototype accessors could
+      // yield a token on later client access, so they also drop (F-11).
+      const hasProtoAccessor = (v: object): boolean => { let p = Object.getPrototypeOf(v); while (p !== null && p !== Object.prototype && p !== Function.prototype) { if (Reflect.ownKeys(p).some((k) => { const d = Object.getOwnPropertyDescriptor(p, k); return d !== undefined && !("value" in d); })) return true; p = Object.getPrototypeOf(p); } return false; };
+      if (hasProtoAccessor(value) || containsTokenReference(value, new Set())) return { keep: false, changed: true, lost: true };
+      return { keep: true, value, changed: false, lost: false };
     }
     // F-1: a cycle back-edge must not return the original (unscrubbed) ancestor — dropping it fail-closed prevents a token reachable via the cycle from surviving into the cloned snapshot.
     if (seen.has(value)) return { keep: false, changed: true, lost: true };
@@ -490,15 +492,13 @@ export function resolveEffectiveMcpConfiguration(input: {
           else for (const v of value) { const rv = scrubValue(v, seen, inCredentialMap); if (!rv.keep) { lostM = true; continue; } outSet.add(rv.value); }
           return { keep: true, value: value instanceof Map ? outMap : outSet, changed: true, lost: lostM };
         }
-        const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
-        for (const k of Reflect.ownKeys(value)) {
-          const desc = Object.getOwnPropertyDescriptor(value, k);
-          if (desc === undefined || !("value" in desc)) return { keep: false, changed: true, lost: true };
-          const r = scrubValue(desc.value, seen, inCredentialMap || (typeof k === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(k)));
-          if (!r.keep) return { keep: false, changed: true, lost: true };
-          Object.defineProperty(detached, k, { value: r.value, writable: true, enumerable: desc.enumerable, configurable: true });
+        // Clean class/live entries stay by reference (F-1/F-2 broker
+        // handlers); a prototype accessor could yield a token on later
+        // client access through the retained prototype, so fail closed.
+        for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+          if (Reflect.ownKeys(p).some((k) => { const d = Object.getOwnPropertyDescriptor(p, k); return d !== undefined && !("value" in d); })) return { keep: false, changed: true, lost: true };
         }
-        return { keep: true, value: detached, changed: true, lost: false };
+        return { keep: true, value, changed: false, lost: false };
       }
       const out: Record<string, unknown> = {};
       let changed = false;
@@ -509,14 +509,12 @@ export function resolveEffectiveMcpConfiguration(input: {
       // fail closed (dropped).
       for (const key of Reflect.ownKeys(value as Record<PropertyKey, unknown>)) {
         if (typeof key === "string" && referencesSubstrateToken(key, inCredentialMap || /(?:bearer|auth|token|credential|secret|^env$|^headers$)/i.test(key))) { changed = true; lost = true; continue; }
-        let val: unknown;
-        try { val = (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
         const desc = Object.getOwnPropertyDescriptor(value, key);
-        // F-1: an accessor read once here must not survive by reference —
-        // isPlainData would reject the original as non-plain and the clone
-        // loops would keep it, letting the MCP client re-invoke the getter
-        // (TOCTOU token leak). Force the materialized copy `out`.
-        if (desc !== undefined && !("value" in desc)) changed = true;
+        // F-11: never materialize an accessor by reading it once — a
+        // getter clean now can yield the token later; drop the field.
+        if (desc !== undefined && !("value" in desc)) { changed = true; lost = true; continue; }
+        let val: unknown;
+        try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
         const childInCredential = inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(key));
         const r = scrubValue(val, seen, childInCredential);
         if (!r.keep) { changed = true; lost = true; continue; }

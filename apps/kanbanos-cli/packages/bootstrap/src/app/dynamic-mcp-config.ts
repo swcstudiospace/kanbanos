@@ -109,7 +109,7 @@ function identityMemoKey(value: unknown): string | null {
         return fp;
       } finally { seen.delete(v as object); }
     }
-    if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "undefined";
+    if (v === null || typeof v !== "object") return v === undefined ? "#undef" : typeof v === "bigint" ? `#bigint:${v}` : typeof v === "number" ? (Number.isNaN(v) ? "#num:NaN" : v === Infinity ? "#num:Inf" : v === -Infinity ? "#num:-Inf" : Object.is(v, -0) ? "#num:-0" : `#num:${v}`) : typeof v === "string" ? `#str:${v.length}:${v}` : `#${typeof v}:${String(v)}`;
     if (seen.has(v)) throw new Error("cyclic fingerprint"); // F-6: bypass memo instead of caching a truncated fp
     const cacheKey = completedKey(v, seen);
     const hit = completed.get(cacheKey);
@@ -237,7 +237,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       entry.nonPlain = nonPlain;
     }
     return { value: out, nonPlain };
-  } catch { return { value, nonPlain: true }; }
+  } catch { return { value: Array.isArray(value) ? [] : {}, nonPlain: true }; }
 }
 
 export async function createAppMcpConfigurationSource(input: {
