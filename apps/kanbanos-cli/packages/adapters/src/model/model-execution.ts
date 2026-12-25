@@ -1254,9 +1254,19 @@ export function createAssistantTextStripFetch(
     // in both cases instead of forwarding the original stream.
     const requestStreamBody =
       init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
+    // F-32: a Request-held body reaches the reader via clone(), so the
+    // original stream is teed/disturbed even when it is not a
+    // ReadableStream instance in this realm — replay the examined text
+    // for every Request-held body, not only stream-shaped ones, so a
+    // Request-only underlying consumer never reads the disturbed
+    // original. GET/HEAD carry no body to replay.
+    const requestHeldBody =
+      init?.body == null && input instanceof Request && input.body !== null;
+    const effectiveMethod = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    const mayHaveBody = effectiveMethod !== "GET" && effectiveMethod !== "HEAD";
     // F-32: replay the examined text for every non-string/Request-held body, never the original bytes, so a no-op stripper cannot forward a binary body byte-identical past the (lossy) decode the stripper saw.
     const forwardedBody =
-      strippedBody ?? ((init?.body instanceof ReadableStream || requestStreamBody) ? rawBody : undefined);
+      strippedBody ?? (((init?.body instanceof ReadableStream || requestStreamBody || requestHeldBody) && mayHaveBody) ? rawBody : undefined);
     // F-34/F-32: a replayed body is sent as text (stripped JSON, or a consumed
     // ReadableStream re-read above — including when the stripper found
     // nothing to change / parsing failed): its byte length can differ
@@ -1273,7 +1283,10 @@ export function createAssistantTextStripFetch(
     // every branch below forces redirect:"error" like the other shims.
     const forwardedInit: RequestInit & { duplex?: string } = (() => {
       const headers = mergedHeadersForCheck;
-      headers.delete("content-length");
+      // F-32: drop stale content-length only when a body is actually
+      // sent (replayed/replaced, or an unchanged bodied passthrough whose
+      // length fetch recomputes); GET/no-body requests keep their headers.
+      if (forwardedBody !== undefined || (hasBody && mayHaveBody)) headers.delete("content-length");
       if (typeof Blob !== "undefined" && init?.body instanceof Blob && init.body.type !== "" && !headers.has("content-type")) headers.set("content-type", init.body.type);
       if (forwardedBody === undefined) { const next0: RequestInit & { duplex?: string } = { ...init, headers, redirect: "error" }; if (!(next0.body instanceof ReadableStream)) delete (next0 as Record<string, unknown>)["duplex"]; return next0; }
       const next: RequestInit & { duplex?: string } = { ...init, headers, body: forwardedBody, redirect: "error" };

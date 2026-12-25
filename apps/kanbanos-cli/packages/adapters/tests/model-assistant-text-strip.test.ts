@@ -478,6 +478,37 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(seenLength).toBeNull();
   });
 
+  it("strip fetch: GET/no-body preserves content-length (F-32)", async () => {
+    let seenLength: string | null = null;
+    let seenRedirect: string | undefined;
+    const underlying = async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenLength = new Headers(init?.headers).get("content-length");
+      seenRedirect = init?.redirect;
+      return Response.json({});
+    };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    await shim("https://api.anthropic.com/v1/messages", { method: "GET", headers: { "content-length": "999" } });
+    expect(seenLength).toBe("999");
+    expect(seenRedirect).toBe("error");
+  });
+
+  it("strip fetch: Request-held string body no-op replays examined text to a Request-only consumer (F-32)", async () => {
+    let seenBody = "";
+    let seenLength: string | null = "unset";
+    const underlying = async (input: RequestInfo | URL) => {
+      const req = input instanceof Request ? input : new Request(input);
+      seenBody = await req.text();
+      seenLength = req.headers.get("content-length");
+      return Response.json({});
+    };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    const raw = '{"messages":[{"role":"user","content":"hi"}]}';
+    const request = new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body: raw });
+    await shim(request, { headers: { "content-length": String(raw.length + 99) } });
+    expect(seenBody).toBe(raw);
+    expect(seenLength).toBeNull();
+  });
+
   it("strip fetch: no-op branch forces redirect:error for string and Request inputs (F-32/F-33)", async () => {
     const redirects: string[] = [];
     const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
