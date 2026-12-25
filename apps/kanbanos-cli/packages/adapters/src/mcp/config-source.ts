@@ -89,14 +89,11 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           }
         }
         try { Object.defineProperty(wrapper["prototype"] as object, "constructor", { value: wrapper, writable: true, enumerable: false, configurable: true }); } catch { /* keep */ }
-        // F-4: sever wrapper.prototype from the live Base.prototype — every
-        // clone-time chain prop is already shadowed above, so post-clone
-        // additions to Base.prototype must not leak into the pristine restore.
-        try { Object.setPrototypeOf(wrapper["prototype"] as object, Object.prototype); } catch { /* keep Base chain */ }
-        // F-9: detach from Base.prototype — every clone-time prop is already
-        // shadowed above, so post-clone additions to Base.prototype must not
-        // leak into the pristine restore.
-        // F-6 (round2): do NOT sever to Object.prototype — that broke `instanceof Base` and grandparent prototype methods for pristine-restored handlers. Clone-time props are shadowed above; keeping the Base chain preserves instanceof (tradeoff: post-clone Base.prototype additions remain visible, as F-36 notes).
+        // F-4/F-6: do NOT sever wrapper.prototype to Object.prototype — that
+        // broke `instanceof Base` and grandparent prototype methods for
+        // pristine-restored handlers. Clone-time props are shadowed above;
+        // keeping the Base chain preserves instanceof (tradeoff: post-clone
+        // Base.prototype additions remain visible, as F-36 notes).
       } catch { /* wrapper keeps Base prototype */ }
     } else {
       wrapper = function (this: unknown, ...args: unknown[]) { if (new.target) return Reflect.construct(src as unknown as new (...a: unknown[]) => object, args, new.target as unknown as new (...a: unknown[]) => object); return src.apply(this, args); } as unknown as Record<string, unknown>;

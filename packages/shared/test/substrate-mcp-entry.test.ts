@@ -34,6 +34,20 @@ describe("F-12 substrate MCP entry URL sources", () => {
       }),
     ).toBe(false);
   });
+  it("F-7: non-7410 URL in a deeply nested connection proves a distinct target (not built-in)", () => {
+    expect(
+      isBuiltInSubstrateMcpEntry({
+        type: "http",
+        connection: { type: "http", connection: { type: "http", connection: { url: "http://127.0.0.1:9999/" } } },
+      }),
+    ).toBe(false);
+    expect(
+      isBuiltInSubstrateMcpEntry({
+        type: "http",
+        connection: { connection: { connection: { url: "http://127.0.0.1:7410/" } } },
+      }),
+    ).toBe(true);
+  });
   it("URL-less connection.type explicit-remote entry is built-in (fail-closed default)", () => {
     expect(isBuiltInSubstrateMcpEntry({ connection: { type: "http" } })).toBe(true);
   });

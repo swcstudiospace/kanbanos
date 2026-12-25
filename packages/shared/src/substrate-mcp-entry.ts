@@ -61,26 +61,34 @@ function connectionRecord(entry: Record<string, unknown>): {
 function entryUrlsInternal(entry: Record<string, unknown>): { urls: string[]; threw: boolean } {
   const urls: string[] = [];
   let threw = false;
-  for (const field of URL_FIELDS) {
-    const r = readField(entry, field);
-    if (r.threw) {
-      threw = true;
-      continue;
-    }
-    if (typeof r.value === "string" && r.value.trim() !== "") urls.push(r.value.trim());
-  }
-  const connR = connectionRecord(entry);
-  if (connR.threw) threw = true;
-  const conn = connR.rec;
-  if (conn !== undefined) {
+  const collect = (rec: Record<string, unknown>) => {
     for (const field of URL_FIELDS) {
-      const r = readField(conn, field);
+      const r = readField(rec, field);
       if (r.threw) {
         threw = true;
         continue;
       }
       if (typeof r.value === "string" && r.value.trim() !== "") urls.push(r.value.trim());
     }
+  };
+  collect(entry);
+  const connR = connectionRecord(entry);
+  if (connR.threw) threw = true;
+  // F-7: walk nested connection.connection chains to the same depth (4) as
+  // entryTransportInternal — a parseable non-7410 URL in a deeper connection
+  // proves a distinct target and must not read as URL-less explicit-remote.
+  let nested = connR.rec;
+  for (let depth = 0; nested !== undefined && depth < 5; depth += 1) {
+    collect(nested);
+    const r = readField(nested, "connection");
+    if (r.threw) {
+      threw = true;
+      break;
+    }
+    nested =
+      r.value !== null && typeof r.value === "object" && !Array.isArray(r.value)
+        ? (r.value as Record<string, unknown>)
+        : undefined;
   }
   return { urls, threw };
 }

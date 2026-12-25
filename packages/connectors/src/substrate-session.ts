@@ -887,8 +887,17 @@ export class SubstrateSessionRegistry {
       // evicts it (capacity drops must not manufacture eviction).
       return dropped("capacity");
     }
-    // F-10 (round2): never evict seen ids — an authenticated flood must not manufacture a replay window for an evicted victim id. At capacity, drop new ids fail-closed (not marked seen); exactly-once holds for every admitted id for the session lifetime.
-    if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) return dropped("capacity");
+    // F-6: at capacity evict the oldest half (FIFO insertion order) to admit
+    // the new id — never drop new ids for the session lifetime. Only runs
+    // after the pending-capacity check, so capacity drops above never evict.
+    if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) {
+      let evictCount = Math.floor(record.seenRequestIds.size / 2);
+      for (const seenId of record.seenRequestIds) {
+        if (evictCount <= 0) break;
+        record.seenRequestIds.delete(seenId);
+        evictCount -= 1;
+      }
+    }
 
     record.seenRequestIds.add(request.requestId);
     // F-17: snapshot only the known primitive fields (single reads) — caller
@@ -1467,9 +1476,11 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
   if (Object.prototype.hasOwnProperty.call(safeServers, SUBSTRATE_MCP_SERVER_NAME)) return { ...safeServers };
   if (entry === undefined) return { ...safeServers };
-  // F-12 (round2): refuse to install a bearer-less direct-7410 explicit entry — the non-conforming shape §7 prohibits; such an entry must go through resolveEffective removal, not bypass it via this merge helper.
+  // F-5 (§7): refuse to install ANY direct-7410 explicit entry, bearer-bearing
+  // or not — that is the non-conforming direct-send shape; such an entry must
+  // go through resolveEffective removal, not bypass it via this merge helper.
   try {
-    if (typeof entry.url === "string" && urlTargets7410(entry.url) && !entry.bearerTokenEnvVar) return { ...safeServers };
+    if (typeof entry.url === "string" && urlTargets7410(entry.url)) return { ...safeServers };
   } catch { return { ...safeServers }; }
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }

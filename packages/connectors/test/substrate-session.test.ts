@@ -457,9 +457,13 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
   it("F-1: no direct-7410 default is merged (spec §7 non-conforming); explicit entry wins", () => {
     expect(mergeSubstrateMcpEntry({})).toEqual({}); // F-4: no default entry and no crash for legacy callers
     const explicit = mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL });
-    expect(explicit).toEqual({}); // F-12 (round2): bearer-less direct-7410 explicit entry is not installed via merge
+    expect(explicit).toEqual({}); // F-12: bearer-less direct-7410 explicit entry is not installed via merge
     expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual({});
-    expect(Object.keys(explicit)).toEqual(["substrate"]);
+    expect(Object.keys(explicit)).toEqual([]); // F-3: refused above, so no `substrate` key is installed
+    // F-5 (§7): a bearer-bearing direct-7410 entry is the same non-conforming shape and is refused too.
+    expect(mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL, bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toEqual({});
+    // A distinct non-7410 explicit entry is preserved.
+    expect(mergeSubstrateMcpEntry({}, { type: "http", url: "http://127.0.0.1:9999/custom" })).toEqual({ substrate: { type: "http", url: "http://127.0.0.1:9999/custom" } });
   });
 
   it("F-14: removal evicts only the built-in entry, keeping a user-defined substrate server", () => {
