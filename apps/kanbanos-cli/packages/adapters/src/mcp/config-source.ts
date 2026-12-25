@@ -65,14 +65,22 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       seen.set(value, wrapper);
       try {
         const baseProto = (Base as { prototype: object }).prototype;
-        const clonedProto = cloneSnapshotWithFallback(baseProto, seen) as Record<PropertyKey, unknown>;
-        // F-36: keep wrapper.prototype's chain (Base.prototype, from `extends
-        // Base`) intact — instances must stay `instanceof Base`; cloned own
-        // keys below shadow on wrapper.prototype instead of reparenting it.
-        for (const k of Reflect.ownKeys(clonedProto)) {
+        // F-55: clone baseProto's OWN descriptors directly (not via a plain
+        // clone, which materializes getters into data values): data values
+        // and accessor get/set are each cloned and defined as own shadows
+        // on wrapper.prototype, detaching clone-time props from the live
+        // Base.prototype. F-36 tradeoff retained: wrapper.prototype's chain
+        // still reaches Base.prototype for `instanceof Base`, so a prop
+        // ADDED to Base.prototype after cloning remains visible — pristine
+        // isolation covers every prop present at clone time.
+        for (const k of Reflect.ownKeys(baseProto)) {
           if (k === "constructor") continue;
-          const d = Object.getOwnPropertyDescriptor(clonedProto, k);
-          try { if (d !== undefined && !("value" in d)) Object.defineProperty(wrapper["prototype"] as object, k, { get: d.get, set: d.set, enumerable: d.enumerable, configurable: true }); else Object.defineProperty(wrapper["prototype"] as object, k, { value: d !== undefined && "value" in d ? d.value : undefined, writable: true, enumerable: d?.enumerable ?? false, configurable: true }); } catch { /* keep wrapper shape */ }
+          const d = Object.getOwnPropertyDescriptor(baseProto, k);
+          if (d === undefined) continue;
+          try {
+            if (!("value" in d)) Object.defineProperty(wrapper["prototype"] as object, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true });
+            else Object.defineProperty(wrapper["prototype"] as object, k, { value: cloneSnapshotWithFallback(d.value, seen), writable: true, enumerable: d.enumerable, configurable: true });
+          } catch { /* keep wrapper shape */ }
         }
         try { Object.defineProperty(wrapper["prototype"] as object, "constructor", { value: wrapper, writable: true, enumerable: false, configurable: true }); } catch { /* keep */ }
       } catch { /* wrapper keeps Base prototype */ }
@@ -259,8 +267,8 @@ function deepFingerprint(value: unknown): string | null {
     try {
       if (v instanceof Date) return `#date(${v.getTime()}){${ownParts(v).join(",")}}`;
       if (v instanceof RegExp) return `#regexp(${v.source}/${v.flags}@${v.lastIndex}){${ownParts(v).join(",")}}`;
-      if (v instanceof Map) return `#map{${[...v.entries()].map(([k, val]) => `${fp(k)}=${fp(val)}`).join(",")}}[${ownParts(v).join(",")}]`; // F-37: custom own props count too
-      if (v instanceof Set) return `#set{${[...v.values()].map((item) => fp(item)).join(",")}}[${ownParts(v).join(",")}]`; // F-37
+      if (v instanceof Map) return `#map{${[...v.entries()].map(([k, val]) => `${fp(k)}=${fp(val)}`).toSorted().join(",")}}[${ownParts(v).join(",")}]`; // F-37: custom own props count too; F-56: sorted — reinsertion order alone must not change the fingerprint
+      if (v instanceof Set) return `#set{${[...v.values()].map((item) => fp(item)).toSorted().join(",")}}[${ownParts(v).join(",")}]`; // F-37; F-56: sorted as above
       let prefix = "";
       const proto = Object.getPrototypeOf(v);
       if (proto === null) prefix = "#nullproto";
@@ -279,7 +287,11 @@ function deepFingerprint(value: unknown): string | null {
       return `${prefix}{${ownParts(v).join(",")}}`;
     } finally { seen.delete(v); }
   };
-  try { return createHash("sha256").update(fp(value)).digest("hex"); } catch { return null; }
+  // F-56: a throwing walk (e.g. a Proxy whose ownKeys trap starts throwing
+  // after adoption) must never yield a stable/null fingerprint callers treat
+  // as "unchanged" — return a unique sentinel hash so every comparison
+  // mismatches and the fast path fails closed to a full refresh/restore.
+  try { return createHash("sha256").update(fp(value)).digest("hex"); } catch { return createHash("sha256").update(`fp-throw:${Date.now()}:${Math.random()}`).digest("hex"); }
 }
 
 export interface McpConfigSourceRegistry {

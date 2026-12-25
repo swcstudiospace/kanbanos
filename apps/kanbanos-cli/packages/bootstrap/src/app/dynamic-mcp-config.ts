@@ -74,7 +74,7 @@ const memoRefId = (o: object): number => {
   return id;
 };
 const memoKeyCache = new WeakMap<object, { fp: string; key: string }>();
-function identityMemoKey(value: unknown): string | null {
+function identityMemoKey(value: unknown, cacheIdentity?: object): string | null {
   if (value === null || typeof value !== "object") return null;
   // F-81: the fingerprint must cover NESTED content, not just top-level entry
   // references — an in-place nested mutation under the same map AND entry
@@ -165,11 +165,14 @@ function identityMemoKey(value: unknown): string | null {
   // F-3: retain only hashes in the long-lived cache — fp/key may embed
   // literal bearer values from caller server maps.
   const fpHash = createHash("sha256").update(fp).digest("hex");
-  const hit = memoKeyCache.get(value);
+  // F-58: cache by the ORIGINAL loader map identity when given — the
+  // snapshot copy is freshly allocated per call, so keying by it never hit.
+  const cacheObj = cacheIdentity ?? (value as object);
+  const hit = memoKeyCache.get(cacheObj);
   if (hit !== undefined && hit.fp === fpHash) return hit.key;
   try {
     const key = createHash("sha256").update(mcpConfigKey(value)).digest("hex");
-    memoKeyCache.set(value, { fp: fpHash, key });
+    memoKeyCache.set(cacheObj, { fp: fpHash, key });
     return key;
   } catch { return null; }
 }
@@ -352,8 +355,8 @@ export async function createAppMcpConfigurationSource(input: {
       // in-place mutation under the same references still invalidates, F-5).
       // Caller-owned mutable inputs (explicit/builtInMcpServers) keep full
       // content keys (F-5).
-      const serversKey = identityMemoKey(serversInput) ?? safeKey(serversInput);
-      const pluginServersKey = identityMemoKey(pluginServersInput) ?? safeKey(pluginServersInput);
+      const serversKey = identityMemoKey(serversInput, servers) ?? safeKey(serversInput);
+      const pluginServersKey = identityMemoKey(pluginServersInput, pluginServers) ?? safeKey(pluginServersInput);
       const explicitKey = safeKey(explicitInput);
       const builtInKey = safeKey(builtInInput);
       const memoBypass = hasNonPlainInput || serversKey === null || pluginServersKey === null || explicitKey === null || builtInKey === null;
@@ -413,6 +416,11 @@ export async function createAppMcpConfigurationSource(input: {
         }
       }
       const revOf = (v: unknown): string => {
+        // F-58: identityMemoKey already fingerprints deep content and caches
+        // by identity — reuse it instead of recomputing mcpConfigKey +
+        // containsNonPlain + identityMemoKey on every read.
+        const memo = identityMemoKey(v);
+        if (memo !== null) return memo;
         let key = "";
         // F-16: unkeyable must fail to a UNIQUE revision (never stable
         // "unkeyable"/"nonplain"), else the fast path serves stale forever.

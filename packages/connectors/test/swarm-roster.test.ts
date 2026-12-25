@@ -59,11 +59,13 @@ describe("substrate attach", () => {
 
   it("only builds loopback http MCP entries and keeps the token out of the config", () => {
     expect(buildSubstrateMcpEntry("http://127.0.0.1:7410", "SUBSTRATE_TOKEN")).toEqual({ type: "http", url: "http://127.0.0.1:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" });
-    // F-7: only literal 127.0.0.1 aligns with attestation (assertLoopbackHttpUrl).
-    expect(() => buildSubstrateMcpEntry("http://localhost:7410", "SUBSTRATE_TOKEN")).toThrow(/loopback/);
-    expect(() => buildSubstrateMcpEntry("http://[::1]:7410", "SUBSTRATE_TOKEN")).toThrow(/loopback/);
-    expect(() => buildSubstrateMcpEntry("https://substrate.example.com", "SUBSTRATE_TOKEN")).toThrow(/loopback/);
-    expect(() => buildSubstrateMcpEntry("http://foo.localhost:7410", "SUBSTRATE_TOKEN")).toThrow(/loopback/);
+    // F-64: loopback aliases normalize to the normative 127.0.0.1 endpoint
+    // instead of throwing on previously valid configs (attestation still
+    // decides trust at connect); non-loopback/https still reject.
+    expect(buildSubstrateMcpEntry("http://localhost:7410", "SUBSTRATE_TOKEN")).toEqual({ type: "http", url: "http://127.0.0.1:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" });
+    expect(buildSubstrateMcpEntry("http://[::1]:7410", "SUBSTRATE_TOKEN")).toEqual({ type: "http", url: "http://127.0.0.1:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" });
+    expect(buildSubstrateMcpEntry("https://substrate.example.com", "SUBSTRATE_TOKEN")).toThrow(/loopback/);
+    expect(buildSubstrateMcpEntry("http://foo.localhost:7410", "SUBSTRATE_TOKEN")).toEqual({ type: "http", url: "http://127.0.0.1:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" });
     expect(() => buildSubstrateMcpEntry("http://127.0.0.1:7410", "token value")).toThrow(/environment variable/);
   });
 });

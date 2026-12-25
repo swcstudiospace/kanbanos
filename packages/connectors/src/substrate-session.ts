@@ -273,9 +273,10 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
     const prefix = /^(raw|spki|sha256):/i.exec(fp)?.[1]?.toLowerCase();
     if (prefix === "sha256") return null; // hash-only pin: handled via presented key in verifyAttestation
     if (prefix === undefined) {
-      // Bare pin: 64-hex (or 32-byte base64url) is the raw key itself.
-      if (/^[0-9a-fA-F]{64}$/.test(fp)) return presentedKeyFromHeader(fp);
-      const raw = Buffer.from(fp, "base64url"); if (raw.length === 32) return presentedKeyFromHeader(fp);
+      // F-53: a bare pin is a FINGERPRINT (hash), never key material — key
+      // material requires an explicit raw:/spki: prefix (or PEM). Bare
+      // 64-hex is handled as a sha256 hash pin in verifyAttestation; any
+      // other bare form fails closed instead of being misread as a key.
       return null;
     }
     const body = fp.slice(fp.indexOf(":") + 1);
@@ -306,7 +307,7 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // F-8: interpretations are disjoint — bare 64-hex is the raw key only
   // (pinnedEd25519Key above); only an explicit `sha256:` prefix is a hash
   // pin. Trying both for bare hex would trust the decoded public key itself.
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
+  const hashPin = /^(?:sha256:)?([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // F-53: bare 64-hex is a hash fingerprint, sha256:-prefixed or not
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
@@ -531,7 +532,11 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // per-session isolation against token holders, and no such claim is made.
     let steeringTokenCiphertext: string | undefined;
     if (steeringToken !== undefined) {
-      const key = createHash("sha256").update(token).digest();
+      // F-52: bind the key to this session's attestation (sessionId + nonce
+      // + signature proof, none of which are in the POST body) so a token
+      // holder who merely obtains a register body cannot decrypt another
+      // session's steering token; the attested responder knows all four.
+      const key = createHash("sha256").update([token, sessionId, preSend.nonce, headerValue(preSend.headers, SUBSTRATE_PROOF_HEADER)].join("\0")).digest();
       const iv = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", key, iv);
       const ciphertext = Buffer.concat([cipher.update(steeringToken, "utf8"), cipher.final()]);

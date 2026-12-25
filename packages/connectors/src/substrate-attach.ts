@@ -35,17 +35,20 @@ export interface SubstrateMcpEntry {
 }
 
 /** Loopback-only guard: Substrate is attached on 127.0.0.1 (specs), never a remote host by default. */
-export function buildSubstrateMcpEntry(url: string, bearerTokenEnvVar: string): SubstrateMcpEntry {
+export function buildSubstrateMcpEntry(url: string, bearerTokenEnvVar?: string): SubstrateMcpEntry {
   const parsed = new URL(url);
-  // F-7 (round 2): one literal loopback definition shared with
-  // assertLoopbackHttpUrl/expectedEndpointOf in substrate-session: only
-  // 127.0.0.1 (the normative signed endpoint). localhost/[::1]/*.localhost
-  // and mapped IPv6 may be classified loopback for eviction elsewhere, but
-  // an entry built for them could never pass attestation.
-  const loopback = parsed.hostname === "127.0.0.1";
+  // F-64: localhost/[::1]/*.localhost are loopback aliases of the normative
+  // signed endpoint — normalize them to 127.0.0.1 instead of throwing on
+  // previously valid configs; attestation still decides trust at connect.
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  const loopback =
+    host === "127.0.0.1" || host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "[::1]";
   if (parsed.protocol !== "http:" || !loopback) {
     throw new Error("substrate MCP entry must be an http loopback URL");
   }
-  if (!/^[A-Z][A-Z0-9_]*$/.test(bearerTokenEnvVar)) throw new Error("bearerTokenEnvVar must be an environment variable name");
-  return { type: "http", url: parsed.toString(), bearerTokenEnvVar };
+  if (bearerTokenEnvVar !== undefined && !/^[A-Z][A-Z0-9_]*$/.test(bearerTokenEnvVar)) throw new Error("bearerTokenEnvVar must be an environment variable name");
+  parsed.hostname = "127.0.0.1";
+  return bearerTokenEnvVar === undefined
+    ? { type: "http", url: parsed.toString() }
+    : { type: "http", url: parsed.toString(), bearerTokenEnvVar };
 }

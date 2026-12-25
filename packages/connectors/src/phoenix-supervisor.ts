@@ -356,6 +356,9 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       let worldWritable = value !== undefined && /^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(value);
       if (!worldWritable && value !== undefined) { try { worldWritable = (statSync(value).mode & 0o002) !== 0; } catch { /* nonexistent HOME: segment checks below still gate it */ } }
       if (!worldWritable && value !== undefined && /(^|[\\/])\.([\\/]|$)/.test(value)) worldWritable = true;
+      // F-63: system directories are not a home — a child trusting HOME=/etc
+      // (or /usr, /proc, C:\Windows) reads planted system config, not user config.
+      if (!worldWritable && value !== undefined && (/^\/(?:etc|proc|sys|dev|boot|bin|sbin|usr|lib|lib64)(?:\/|$)/.test(value) || /^[a-z]:\\(?:windows|program files)(?:\\|$)/i.test(value) || /^\/var\/(?!root(?:\/|$))/.test(value))) worldWritable = true;
       // F-7: no strict home-shape allowlist — /var/root, /workspace,
       // container-managed homes etc. are legitimate; the world-writable
       // check above plus absolute/control-char/`..` checks cover the threat.
@@ -1045,7 +1048,7 @@ export class PhoenixSupervisor {
           } catch { return null; }
         };
         const childPid = expectedChild.pid;
-        const childStartTime = childPid !== undefined ? procStatUncached(childPid)?.startTime : undefined;
+        let childStartTime = childPid !== undefined ? procStatUncached(childPid)?.startTime : undefined;
         // F-3: always read a fresh (uncached) stat — a cached alive stat
         // within a TTL could pass after the genuine child exited and the
         // port was taken over, harvesting the bearer on a fresh dial.
@@ -1057,9 +1060,14 @@ export class PhoenixSupervisor {
           const now = procStatUncached(pid);
           if (now === null || now.state.startsWith("Z")) return false;
           if (childStartTime) {
-            if (now.startTime !== childStartTime) return false;
+            if (!now.startTime || now.startTime !== childStartTime) return false;
           } else if (childPid !== undefined) {
-            return false; // F-26: incl. win32 — OS-readable now but start-time capture missed: fail closed (reuse/zombie indistinguishable)
+            // F-54: start-time capture can miss at probe start (child just
+            // spawned, /proc not yet visible) — capture lazily on the first
+            // successful stat instead of failing closed forever; an empty
+            // start-time still fails closed (reuse/zombie indistinguishable).
+            childStartTime = now.startTime !== "" ? now.startTime : undefined;
+            if (!childStartTime) return false;
           }
           return true;
           })();

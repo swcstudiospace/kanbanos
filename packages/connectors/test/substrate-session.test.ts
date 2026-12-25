@@ -950,17 +950,21 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
   it("F-6/F-7/F-2: default register wire body carries only AES-GCM ciphertext; responder attests via Ed25519 pinned fingerprint", async () => {
     let body = "";
     let seenNonce = "";
+    let seenProof = "";
+    let postNonce = "";
+    let postProof = "";
     let port = 0;
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
     const fingerprint = `raw:${spki.subarray(-32).toString("hex")}`; // F-1: key-material pin (sha256: hash pins rejected)
     const server = createServer((req, res) => {
       const nonce = req.headers["x-kanbanos-substrate-challenge"];
-      if (typeof nonce === "string" && seenNonce === "") seenNonce = nonce;
       if (typeof nonce === "string") {
+        seenNonce = nonce; // F-52: last challenge before the POST is the preSend attestation
         const expected = `127.0.0.1:${port}`;
         const payload = ["kanbanos-substrate-attestation/v1", nonce, expected, expected].map((f) => `${Buffer.byteLength(f, "utf8")}:${f}`).join("");
         const proof = sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
+        seenProof = proof;
         res.writeHead(200, {
           "x-kanbanos-substrate": "kanbanos-substrate",
           "x-kanbanos-substrate-proof": proof,
@@ -977,6 +981,8 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       });
       req.on("end", () => {
         body = data;
+        postNonce = seenNonce; // snapshot the preSend attestation at POST time (a later re-challenge overwrites seen*)
+        postProof = seenProof;
         res.writeHead(200, { "x-kanbanos-substrate": "kanbanos-substrate", "content-type": "application/json" });
         res.end(JSON.stringify({ agentId: "agent:s1" }));
       });
@@ -998,15 +1004,16 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       // can relay this sender by presenting it to the local raw-token verifier;
       // never HMAC(sharedToken, sessionId).
       const token = registry.steeringTokenFor("s1")!;
-      // F-6/F-70: raw token never on the wire; the credential-holding
-      // responder can decrypt steeringTokenCiphertext with sha256(token)
-      // only — the challenge nonce is deliberately not in the key.
+      // F-6/F-52: raw token never on the wire; the attested responder
+      // decrypts steeringTokenCiphertext with the session/nonce/proof-bound
+      // key — sha256(token) alone no longer suffices for body observers.
       expect(body).not.toContain(token);
       const parsed = JSON.parse(body) as { steeringTokenCiphertext: string };
       expect(parsed.steeringTokenCiphertext).toBeTruthy();
       const [ivB64, tagB64, ctB64] = parsed.steeringTokenCiphertext.split(".");
-      expect(seenNonce).toBeTruthy(); // challenge still issued/proved; nonce is not a key ingredient
-      const key = createHash("sha256").update("test-token").digest();
+      expect(postNonce).toBeTruthy(); // preSend challenge issued/proved and bound into the key
+      expect(postProof).toBeTruthy();
+      const key = createHash("sha256").update(["test-token", "s1", postNonce, postProof].join("\0")).digest();
       const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64!, "base64url"));
       decipher.setAuthTag(Buffer.from(tagB64!, "base64url"));
       const decrypted = Buffer.concat([decipher.update(Buffer.from(ctB64!, "base64url")), decipher.final()]).toString("utf8");

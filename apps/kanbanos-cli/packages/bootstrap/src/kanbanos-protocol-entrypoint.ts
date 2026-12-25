@@ -1450,6 +1450,10 @@ export async function runKanbanOSProtocolAgent(
   // detached/offline publish must retry the eviction instead of hitting
   // the marker===trusted early return (the marker already reads false).
   const substrateEvictionPendingBySession = new Set<string>();
+  // F-61: at most one pending trust/evict retry timer per session — a new
+  // publish supersedes (clears) the previous flap's timer instead of
+  // accumulating unbounded retry closures under a stalling squatter.
+  const substrateMcpRetryTimerBySession = new Map<string, ReturnType<typeof setTimeout>>();
   // F-9: globally monotonic epochs — a reused sessionId never reissues an old
   // epoch value, so stale endSession/evict calls are always detectable.
   let substrateEpochCounter = 0;
@@ -1522,6 +1526,8 @@ export async function runKanbanOSProtocolAgent(
       substrateMcpTrustedBySession.set(status.sessionId, trusted);
       const epoch = ++substrateEpochCounter;
       substrateMcpEpochBySession.set(status.sessionId, epoch);
+      const priorRetryTimer = substrateMcpRetryTimerBySession.get(status.sessionId);
+      if (priorRetryTimer !== undefined) { clearTimeout(priorRetryTimer); substrateMcpRetryTimerBySession.delete(status.sessionId); }
       const isCurrent = () =>
         substrateMcpEpochBySession.get(status.sessionId) === epoch &&
         (substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted;
@@ -1600,7 +1606,10 @@ export async function runKanbanOSProtocolAgent(
                 const scheduleEvictRetry = (): void => {
                   const delayMs = Math.min(1_000 * 2 ** evictRetryAttempt, 30_000);
                   evictRetryAttempt += 1;
+                  const prior = substrateMcpRetryTimerBySession.get(status.sessionId);
+                  if (prior !== undefined) clearTimeout(prior);
                   const timer = setTimeout(() => {
+                    substrateMcpRetryTimerBySession.delete(status.sessionId);
                     if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
                     void (async () => {
                       try {
@@ -1641,6 +1650,11 @@ export async function runKanbanOSProtocolAgent(
                 scheduleEvictRetry();
               }
             } else {
+              // F-62: a transient (non-provablyLive) failure on the untrusted
+              // path must restore pending-eviction, or the next detached
+              // publish early-returns on the false marker and eviction
+              // depends solely on a timer a later epoch change cancels.
+              if (!trusted) substrateEvictionPendingBySession.add(status.sessionId);
               // F-6: do not rely on a later publish — same-agent re-verification
               // suppresses publishing in #runAttach. Keep the trusted marker
               // and retry on a timer until it succeeds or the epoch ends
@@ -1651,7 +1665,10 @@ export async function runKanbanOSProtocolAgent(
               const retryTrustedRefresh = (): void => {
                 const delayMs = Math.min(1_000 * 2 ** retryAttempt, 30_000);
                 retryAttempt += 1;
+                const prior = substrateMcpRetryTimerBySession.get(status.sessionId);
+                if (prior !== undefined) clearTimeout(prior);
                 const timer = setTimeout(() => {
+                  substrateMcpRetryTimerBySession.delete(status.sessionId);
                   if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
                   void (async () => {
                     try {
@@ -1666,6 +1683,14 @@ export async function runKanbanOSProtocolAgent(
                           sessionId: status.sessionId,
                           errorType: retryError instanceof Error ? retryError.name : typeof retryError,
                         });
+                      }
+                      // F-62: a timer retry that now proves the entry still
+                      // live on the untrusted path escalates via pending-
+                      // eviction (next publish retries refresh+evict)
+                      // instead of rescheduling refresh forever.
+                      if (!trusted && (retryError as { provablyLive?: boolean }).provablyLive === true) {
+                        substrateEvictionPendingBySession.add(status.sessionId);
+                        return;
                       }
                       retryTrustedRefresh();
                     }

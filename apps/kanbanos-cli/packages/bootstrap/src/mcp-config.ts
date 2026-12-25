@@ -389,7 +389,9 @@ export function resolveEffectiveMcpConfiguration(input: {
     (credential && (/(?<![A-Za-z0-9_])substrate_token(?![A-Za-z0-9_])/i.test(s) || aliasReferenced(s)));
   const referencesSubstrateToken = (s: string, credential = false): boolean => {
     if (basicTokenRef(s, credential)) return true;
-    if (!credential) return false; // F-10: no base64/hex-run decoding outside credential contexts
+    // F-59: decode runs in EVERY field — the client expands/decodes args,
+    // url and command too, so an encoded token there reaches 7410 as surely
+    // as in a header. (Bare-word/alias checks above remain credential-gated.)
     try {
       const decoded = decodeURIComponent(s);
       if (decoded !== s && basicTokenRef(decoded)) return true;
@@ -472,7 +474,7 @@ export function resolveEffectiveMcpConfiguration(input: {
           // single-element tuple to the client.
           if (Array.isArray(item) && item.length >= 2 && typeof item[0] === "string" && Array.isArray(r.value) && r.value.length < item.length) { changed = true; continue; }
           // headers/env pair whose value leaf was scrubbed: drop the pair.
-          if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && (["name", "key", "value", "header", "env"].some((k) => k in (item as Record<string, unknown>)) || (r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))))) { changed = true; continue; }
+          if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && ((("name" in (item as Record<string, unknown>)) || ("key" in (item as Record<string, unknown>))) && (("value" in (item as Record<string, unknown>)) || ("val" in (item as Record<string, unknown>)))) || (r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))))) { changed = true; continue; }
           out.push(r.value);
           changed ||= r.changed;
         }
@@ -486,8 +488,17 @@ export function resolveEffectiveMcpConfiguration(input: {
         // closed above via containsTokenReference; a prototype accessor could
         // yield a token on later client access, so that also fails closed.
         if (containsTokenReference(value, new Set())) return { keep: false, changed: true, lost: true };
+        // F-60: a prototype accessor alone no longer evicts the whole entry
+        // (any class with a getter anywhere) — fail closed only when the
+        // getter, invoked on this instance, actually yields a token ref.
         for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
-          if (Reflect.ownKeys(p).some((k) => { const d = Object.getOwnPropertyDescriptor(p, k); return d !== undefined && !("value" in d); })) return { keep: false, changed: true, lost: true };
+          for (const k of Reflect.ownKeys(p)) {
+            const d = Object.getOwnPropertyDescriptor(p, k);
+            if (d === undefined || "value" in d || typeof d.get !== "function") continue;
+            let gv: unknown;
+            try { gv = d.get.call(value); } catch { continue; }
+            if (containsTokenReference(gv, new Set())) return { keep: false, changed: true, lost: true };
+          }
         }
         return { keep: true, value, changed: false, lost: false };
       }
@@ -501,9 +512,11 @@ export function resolveEffectiveMcpConfiguration(input: {
       for (const key of Reflect.ownKeys(value as Record<PropertyKey, unknown>)) {
         if (typeof key === "string" && referencesSubstrateToken(key, inCredentialMap || /(?:bearer|auth|token|credential|secret|^env$|^headers$)/i.test(key))) { changed = true; lost = true; continue; }
         const desc = Object.getOwnPropertyDescriptor(value, key);
-        // F-11: never materialize an accessor by reading it once — a
-        // getter clean now can yield the token later; drop the field.
-        if (desc !== undefined && !("value" in desc)) { changed = true; lost = true; continue; }
+        // F-60: materialize a benign accessor by reading it once into the
+        // scrubbed copy (the copy carries a data prop, so a later token-
+        // yielding getter on the source is never invoked by the client);
+        // a throwing getter still drops fail-closed in the read below.
+        if (desc !== undefined && !("value" in desc)) changed = true;
         let val: unknown;
         try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
         const childInCredential = inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(key));

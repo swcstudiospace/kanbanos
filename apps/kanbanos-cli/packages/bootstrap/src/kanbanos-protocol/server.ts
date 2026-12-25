@@ -98,7 +98,6 @@ import {
   getSubstrateAttachStatus,
   getToolkitSnapshot,
   hasLiveSubstrateMcpEntry,
-  hasProvablyLiveSubstrateMcpEntry,
   liveSubstrateMcpEntryNames,
   pauseSubstrateSteering,
   receiveSubstrateSteering,
@@ -433,6 +432,16 @@ export class KanbanOSProtocolAgentServer {
     // connection not yet disconnected) is a failure the caller retries,
     // not a success; requiring a live entry here could only pass on that
     // stale connection and would wedge the entrypoint in reload retries.
+    let disconnectError: unknown;
+    // F-57: a disconnect that was actually needed (discovered entry, or
+    // discovery itself failed) is never discarded on the list projection
+    // alone — reconnect lag can render the projection absent/terminal
+    // while the pooled connection is still usable.
+    let disconnectUnproven = false;
+    const assertDisconnectProved = (): void => {
+      if (!disconnectUnproven) return;
+      throw disconnectError instanceof Error ? disconnectError : new Error(`refreshSessionMcpTrust: substrate disconnect unproven for session ${sessionId}; retry`);
+    };
     const verifyTrustedLive = async (): Promise<void> => {
       if (typeof record.app.listMcpServers !== "function") {
         throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate enrollment for session ${sessionId}`);
@@ -440,28 +449,34 @@ export class KanbanOSProtocolAgentServer {
       const liveNow = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
       assertCurrent();
       if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
-      // F-1: reuse the canonical live check — JSON.stringify drops callable
-      // entries and misses the URL-less pooled {status:'connected',transport:'http'}
-      // projection under `substrate`, which hasLiveSubstrateMcpEntry treats as live.
-      const stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env); // F-30+F-35: URL-less `substrate` projection may be a legitimate distinct-port user server — not provably built-in; union host+process tokens
+      // F-50/F-51: the pre-proxy trusted state is ABSENT entry (resolveEffective
+      // removes built-in 7410 on enable; no replacement is merged yet), so ANY
+      // live entry counts as failure — including the real URL-less pooled
+      // {status:'connected',transport:'http'} projection under the canonical
+      // `substrate` key, which hasProvablyLiveSubstrateMcpEntry misses (no
+      // URL/bearer) and would leave a squatter-reachable entry live forever.
+      // hasLiveSubstrateMcpEntry keeps renamed unrelated URL-less servers out.
+      const stillBuiltIn = hasLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
       if (stillBuiltIn) throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`), { provablyLive: true as const });
+      assertDisconnectProved();
     };
-    let disconnectError: unknown;
     if (substrate !== undefined && !trustedAtEntry) {
       // F-4: disconnect every live substrate-shaped entry (any key), discovered
       // best-effort from the pre-reload live map; fall back to 'substrate'.
       let names = ["substrate"];
+      let discovered = false;
       try {
         if (typeof record.app.listMcpServers === "function") {
           const found = liveSubstrateMcpEntryNames(await boundedApp(() => record.app.listMcpServers!(), "listMcpServers"), this.context.deps.env); // F-35
-          if (found.length > 0) names = found;
+          if (found.length > 0) { names = found; discovered = true; }
         }
-      } catch { /* fall back to the literal key */ }
+      } catch (error) { /* fall back to the literal key; discovery failure itself is unproven (F-57) */ disconnectError ??= error; disconnectUnproven = true; }
       for (const name of names) {
         try {
           await boundedApp(() => record.app.disconnectMcpServer?.(name), "disconnectMcpServer");
         } catch (error) {
           disconnectError ??= error;
+          if (discovered) disconnectUnproven = true;
         }
       }
     }
@@ -558,10 +573,10 @@ export class KanbanOSProtocolAgentServer {
       }
       throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after revocation reload for session ${sessionId}`), { provablyLive: true as const });
     }
-    // F-30: revocation is proved above (reload done, no live substrate
-    // entry remains), so a stored pre-reload disconnectError — including
-    // the fallback `substrate` disconnect failing on an already-gone
-    // entry — must not drive the caller retry/evict path here.
+    // F-57: revocation via the list projection alone does not prove a
+    // needed disconnect landed (reconnect lag) — surface it as a transient
+    // retry instead of discarding disconnectError after the proof.
+    assertDisconnectProved();
     // F-46: trust flipped back during the live check — reload trusted snapshot.
     if (!trustedAtEntry && isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); } // F-4: flipped back during the live check — prove enrollment
   }

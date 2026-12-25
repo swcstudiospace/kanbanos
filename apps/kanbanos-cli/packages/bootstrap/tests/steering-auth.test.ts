@@ -67,6 +67,10 @@ describe("production verifySteeringSender (F-1/F-7)", () => {
         senderSessionId: "s2",
         senderVerified: true,
         steeringToken,
+        // F-65: real registries always supply generations — the mock must
+        // too, or the incarnation re-check (second snapshot pass) is skipped.
+        senderGeneration: 1,
+        targetGeneration: 1,
       }),
     });
     const base = { targetSessionId: "s1", fromAgentId: "agent:s2", message: "hi" } as const;
@@ -77,6 +81,28 @@ describe("production verifySteeringSender (F-1/F-7)", () => {
     expect(verifyProductionSteeringSender(snapshotRegistry("real-token"), { ...base, requestId: "e4", fromAgentToken: "" })).toBe(false);
     // Control: the correct non-empty token still verifies via the snapshot path.
     expect(verifyProductionSteeringSender(snapshotRegistry("real-token"), { ...base, requestId: "e5", fromAgentToken: "real-token" })).toBe(true);
+  });
+
+  it("F-65: incarnation re-check rejects when generations change between snapshot passes", () => {
+    const base = { targetSessionId: "s1", fromAgentId: "agent:s2", fromAgentToken: "real-token", requestId: "g1", message: "hi" } as const;
+    const snapFor = (senderGeneration: number, targetGeneration: number) => ({
+      targetFound: true, targetAttached: true, targetPaused: false, targetAgentId: "agent:s1",
+      targetVerified: true, ambiguousSender: false, senderSessionId: "s2", senderVerified: true,
+      steeringToken: "real-token", senderGeneration, targetGeneration,
+    });
+    const registryWith = (snaps: ReturnType<typeof snapFor>[]) => {
+      let calls = 0;
+      return {
+        listStatuses: () => [], steeringTokenFor: () => undefined, hasVerifiedAttach: () => true,
+        steeringSenderSnapshot: () => snaps[Math.min(calls++, snaps.length - 1)]!,
+      };
+    };
+    // Same generations on both passes: verifies.
+    expect(verifyProductionSteeringSender(registryWith([snapFor(1, 1), snapFor(1, 1)]), base)).toBe(true);
+    // Sender incarnation changed between passes (session reused): reject.
+    expect(verifyProductionSteeringSender(registryWith([snapFor(1, 1), snapFor(2, 1)]), base)).toBe(false);
+    // Target incarnation changed between passes: reject.
+    expect(verifyProductionSteeringSender(registryWith([snapFor(1, 1), snapFor(1, 2)]), base)).toBe(false);
   });
 
   it("fails closed without steeringSenderSnapshot even when hasVerifiedAttach retains proof", () => {
