@@ -32,7 +32,7 @@
     "test:auto-update-ca-constraints-smoke": "node scripts/auto-update-ca-constraints-smoke.mjs",
     "test:auto-update-rollback-pending-smoke": "node scripts/auto-update-rollback-pending-smoke.mjs",
     "test:auto-update-source-security-smoke:generic": "node scripts/auto-update-source-security-smoke.mjs && node scripts/auto-update-source-security-behavioral-smoke.mjs",
-    "test:auto-update-source-security-smoke": "node scripts/auto-update-source-security-smoke.mjs && node scripts/auto-update-source-security-behavioral-smoke.mjs && node scripts/auto-update-source-security-behavioral-smoke.mjs --platform-leg",
+    "test:auto-update-source-security-smoke": "node scripts/auto-update-source-security-smoke.mjs && node scripts/auto-update-source-security-behavioral-smoke.mjs",
     "test:auto-update-source-security-smoke:platform-leg": "node scripts/auto-update-source-security-behavioral-smoke.mjs --platform-leg",
     "test:auto-update-source-security-smoke:appimage": "node scripts/auto-update-source-security-behavioral-smoke.mjs --appimage",
     "test:auto-update-source-security-smoke:nsis": "node scripts/auto-update-source-security-behavioral-smoke.mjs --nsis",

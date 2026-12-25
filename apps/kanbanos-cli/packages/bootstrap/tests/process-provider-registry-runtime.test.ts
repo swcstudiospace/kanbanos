@@ -320,7 +320,7 @@ describe("process provider registry runtime", () => {
           issuedWrites += 1;
         }
       }
-      let expectedDiskRevision = lastIssuedRevision;
+      const expectedDiskRevision = lastIssuedRevision;
       const assertObservedMatchesDisk = async () => {
         // F-13: snapshot -> disk -> snapshot again; if the snapshot moved
         // during the async disk read the pair is not atomic, so retry the
@@ -335,7 +335,10 @@ describe("process provider registry runtime", () => {
         try {
           diskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
         } catch (readError) {
-          lastObservedDiskRevision = undefined;
+          // F-19: keep the last successfully-read disk revision for the
+          // diagnostic (do not blank it); a parse error here is a torn
+          // read the atomic rename should prevent — it is surfaced via
+          // lastDiskReadError in the failure diagnostic, not hidden.
           lastDiskReadError = readError instanceof Error ? `${readError.name}: ${readError.message}` : String(readError);
           throw readError;
         }
@@ -391,7 +394,6 @@ describe("process provider registry runtime", () => {
         try {
           diskAfterProvider = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
         } catch (readError) {
-          lastObservedDiskRevision = undefined;
           lastDiskReadError = readError instanceof Error ? `${readError.name}: ${readError.message}` : String(readError);
           throw readError;
         }
@@ -419,7 +421,7 @@ describe("process provider registry runtime", () => {
           // F-19 (review): report issued writes (not loop attempts) as the
           // count — a snapNow catch-up sets observed without a third write,
           // so attempts and the issued floor (initial+issuedWrites) diverge.
-          `builtin snapshot did not catch up after ${issuedWrites} issued writes (loop attempts=${attempts}, issued floor=${expectedDiskRevision}, latest on disk=${String(lastObservedDiskRevision ?? lastStaleDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
+          `builtin snapshot did not catch up after ${issuedWrites} issued writes (loop attempts=${attempts}, issued floor=${expectedDiskRevision}, latest successfully-read on disk=${String(lastObservedDiskRevision ?? "unknown")}${lastDiskReadError ? `, last disk read error=${lastDiskReadError}` : ""}, snapshot=${String(lastPolledSnapshotRevision ?? lastStaleSnapshotRevision ?? "none")})`,
           { cause: error ?? undefined },
         );
       }
@@ -428,7 +430,7 @@ describe("process provider registry runtime", () => {
     }
     // F-13 (review): explicit 20s test budget (2×1.5s loop + 6s catch-up ≈9s
     // plus dispose/cleanup) so the default 5s timeout cannot mask the diagnostic.
-  }, 20_000);
+  }, 12_000);
   it("真实 Built-in 下完整状态跨协议往返；仅切 current 即更新 Worker 的有效选择", async () => {
     const root = await temporaryDirectory();
     const runtime = await startProcessProviderRegistryRuntime({

@@ -99,9 +99,11 @@ describe("Windows shell command quoting", () => {
     for (const ok of ["%20", "https://x/%20y"]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
-    // F-15 (round-4): two %20 URL escapes in one arg PASS (inner "20b" starts with the %20 escape, not a %1 positional); all-digit %200% still rejects.
-    for (const ok of ["a%20b%20c", "https://x/%20a%20b%20c", "%20a%"]) {
-      expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
+    // F-18: paired %20 forms REJECT on every path (per-arg and joined
+    // line alike — cmd.exe expands %2 on the .cmd-shim batch path); only
+    // a lone unpaired %20 passes. All-digit %200% also rejects.
+    for (const bad of ["a%20b%20c", "https://x/%20a%20b%20c", "%20a%"]) {
+      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     expect(() => quoteArgsForWindowsShell(["%200%"])).toThrow();
     // F-12: ONE contract (see hasWindowsShellExpansion) — digit-start joined
@@ -1363,14 +1365,21 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
       expect(plain.command).toBe(dotted.command);
       expect(dotted.command.toLowerCase()).toContain("program files");
     }
-    // F-18 (round-4): stripped-env csc fallback vets the well-known canonical location (C:, or canonical execPath drive) with full checks; env-named drives never anchor.
-    expect(fallbackWindowsCscPath({}, (p: string) => p, "C:\\portable\\node.exe")).toBe(
-      "c:\\windows\\microsoft.net\\framework64\\v4.0.30319\\csc.exe",
-    );
-    expect(fallbackWindowsCscPath({ SystemDrive: "D:" }, (p: string) => p, "C:\\portable\\node.exe")).toBe(
-      "c:\\windows\\microsoft.net\\framework64\\v4.0.30319\\csc.exe",
-    );
+    // F-13: stripped-env csc fallback NEVER fabricates corroboration —
+    // empty or SystemDrive-only env trusts nothing (a planted canonical
+    // tree must not pass); only a real corroborated env vets, via the
+    // real env passed through (never a synthetic triple).
+    expect(fallbackWindowsCscPath({}, (p: string) => p, "C:\\portable\\node.exe")).toBeNull();
+    expect(fallbackWindowsCscPath({ SystemDrive: "D:" }, (p: string) => p, "C:\\portable\\node.exe")).toBeNull();
     expect(fallbackWindowsCscPath({}, null as never, "C:\\portable\\node.exe")).toBeNull();
+    if (process.platform !== "win32")
+      expect(
+        fallbackWindowsCscPath(
+          { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
+          (p: string) => p,
+          "C:\\portable\\node.exe",
+        ),
+      ).toBe("c:\\windows\\microsoft.net\\framework64\\v4.0.30319\\csc.exe");
     // F-13/F-14 (review round): bare generic trailing-dot resolves like its normalized bare spelling.
     // F-13 (round-2): trailing-dot bare .exe now throws without a trusted candidate.
     expect(() => resolveWindowsShellSpawn("git.exe.", { env: {} })).toThrow(/refusing/);
@@ -1438,8 +1447,11 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // F-13/F-14 (review): no legacy resurrection at the runCommand layer on
     // win32 — untrusted absolute .exe/.cmd and bare names are refused; on
     // POSIX the windows resolver is not in play and spawn fails ENOENT.
-    const expectedCmdFailure =
-      process.platform === "win32" ? /refusing/ : /ENOENT|failed with code/;
+    // F-17: stripped-env legacy contract restored at the runCommand
+    // layer — absolute caller-named .exe and bare generic names with no
+    // corroborated where.exe direct/PATH-spawn (failure is the spawn),
+    // never a trust refusal.
+    const expectedCmdFailure = /ENOENT|failed with code/;
     expect(() => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never)).toThrow(
       expectedCmdFailure,
     );
@@ -1523,8 +1535,10 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // F-13 (review): runCommand on win32 must refuse an untrusted absolute
     // generic .exe instead of resurrecting it as an unchecked direct spawn.
     if (process.platform === "win32") {
+      // F-17: absolute caller-named .exe in a stripped env direct-spawns
+      // (legacy contract) — failure is the spawn (ENOENT), not a refusal.
       expect(() => runCommand("C:\\Temp\\evil\\node.exe", [], { env: {} } as never)).toThrow(
-        /refusing untrusted/,
+        /ENOENT|failed with code/,
       );
     }
   });

@@ -222,7 +222,7 @@ globalThis.__smokeInstallHandlers = new Map();
 const __origIpcHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => { globalThis.__smokeInstallHandlers.set(channel, handler); if (typeof ipcMain.removeHandler === 'function') { try { ipcMain.removeHandler(channel); } catch {} } return __origIpcHandle(channel, handler); };
 await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
-async function settle(predicate) {
+async function settle(predicate, windowMs = 1500) {
   // F-15 (this round): stability signature includes wire/log/token counts,
   // not only updater state — a late response/log line resets the window.
   // Require BOTH the signature stable AND the predicate continuously held
@@ -231,7 +231,7 @@ async function settle(predicate) {
   // F-14/F-15 (this round): WINDOW/deadline/comment must agree (1500ms / 10s) —
   // the previous 1000ms/4000ms code under a 1500ms/5s comment both misled
   // tuning and shrank the stability window the late-call race needs.
-  const WINDOW = 1500;
+  const WINDOW = windowMs;
   // F-16: serverInFlight is deliberately NOT in the stability signature —
   // the separate held check already requires serverInFlight === 0
   // continuously, and including the count made settle spin on
@@ -257,7 +257,7 @@ async function settle(predicate) {
   // condition and body and reset both clocks on a predicate rise, so a
   // flapping updater could loop to the deadline even once the final state
   // was correct.
-  const deadline = Date.now() + 10000;
+  const deadline = Date.now() + Math.max(10000, windowMs * 3);
   // F-19: held also requires no response in flight, so a predicate that
   // is already true at entry cannot snapshot over a slow late response.
   // F-17 (this round): predicate/signature evaluated ONCE per iteration
@@ -291,20 +291,22 @@ const initSnapshot = { tokenCalls, wire: wire.map((w) => ({ ...w })), logs: [...
 const verifySnapshot = { isNative: autoUpdater.verifyUpdateCodeSignature === nativeVerifyUpdateCodeSignature, source: String(autoUpdater.verifyUpdateCodeSignature ?? '').slice(0, 200) };
 const scenarios = [];
 for (const m of ['present', 'switch', 'logout', 'illegal', 'throw']) {
-  mode = m; wire.length = 0; tokenCalls = 0; globalThis.__smokeLogs.length = 0;
+  mode = m; wire.length = 0; tokenCalls = 0; globalThis.__smokeLogs.length = 0; responsesFinished = 0; lastResponseFinishedAt = 0;
   let checkError = null;
   try { await autoUpdater.checkForUpdates(); } catch (e) { checkError = String(e?.message ?? e); }
   await settle();
-  // F-18 (review): second window after check — a late resolver call
-  // landing just after the first window must not be missed by snapshot.
-  await settle();
+  // F-16: second window after check uses a longer explicit window and a
+  // tokenCalls predicate — a no-predicate 1.5s settle can exit before a
+  // lazy resolver call triggered by a timer/retry beyond the window,
+  // making tokenCalls===0 pass vacuously.
+  await settle(() => tokenCalls === 0, 3000);
   let downloadError = null;
   let downloadAttempted = false;
   if ((m === 'present' || m === 'switch') && getAutoUpdaterState().kind === 'update-available') {
     downloadAttempted = true;
     try { await downloadAvailableUpdate('smoke-wire-check'); } catch (e) { downloadError = String(e?.message ?? e); }
     await settle();
-    await settle();
+    await settle(() => tokenCalls === 0, 3000);
   }
   scenarios.push({ mode: m, tokenCalls, checkError, downloadError, downloadAttempted, state: getAutoUpdaterState().kind, wire: wire.map((w) => ({ ...w })), logs: [...globalThis.__smokeLogs], packageDownloads: wire.filter((w) => w.url.endsWith('/KanbanOS-3.19.1.AppImage')).length });
 }
@@ -512,15 +514,31 @@ try {
   if (typeof ghOrigExecutor?.download === 'function') {
     ghExecutor.download = async (url, destination, downloadOptions) => {
       const rawUrl = String(url?.href ?? url ?? '');
-      // F-13 (round-4): snapshot headers AT CALL TIME from every live source (executor defaults may have been mutated after fixture creation, and headers added inside the original executor's own download() are captured by routing its internal request() through the recording ghExecutor.request below) — never a creation-time snapshot alone.
-      const liveHeaders = { ...(autoUpdater.requestHeaders ?? {}), ...(ghOrigExecutor.requestHeaders ?? {}), ...(downloadOptions?.headers ?? downloadOptions?.requestHeaders ?? {}) };
-      ghRequests.push({ url: rawUrl, headers: { ...liveHeaders } });
-      if (Object.keys(liveHeaders).some((k) => k.toLowerCase() === 'authorization')) throw new Error('credential header rejected at packaged GitHub wire executor (download leg)');
+      // F-15: merge BOTH header fields (?? dropped requestHeaders when
+      // headers was present), deep-scan every downloadOptions field for
+      // an Authorization key, snapshot the whole options bag into the
+      // recorded entry, and refresh the entry AFTER the original
+      // executor runs (it may mutate options/add headers internally;
+      // internal request() calls also record via ghExecutor.request).
+      const collectHeaders = (opts) => ({ ...(opts?.headers ?? {}), ...(opts?.requestHeaders ?? {}), ...(opts?.headersList ?? {}) });
+      const findAuthKey = (v, seen = new Set()) => { if (!v || typeof v !== 'object' || seen.has(v)) return false; seen.add(v); return Object.entries(v).some(([k, val]) => k.toLowerCase() === 'authorization' || findAuthKey(val, seen)); };
+      const snapshotOpts = (v, seen = new Map()) => { if (v === null || typeof v !== 'object') return typeof v === 'function' ? '[function]' : v; if (seen.has(v)) return '[cycle]'; const out = {}; seen.set(v, out); for (const k of Object.keys(v)) out[k] = snapshotOpts(v[k], seen); return out; };
+      const liveHeadersNow = () => ({ ...(autoUpdater.requestHeaders ?? {}), ...(ghOrigExecutor.requestHeaders ?? {}), ...collectHeaders(downloadOptions) });
+      const hasAuth = (h) => Object.keys(h).some((k) => k.toLowerCase() === 'authorization');
+      const recorded = { url: rawUrl, headers: { ...liveHeadersNow() }, downloadOptions: snapshotOpts(downloadOptions ?? null) };
+      ghRequests.push(recorded);
+      if (hasAuth(recorded.headers) || findAuthKey(downloadOptions)) throw new Error('credential header rejected at packaged GitHub wire executor (download leg)');
       const localPath = ghLocalPath(rawUrl);
       if (!localPath) throw new Error(`unexpected packaged GitHub wire URL: ${rawUrl}`);
       const prevRequest = ghOrigExecutor.request;
-      try { ghOrigExecutor.request = ghExecutor.request; return await ghOrigExecutor.download(new URL(feedUrl.replace(/\/$/, '') + localPath), destination, downloadOptions); }
-      finally { try { ghOrigExecutor.request = prevRequest; } catch {} }
+      try {
+        ghOrigExecutor.request = ghExecutor.request;
+        const dlResult = await ghOrigExecutor.download(new URL(feedUrl.replace(/\/$/, '') + localPath), destination, downloadOptions);
+        recorded.headers = { ...recorded.headers, ...liveHeadersNow() };
+        recorded.downloadOptions = snapshotOpts(downloadOptions ?? null);
+        if (hasAuth(recorded.headers) || findAuthKey(downloadOptions)) throw new Error('credential header rejected at packaged GitHub wire executor (download leg, post-call)');
+        return dlResult;
+      } finally { try { ghOrigExecutor.request = prevRequest; } catch {} }
     };
   }
   autoUpdater.httpExecutor = ghExecutor;

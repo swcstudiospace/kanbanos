@@ -147,7 +147,11 @@ const hasWindowsShellExpansion = (value) => {
       // never implemented — a%20b%20c (inner "20b") is two legitimate %20
       // escapes, not a %1 positional. Inners starting "20" pass this rule
       // (all-digit inners like %200% still reject above; %12foo% rejects).
-      if (inner !== "" && !inner.startsWith("20") && /^[0-9]+[A-Za-z_]/.test(inner))
+      // F-18: no %20 carve-out for paired forms — on the .cmd-shim batch
+      // path cmd.exe expands %2 in a%20b%20c, so a paired digit-start
+      // inner rejects everywhere (per-arg and joined line alike); a lone
+      // unpaired %20 (no second %) still passes above.
+      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner))
         return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
@@ -585,20 +589,18 @@ export function fallbackWindowsComSpecPath(env = process.env, resolveRealPath = 
 // Env-named drives are never anchors (that was the spoofed-root bypass).
 export function fallbackWindowsCscPath(env = process.env, resolveRealPath = realpathSync, execPath = process.execPath) {
   if (!resolveRealPath) return null;
-  void env;
-  const drives = [];
-  const ep = typeof execPath === "string" ? execPath.replace(/\//g, "\\") : "";
-  const epDrive = /^([a-zA-Z]:)\\/.test(ep) ? ep.slice(0, 2).toLowerCase() : null;
-  const epSegs = epDrive ? ep.slice(3).toLowerCase().split("\\") : [];
-  if (epDrive && (epSegs[0] === "program files" || epSegs[0] === "program files (x86)" || epSegs[0] === "hostedtoolcache" || epSegs[0] === "windows"))
-    drives.push(epDrive);
-  if (!drives.includes("c:")) drives.push("c:");
-  for (const drive of drives) {
-    const synthetic = { SystemRoot: `${drive}\\Windows`, windir: `${drive}\\Windows`, SystemDrive: `${drive.slice(0, 2)}` };
-    for (const dir of ["Framework64", "Framework"]) {
-      const hit = isTrustedWindowsCscCandidate(`${drive}\\Windows\\Microsoft.NET\\${dir}\\v4.0.30319\\csc.exe`, synthetic, resolveRealPath);
-      if (hit) return hit;
-    }
+  void execPath;
+  // F-13: never fabricate a corroborated SystemRoot/windir/SystemDrive
+  // triple from a drive letter — a synthetic env makes
+  // resolveTrustedWindowsSystemRoot see three agreeing vars that were
+  // never in the real environment, blessing a planted canonical tree
+  // when real corroboration is absent/stripped. Vet only under the
+  // REAL env's corroborated root, with the real env passed through.
+  const root = resolveTrustedWindowsSystemRoot(env);
+  if (!root) return null;
+  for (const dir of ["Framework64", "Framework"]) {
+    const hit = isTrustedWindowsCscCandidate(`${root}\\Microsoft.NET\\${dir}\\v4.0.30319\\csc.exe`, env, resolveRealPath);
+    if (hit) return hit;
   }
   return null;
 }
@@ -1723,6 +1725,25 @@ function resolveWindowsSpawnForRunCommand(command, options) {
         const fb = fallbackWindowsComSpecPath(env, (p) => realpathSync(p));
         if (fb) return { shell: fb, command: quoteWindowsShellCommand(vetted) };
       }
+    }
+    // F-17: stripped-env legacy contract — legitimate PATH-only
+    // git/node and caller-named absolute .exe in minimal CI (no
+    // corroborated SystemRoot/SystemDrive, hence no trusted where.exe)
+    // previously spawned and must not hard-fail. Restore narrowly:
+    // absolute caller-named .exe (no search ambiguity) direct-spawns;
+    // bare generic names PATH-spawn ONLY when no corroborated trusted
+    // where.exe exists (a corroborated where that found only untrusted
+    // candidates stays fail-closed above). Tools, relative paths,
+    // .cmd/.bat and paired-% spellings stay fail-closed.
+    if (clean && !isTool) {
+      const bare =
+        !/[\\/]/.test(command) &&
+        /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(command);
+      const bareExe = bare && (!command.includes(".") || /\.exe$/i.test(command));
+      const absExe = absolute && /\.exe$/i.test(command);
+      if (absExe) return { command, direct: true };
+      if (bareExe && !fallbackWindowsWhereExePath(env, (p) => realpathSync(p)))
+        return { command, direct: true };
     }
     throw error;
   }
