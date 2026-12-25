@@ -331,6 +331,24 @@ describe("PhoenixSupervisor", () => {
     }
   }, 15_000);
 
+  it("F-25: concurrent drain() calls both settle when the in-flight dispatch finishes (no lost resolver)", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort(), drainTimeoutMs: 5_000 });
+    try {
+      await supervisor.start();
+      const gate = (() => { let resolveGate!: () => void; const promise = new Promise<void>((res) => { resolveGate = res; }); return { promise, resolve: () => resolveGate() }; })();
+      const inFlight = supervisor.dispatch(async () => { await gate.promise; return "done"; });
+      const drainA = supervisor.drain();
+      const drainB = supervisor.drain();
+      gate.resolve();
+      await expect(inFlight).resolves.toBe("done");
+      await Promise.all([drainA, drainB]); // would hang to drain timeout if drainA's resolver were overwritten
+      expect(supervisor.status().phase).toBe("stopped");
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
   it("F-20 impostor: an unauthenticated 200 responder (bearer not enforced) is never ready", async () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "impostor", { preferredPort: await freePort(), readyTimeoutMs: 600 });

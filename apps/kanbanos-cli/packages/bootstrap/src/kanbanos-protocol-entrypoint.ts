@@ -1767,15 +1767,22 @@ export async function runKanbanOSProtocolAgent(
       // F-10: record the visible attributed timeline entry for every application
       // (fromAgentId+requestId+message) in the target session log, and carry the
       // same attribution visibly in the injected context — never silent smuggling.
+      // F-27: drain above already consumed the steering (requestIds seen), so
+      // a throwing logger must never abort before the injection below —
+      // guard each log call and always return hookSpecificOutput.
       for (const entry of applied) {
-        logger.info("Substrate steering applied", {
-          event: "kanbanos_protocol.substrate.steering_applied",
-          sessionId: input.sessionId,
-          kind: entry.timeline.kind,
-          requestId: entry.timeline.requestId,
-          fromAgentId: entry.timeline.fromAgentId,
-          message: entry.timeline.message,
-        });
+        try {
+          logger.info("Substrate steering applied", {
+            event: "kanbanos_protocol.substrate.steering_applied",
+            sessionId: input.sessionId,
+            kind: entry.timeline.kind,
+            requestId: entry.timeline.requestId,
+            fromAgentId: entry.timeline.fromAgentId,
+            message: entry.timeline.message,
+          });
+        } catch {
+          // Logging must not lose already-drained steering.
+        }
       }
       return {
         hookSpecificOutput: {

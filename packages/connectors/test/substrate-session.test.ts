@@ -1017,7 +1017,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     }
   });
 
-  it("F-9: register POST answered with Connection: close fails closed (POST response is not re-attestation-checked on a non-reusable socket)", async () => {
+  it("F-23: register POST answered with Connection: close attaches (spec permits close after the bearer-bearing response on the preSend-attested socket)", async () => {
     let port = 0;
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
@@ -1055,7 +1055,55 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
         substrateUrl: () => `http://127.0.0.1:${port}/`,
       });
       await attachSession(registry, scheduler);
-      expect(registry.getStatus("s1")?.state).not.toBe("attached");
+      expect(registry.getStatus("s1")?.state).toBe("attached"); // F-23
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("F-24: probe answered with Connection: close still attaches (register re-attests on its own pinned connection)", async () => {
+    let port = 0;
+    let probeGets = 0;
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
+    const fingerprint = `raw:${spki.subarray(-32).toString("hex")}`;
+    const server = createServer((req, res) => {
+      const nonce = req.headers["x-kanbanos-substrate-challenge"];
+      if (typeof nonce === "string") {
+        const expected = `127.0.0.1:${port}`;
+        const payload = ["kanbanos-substrate-attestation/v1", nonce, expected, expected].map((f) => `${Buffer.byteLength(f, "utf8")}:${f}`).join("");
+        const proof = sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
+        const headers: Record<string, string> = {
+          "x-kanbanos-substrate": "kanbanos-substrate",
+          "x-kanbanos-substrate-proof": proof,
+          "x-kanbanos-substrate-actual-endpoint": expected,
+          "x-kanbanos-substrate-public-key": spki.toString("base64url"),
+          "content-type": "application/json",
+        };
+        probeGets += 1;
+        if (probeGets === 1) headers.connection = "close"; // standalone probe only; register challenges keep alive per spec
+        res.writeHead(200, headers);
+        res.end("{}");
+        return;
+      }
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "x-kanbanos-substrate": "kanbanos-substrate", "content-type": "application/json" });
+        res.end(JSON.stringify({ agentId: "agent:s1" }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const address = server.address();
+      port = typeof address === "object" && address !== null ? address.port : 0;
+      const { registry, scheduler } = setup({
+        probe: undefined, // defaultProbe
+        register: undefined,
+        serverKeyFingerprint: () => fingerprint,
+        substrateUrl: () => `http://127.0.0.1:${port}/`,
+      });
+      await attachSession(registry, scheduler);
+      expect(registry.getStatus("s1")?.state).toBe("attached");
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }

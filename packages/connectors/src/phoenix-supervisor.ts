@@ -436,7 +436,7 @@ export class PhoenixSupervisor {
   #failureReason: PhoenixFailureReason | null = null;
   #failureRetryable = false;
   #inFlight = 0;
-  #inFlightDrained: (() => void) | null = null;
+  #inFlightDrained = new Set<() => void>(); // F-25: one resolver per concurrent drain() — a second drain must not overwrite the first's
   #startPromise: Promise<void> | null = null;
   #stopRequested = false;
   /** F-1: bumped by start/drain/stop; a crash-relaunch captured under an older generation must not spawn after drain/stop settled. */
@@ -558,8 +558,8 @@ export class PhoenixSupervisor {
     } finally {
       this.#inFlight -= 1;
       if (this.#inFlight === 0) {
-        this.#inFlightDrained?.();
-        this.#inFlightDrained = null;
+        for (const resolve of this.#inFlightDrained) resolve(); // F-25: settle every concurrent drain
+        this.#inFlightDrained.clear();
       }
     }
   }
@@ -628,14 +628,14 @@ export class PhoenixSupervisor {
     this.#phase = "draining";
     if (this.#inFlight > 0) {
       const timeout = sleepCancellable(this.#drainTimeoutMs);
-      await Promise.race([
-        new Promise<void>((resolve) => {
-          this.#inFlightDrained = resolve;
-        }),
-        timeout.promise,
-      ]);
+      let resolveDrained!: () => void;
+      const drained = new Promise<void>((resolve) => {
+        resolveDrained = resolve;
+        this.#inFlightDrained.add(resolve); // F-25: register alongside any concurrent drain's resolver
+      });
+      await Promise.race([drained, timeout.promise]);
       timeout.cancel();
-      this.#inFlightDrained = null;
+      this.#inFlightDrained.delete(resolveDrained); // F-25: remove only this drain's resolver (timeout path)
     }
     // F-4: await (and only clear) each run's own promise; a crash relaunch that
     // replaced #startPromise must settle before we terminate child state.
@@ -993,11 +993,18 @@ export class PhoenixSupervisor {
               return { state: rest[0] ?? "", startTime: rest[19] ?? "" };
             }
             if (process.platform === "win32") {
-              const out = spawnSync("tasklist", ["/FI", `PID eq ${pid}`, "/NH"], { encoding: "utf8", timeout: 2_000 });
-              const text = typeof out.stdout === "string" ? out.stdout : "";
-              if (out.status !== 0 || /no tasks/i.test(text)) return null;
-              const present = text.split(/\r?\n/).some((line) => line.trim().split(/\s+/).includes(String(pid)));
-              return present ? { state: "R", startTime: "" } : null;
+              // F-26: CreationDate is the pid-reuse discriminator on Windows —
+              // tasklist has no start time, so query CIM for it; an empty/absent
+              // start time makes pidAlive fail closed below instead of passing
+              // for any live process that reused the child pid.
+              const out = spawnSync(
+                "powershell.exe",
+                ["-NoProfile", "-NonInteractive", "-Command", `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString("o") }`],
+                { encoding: "utf8", timeout: 2_000, windowsHide: true },
+              );
+              const text = typeof out.stdout === "string" ? out.stdout.trim() : "";
+              if (out.status !== 0 || text === "") return null;
+              return { state: "R", startTime: text.split(/\r?\n/)[0]?.trim() ?? "" };
             }
             // F-7: one `ps` (stat+lstart together, short timeout) instead of
             // two synchronous 2s spawns per pidAlive call on the send path.
@@ -1024,8 +1031,8 @@ export class PhoenixSupervisor {
           if (now === null || now.state.startsWith("Z")) return false;
           if (childStartTime) {
             if (now.startTime !== childStartTime) return false;
-          } else if (process.platform !== "win32" && childPid !== undefined) {
-            return false; // OS-readable now but start-time capture missed: fail closed (reuse/zombie indistinguishable)
+          } else if (childPid !== undefined) {
+            return false; // F-26: incl. win32 — OS-readable now but start-time capture missed: fail closed (reuse/zombie indistinguishable)
           }
           return true;
           })();

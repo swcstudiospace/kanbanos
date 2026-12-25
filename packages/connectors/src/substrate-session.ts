@@ -328,9 +328,11 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
 }
 
 const defaultProbe: SubstrateProbe = async (url, timeoutMs, token, serverKeyFingerprint) => {
-  // F-3: probe on the same pinned single-socket transport as register (no
-  // fetch): proof is bound to one connection, non-2xx and Connection:close
-  // fail closed, so a responder cannot answer here and swap the listener.
+  // F-3/F-24: probe on the same pinned single-socket transport as register
+  // (no fetch), but no bearer ever follows on this socket — register
+  // re-attests on its own pinned connection before sending secrets — so a
+  // `Connection: close` probe response (permitted after a standalone probe)
+  // must not fail the probe; only non-2xx / failed attestation does.
   let agent: Agent | undefined;
   try {
     const parsed = assertLoopbackHttpUrl(url);
@@ -343,7 +345,7 @@ const defaultProbe: SubstrateProbe = async (url, timeoutMs, token, serverKeyFing
       { method: "GET", headers: { [SUBSTRATE_CHALLENGE_HEADER]: nonce } },
       timeoutMs,
     );
-    if (response.status < 200 || response.status >= 300 || forbidsReuse(response.headers)) return false;
+    if (response.status < 200 || response.status >= 300) return false; // F-24: Connection:close here is fine — no bearer follows on this socket
     return (
       headerValue(response.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() === SUBSTRATE_SERVICE_ID &&
       verifyAttestation(response.headers, nonce, expectedEndpointOf(parsed), serverKeyFingerprint)
@@ -562,13 +564,17 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
         ? body.agentId
         : undefined;
     if (agentId === undefined) throw new SubstrateUnverifiedResponderError();
-    // F-9: the POST response must itself survive a post-POST attestation
-    // re-challenge on the pinned socket. A `Connection: close` response (or a
-    // destroyed/missing socket) cannot be re-challenged, so fail closed rather
-    // than trusting a forgeable 200{agentId} from a socket swap after preSend.
+    // F-9/F-23: the POST was sent only after preSend attestation on the
+    // pinned socket (substrateHttpRoundTrip refuses a swapped socket before
+    // writing headers/body), and its response arrived on that same socket —
+    // keep the same-socket check, but the spec permits the server to close
+    // after answering this bearer-bearing request, so `Connection: close` /
+    // a destroyed socket must not reject an otherwise-attested response.
+    // Re-attest post-POST only when the socket is still reusable.
     if (response.socket !== undefined && !isSameSocketConnection(response.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
-    if (forbidsReuse(response.headers) || response.socket === undefined || response.socket.destroyed === true) throw new SubstrateUnverifiedResponderError();
-    await verifyResponder(response.socket);
+    if (response.socket !== undefined && !response.socket.destroyed && !forbidsReuse(response.headers)) {
+      await verifyResponder(response.socket);
+    }
     return { agentId };
   } finally {
     agent.destroy();
