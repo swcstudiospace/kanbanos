@@ -1722,6 +1722,10 @@ export async function runKanbanOSProtocolAgent(
     // F-5: expose the freshness-aware gate so refreshSessionMcpTrust does not
     // trust a stale `attached` state past the re-verify deadline.
     hasVerifiedAttach: (id: string) => substrateRegistry.hasVerifiedAttach(id),
+    // F-8: expose the atomic snapshot so the production steering verifier
+    // does not fail closed for every sender on the wired path.
+    steeringSenderSnapshot: (fromAgentId: string, targetSessionId: string) =>
+      substrateRegistry.steeringSenderSnapshot(fromAgentId, targetSessionId),
     isReverifyInFlight: (id: string) => substrateRegistry.isReverifyInFlight(id),
     substrateEpoch: (id: string) => substrateMcpEpochBySession.get(id),
     endSession: (id: string, expectedEpoch?: number) => {

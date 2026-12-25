@@ -169,7 +169,7 @@ export const kanbanosSteeringRequestSchema = z
     targetSessionId: nonEmptyString,
     fromAgentId: nonEmptyString,
     message: nonEmptyString.max(8_000),
-    /** Per-attach steering secret of a LOCAL sender session; external agents relayed by Substrate omit it. */
+    /** Per-attach steering secret of the sender session; token-less external senders fail closed in the production verifier. */
     fromAgentToken: nonEmptyString.max(256).optional(),
     // F-24: no `signature`/`expiresAt` fields — a security field the registry
     // does not verify must not be accepted-and-ignored (strict rejects them);

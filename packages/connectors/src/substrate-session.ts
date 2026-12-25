@@ -19,6 +19,7 @@ import {
 // Canonical substrate discrimination: @kanbanos/shared/substrate-mcp-entry (single source for connectors and adapters).
 import {
   isBuiltInSubstrateMcpEntry as canonicalIsBuiltInSubstrateMcpEntry,
+  isLoopbackHost,
   isProvablyLiveSubstrateMcpEntry as canonicalIsProvablyLiveSubstrateMcpEntry,
 } from "@kanbanos/shared/substrate-mcp-entry";
 
@@ -242,7 +243,9 @@ function isSubstrateResponder(response: Response): boolean {
 function assertLoopbackHttpUrl(url: string): URL {
   const parsed = new URL(url);
   const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  // F-4: canonical loopback predicate — same wider set buildSubstrateMcpEntry
+  // accepts (127.1, integer/hex, *.localhost, ::ffff: mapped, trailing dot).
+  const loopback = isLoopbackHost(host);
   if (parsed.protocol !== "http:" || !loopback) {
     throw new SubstrateUnverifiedResponderError();
   }
@@ -302,7 +305,7 @@ function expectedEndpointOf(parsed: URL): string {
   // Loopback aliases dial the normative 127.0.0.1 listener, whose
   // getsockname() reports 127.0.0.1; normalize aliases to it.
   const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (host === "localhost" || host === "::1") return `127.0.0.1:${parsed.port}`;
+  if (isLoopbackHost(host)) return `127.0.0.1:${parsed.port}`;
   return `${parsed.hostname}:${parsed.port}`;
 }
 function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, expectedEndpoint: string, fingerprint: string | undefined): boolean {

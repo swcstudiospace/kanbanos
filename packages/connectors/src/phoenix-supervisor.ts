@@ -16,7 +16,7 @@
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { Agent, request as httpRequest } from "node:http";
 import { createServer, type Socket } from "node:net";
 
@@ -359,7 +359,8 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       // F-16: world-writable/ephemeral dirs (/tmp/evil etc.) are not a home —
       // a child trusting HOME there would read attacker-planted config.
       let worldWritable = value !== undefined && /^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(value);
-      if (!worldWritable && value !== undefined) { try { worldWritable = (statSync(value).mode & 0o002) !== 0; } catch { /* nonexistent HOME: segment checks below still gate it */ } }
+      // F-7: no statSync on HOME — sandboxed/inaccessible homes must not lose
+      // HOME or stall startup on synchronous filesystem IO.
       if (!worldWritable && value !== undefined && /(^|[\\/])\.([\\/]|$)/.test(value)) worldWritable = true;
       // F-63: system directories are not a home — a child trusting HOME=/etc
       // (or /usr, /proc, C:\Windows) reads planted system config, not user config.
@@ -376,13 +377,15 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       // F-2: Windows PATH entries are ';'-separated drive paths — a POSIX-only allowlist/split dropped every entry on win32, leaving no PATH.
       const winLike = process.platform === "win32" || /[A-Za-z]:\\/.test(value);
       if (winLike) {
-        const WIN_SAFE = /^[a-z]:\\windows(?:\\system32(?:\\wbem|\\windowspowershell\\v1\.0)?|\\syswow64)?$|^c:\\program files(?: \(x86\))?\\nodejs$/;
-        const safe = value.split(";").map((e) => e.trim().replace(/\\+$/, "")).filter((e) => WIN_SAFE.test(e.toLowerCase()));
+        // F-7: keep every absolute drive entry (incl. user-local bin dirs);
+        // only relative/dot-dot entries are dropped.
+        const safe = value.split(";").map((e) => e.trim().replace(/\\+$/, "")).filter((e) => /^[a-z]:\\/i.test(e) && !/(^|[\\/])\.\.([\\/]|$)/.test(e));
         if (safe.length > 0) env[key] = safe.join(";");
       } else {
-        const SAFE_PATH_DIRS = new Set(["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin", "/opt/local/bin"]);
+        // F-7: keep every absolute entry (incl. user-local bin dirs such as
+        // /home/user/.local/bin); drop relative/world-writable-temp entries.
         const normPosix = (p: string): string => { const abs = p.startsWith("/"); const out: string[] = []; for (const seg of p.split("/")) { if (seg === "" || seg === ".") continue; if (seg === "..") { out.pop(); continue; } out.push(seg); } return (abs ? "/" : "") + out.join("/") || "/"; };
-        const safe = value.split(":").map((e) => normPosix(e.trim())).filter((e) => SAFE_PATH_DIRS.has(e));
+        const safe = value.split(":").map((e) => normPosix(e.trim())).filter((e) => e.startsWith("/") && !/^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(e));
         if (safe.length > 0) env[key] = safe.join(":");
       }
       continue;

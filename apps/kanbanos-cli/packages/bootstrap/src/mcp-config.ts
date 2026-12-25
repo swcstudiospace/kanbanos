@@ -360,8 +360,12 @@ export function resolveEffectiveMcpConfiguration(input: {
   // a supplied substrateEnv exclusively, else process.env — never a union,
   // so a process-env-only token is not scrubbed while eviction ignores it.
   const substrateEnvMap = substrateEnvSupplied ? { ...input.substrateEnv } : { ...process.env };
-  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
-  const substrateAliasNames = [...new Set(Object.entries(substrateEnvMap).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k))];
+  // F-2: scrub by VALUE across both channels — a literal process.env token
+  // in a header is a real long-lived secret even when a host env supplies a
+  // different token, so scrubbing unions both token values/aliases (removal
+  // above stays authoritative-channel only).
+  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
+  const substrateAliasNames = [...new Set(Object.entries({ ...process.env, ...substrateEnvMap }).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k))];
   // F-10: encoded forms of the token (base64/base64url/hex/url-encoded) count
   // as references; alias names count only as $NAME/${NAME} expansions or
   // whole-identifier words of reasonable length (never bare substrings, so a
@@ -532,11 +536,13 @@ export function resolveEffectiveMcpConfiguration(input: {
       return { keep: true, value: changed ? out : value, changed, lost };
     } finally { seen.delete(value); }
   };
+  const tokenStrippedNames = new Set<string>();
   for (const name of Object.keys(configured)) {
     // F-2: scrub EVERY entry — a distinct-port entry still must not receive
     // the long-lived SUBSTRATE_TOKEN in any field/header/env/arg shape.
     const r = scrubValue(configured[name], new Set());
     if (!r.keep) { delete configured[name]; continue; }
+    if (r.lost) tokenStrippedNames.add(name);
     if (r.keep && r.changed) {
       setOwn(configured, name, r.value as McpServerConfig); // F-8
     }
@@ -573,7 +579,10 @@ export function resolveEffectiveMcpConfiguration(input: {
     // F-3: evict for EVERY name (canonical fail-closed policy), not only
     // `substrate`/token-bearing survivors — a renamed URL-less remote entry
     // with no token reaches the client-defaulted 7410 target.
-    if (stripped !== undefined && strippedUrl === undefined && remote) {
+    // F-1: scope survivor eviction to the substrate entry / token-stripped
+    // survivors — a legitimate custom URL-less {type:'http',headers:{...}}
+    // user server (no substrate bearer stripped, different name) is kept.
+    if (stripped !== undefined && strippedUrl === undefined && remote && (name === "substrate" || tokenStrippedNames.has(name))) {
       delete configured[name];
     }
     } catch { delete configured[name]; } // F-7 fail-closed on throwing getters

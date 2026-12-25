@@ -124,6 +124,7 @@ import {
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleResultSchema,
   kanbanosSteeringPauseResultSchema,
+  kanbanosSteeringReceiveResultSchema,
   kanbanosSubstrateAttachStatusResultSchema,
   KANBANOS_TOOLKIT_TOOL_IDS,
   type KanbanOSToolkitToolId,
@@ -4894,6 +4895,19 @@ export function createKanbanOSAgentService(
         kanbanosProtocolMethods.substrateSteeringPause,
         params,
         kanbanosSteeringPauseResultSchema,
+      );
+    },
+
+    async receiveSubstrateSteering(params) {
+      const client = await getPluginManagementClient();
+      await enqueueToolkitPreferenceSync(
+        client,
+        latestAppRuntimePreferences?.toolkitDisabledTools ?? [],
+      );
+      return client.request(
+        kanbanosProtocolMethods.substrateSteering,
+        params,
+        kanbanosSteeringReceiveResultSchema,
       );
     },
 

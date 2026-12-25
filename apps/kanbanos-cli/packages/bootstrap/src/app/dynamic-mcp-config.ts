@@ -423,18 +423,20 @@ export async function createAppMcpConfigurationSource(input: {
         // memo entry instead of recomputing a fresh fingerprint key.
         const memo = identityMemoKey(v, cacheIdentity);
         if (memo !== null) return memo;
-        if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${Date.now()}|${Math.random()}|${Math.random()}`).digest("hex");
+        // F-3: stable per-identity revision for unkeyable objects — a fresh
+        // random hash per call can never take the fast path and re-runs full
+        // prepare on every read. Identity-keyed: replacing the map changes
+        // the revision; prepare's own memo bypass handles non-plain content.
+        if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}`).digest("hex");
         let key = "";
-        // F-16: unkeyable must fail to a UNIQUE revision (never stable
-        // "unkeyable"/"nonplain"), else the fast path serves stale forever.
-        try { key = mcpConfigKey(v); } catch { return createHash("sha256").update(`unkeyable|${Date.now()}|${Math.random()}|${Math.random()}`).digest("hex"); }
+        try { key = mcpConfigKey(v); } catch { return createHash("sha256").update(`unkeyable|${String(v)}`).digest("hex"); }
         let ids = "";
         if (v !== null && typeof v === "object") {
           const rec = v as Record<string, unknown>;
           const servers = (rec["servers"] as Record<string, unknown> | undefined) ?? rec;
           if (servers !== null && typeof servers === "object") ids = Object.entries(servers).map(([n, e]) => `${n}#${e !== null && typeof e === "object" ? memoRefId(e as object) : String(e)}`).join(",");
         }
-        const deep = containsNonPlain(v) ? `nonplain|${Date.now()}|${Math.random()}` : "";
+        const deep = containsNonPlain(v) ? `nonplain|${ids}` : "";
         // F-3: hash before retaining in the long-lived revision string —
         // mcpConfigKey/fingerprint/ids may embed a literal bearer value.
         return createHash("sha256").update(`${key}|${ids}|${deep}`).digest("hex");

@@ -185,9 +185,19 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           seen.set(value, out);
           return copyOwn(out);
         }
-      } catch { /* F-40: failed builtin clone keeps the original by reference (internal slots intact) */ }
-      seen.set(value, value);
-      return value;
+      } catch { /* F-6: failed builtin clone falls through to a detached copy below */ }
+      const detachedBuiltin: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+      seen.set(value, detachedBuiltin);
+      for (const k of Reflect.ownKeys(value)) {
+        try {
+          const desc = Object.getOwnPropertyDescriptor(value, k);
+          if (desc !== undefined && !("value" in desc)) { Object.defineProperty(detachedBuiltin, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
+          const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
+          Object.defineProperty(detachedBuiltin, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+        } catch { /* keep prototype behavior for this key */ }
+      }
+      try { Object.freeze(detachedBuiltin); } catch { /* pristine copy */ }
+      return detachedBuiltin;
     }
     // F-40: Object.create(proto) copies lose #private fields and internal
     // slots, so instances whose prototype carries accessors/methods (or a
@@ -203,7 +213,23 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         return false;
       } catch { return true; }
     })();
-    if (unsafeToDetach) { seen.set(value, value); return value; }
+    if (unsafeToDetach) {
+      // F-6: never keep the live instance by reference in the pristine clone
+      // (caller mutation would mutate the restore point) — return a frozen
+      // detached same-prototype copy with cloned own fields instead.
+      const detachedUnsafe: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+      seen.set(value, detachedUnsafe);
+      for (const k of Reflect.ownKeys(value)) {
+        try {
+          const desc = Object.getOwnPropertyDescriptor(value, k);
+          if (desc !== undefined && !("value" in desc)) { Object.defineProperty(detachedUnsafe, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
+          const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
+          Object.defineProperty(detachedUnsafe, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+        } catch { /* keep prototype behavior for this key */ }
+      }
+      try { Object.freeze(detachedUnsafe); } catch { /* pristine copy */ }
+      return detachedUnsafe;
+    }
     const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
     seen.set(value, detached);
     for (const k of Reflect.ownKeys(value)) {
