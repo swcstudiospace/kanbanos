@@ -1031,7 +1031,9 @@ export class PhoenixSupervisor {
     // pidAlive re-runs ps/powershell on every check to re-verify start time
     // and zombie state (F-4) — kill(pid,0) alone passes zombies/reused pids.
     // Fail closed until the non-Linux pin is captured.
-    const procStatUncached = (pid: number): { state: string; startTime: string } | null => { // F-9: no cache — liveness must be re-verified synchronously at send time on every platform
+    let procCache: { pid: number; at: number; val: { state: string; startTime: string } | null } | null = null;
+    const procStatUncached = (pid: number): { state: string; startTime: string } | null => { // F-6: 250ms TTL — sync ps/powershell per check stalls the readiness loop past its deadline; the fresh-dial send still gates on proof+pid headers + direct-child handle liveness
+      if (procCache !== null && procCache.pid === pid && Date.now() - procCache.at < 250) return procCache.val;
       const compute = (): { state: string; startTime: string } | null => {
       try {
         if (process.platform === "linux") {
@@ -1062,7 +1064,9 @@ export class PhoenixSupervisor {
         return { state, startTime: rawStart };
       } catch { return null; }
       };
-      return compute();
+      const val = compute();
+      procCache = { pid, at: Date.now(), val };
+      return val;
     };
     const pinnedChildPid = expectedChild.pid;
     let childStartTime = pinnedChildPid !== undefined ? procStatUncached(pinnedChildPid)?.startTime : undefined;
@@ -1093,7 +1097,8 @@ export class PhoenixSupervisor {
       // passes zombies and just-exited/reused pids whose exit event has
       // not been processed, reopening the fresh-dial bearer-harvest race.
       const now = procStatUncached(pid);
-      return now !== null && !now.state.startsWith("Z") && now.startTime !== "" && now.startTime === childStartTime;
+      if (now === null) return childStillOurs(); // F-6: transient ps/powershell failure is not death — the direct child handle is still live and proof+pid headers gate any bearer; only a positive zombie/start-time mismatch fails closed
+      return !now.state.startsWith("Z") && now.startTime !== "" && now.startTime === childStartTime;
     };
     const childSendable = (): boolean => childStillOurs() && pidAlive();
     try {

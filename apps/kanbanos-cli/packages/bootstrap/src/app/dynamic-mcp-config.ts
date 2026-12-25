@@ -342,8 +342,11 @@ export async function createAppMcpConfigurationSource(input: {
       // names from both), so the memo key must cover BOTH channels — a
       // process.env-only rotation must not hit the cached snapshot.
       const substrateEnvMap = options.env ?? process.env;
-      const substrateTokenValues = [...new Set([substrateEnvMap["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
-      const substrateAliasNames = [...new Set([...Object.entries(substrateEnvMap), ...Object.entries(process.env)]
+      // F-1: a supplied host env is authoritative — never union ambient
+      // process.env token/aliases, so host rotation/omission withdraws the
+      // old process credential instead of serving/rejecting by it.
+      const substrateTokenValues = [...new Set([substrateEnvMap["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
+      const substrateAliasNames = [...new Set(Object.entries(substrateEnvMap)
         .filter(([, v]) => v !== undefined && substrateTokenValues.includes(v))
         .map(([k]) => k))].toSorted();
       // F-7: hash credential values — the raw key is retained long-lived in
@@ -436,14 +439,14 @@ export async function createAppMcpConfigurationSource(input: {
           : options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === undefined
             ? undefined
             : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
-      const tokenValues = [...new Set([(options.env ?? process.env)["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted(); // F-1: revision covers both scrub channels (authoritative + process.env), deduped by reference
+      const tokenValues = [...new Set([(options.env ?? process.env)["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted(); // F-1: revision covers only the authoritative env channel (host env when supplied, else process.env)
       // F-4: substrate-relevant env only — token values (hashed below)
       // plus alias names whose value equals a token (cheap equality, no
       // per-value hashing of the full environment on every read). The
       // KANBANOS_SUBSTRATE_ENABLED-derived `substrateEnabled` is already
       // part of the revision returned below.
       const hostEnv = options.env ?? process.env;
-      const aliasNames = tokenValues.length === 0 ? [] : [...new Set([...Object.entries(hostEnv), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && tokenValues.includes(v)).map(([k]) => k))].toSorted();
+      const aliasNames = tokenValues.length === 0 ? [] : [...new Set(Object.entries(hostEnv).filter(([, v]) => v !== undefined && tokenValues.includes(v)).map(([k]) => k))].toSorted(); // F-1: authoritative channel only
       const nonPlainFp = (val: unknown, seen = new Set<object>()): string => {
         if (typeof val === "function") {
           if (seen.has(val as object)) return `#fn${memoRefId(val as object)}`;
@@ -520,7 +523,7 @@ export async function createAppMcpConfigurationSource(input: {
       // token; a throwing getter propagates so readRevision fails closed
       // (no fast path) instead of serving a stale snapshot.
       const broker = input.getNodeReplBrowserBroker?.();
-      const brokerRevision = broker ? createHash("sha256").update(nonPlainFp(broker)).digest("hex") : null;
+      const brokerRevision = broker ? createHash("sha256").update(JSON.stringify([broker.socketPath, broker.token])).digest("hex") : null; // F-2: live-read the exact fields prepare injects (getter/prototype-backed included) — reference-identity fingerprinting missed in-place broker rotation and served a stale node_repl entry
       return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), aliasNames, revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers), enabled ?? null, revOf(servers, servers), revOf(pluginServers, pluginServers), brokerRevision]); // F-7: hashed token values only; F-3/F-5: loader-owned maps by their own identity
     },
   };

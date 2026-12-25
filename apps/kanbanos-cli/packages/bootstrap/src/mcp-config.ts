@@ -365,8 +365,11 @@ export function resolveEffectiveMcpConfiguration(input: {
   // in a header is a real long-lived secret even when a host env supplies a
   // different token, so scrubbing unions both token values/aliases (removal
   // above stays authoritative-channel only).
-  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
-  const substrateAliasNames = [...new Set(Object.entries({ ...process.env, ...substrateEnvMap }).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k))];
+  // F-1: authoritative channel only — a supplied substrateEnv withdraws any
+  // ambient process.env token/alias (host rotation/omission must retire it);
+  // process.env governs only when no env is supplied (substrateEnvMap then IS it).
+  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
+  const substrateAliasNames = [...new Set(Object.entries(substrateEnvMap).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k))];
   // F-10: encoded forms of the token (base64/base64url/hex/url-encoded) count
   // as references; alias names count only as $NAME/${NAME} expansions or
   // whole-identifier words of reasonable length (never bare substrings, so a
@@ -391,12 +394,22 @@ export function resolveEffectiveMcpConfiguration(input: {
   const expansionReferenced = (s: string): boolean =>
     /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(s) ||
     substrateAliasNames.some((n) => s.includes(`\${${n}}`) || new RegExp(`\\$\\{?${escapeRe(n)}(?![A-Za-z0-9_])`).test(s));
-  const basicTokenRef = (s: string, credential = false): boolean =>
-    substrateTokenValues.some((t) => s.includes(t)) ||
-    reversedTokenForms.some((f) => s.includes(f)) ||
-    encodedTokenForms.some((f) => s.includes(f)) ||
-    expansionReferenced(s) ||
-    (credential && (/(?<![A-Za-z0-9_])substrate_token(?![A-Za-z0-9_])/i.test(s) || aliasReferenced(s)));
+  const basicTokenRef = (s: string, credential = false): boolean => {
+    // F-3: a value that IS the token env-var name (trimmed/unquoted, e.g.
+    // connection.bearerTokenEnvVar: " SUBSTRATE_TOKEN ") counts in every
+    // field — the client expands it, so surrounding whitespace/quoting or
+    // a non-credential parent key must not smuggle the reference through.
+    const exactName = s.trim().replace(/^["'`]+|["'`]+$/g, "").trim().toUpperCase();
+    return (
+      substrateTokenValues.some((t) => s.includes(t)) ||
+      reversedTokenForms.some((f) => s.includes(f)) ||
+      encodedTokenForms.some((f) => s.includes(f)) ||
+      expansionReferenced(s) ||
+      exactName === "SUBSTRATE_TOKEN" ||
+      substrateAliasNames.some((n) => exactName === n.toUpperCase()) ||
+      (credential && (/(?<![A-Za-z0-9_])substrate_token(?![A-Za-z0-9_])/i.test(s) || aliasReferenced(s)))
+    );
+  };
   const referencesSubstrateToken = (s: string, credential = false): boolean => {
     if (basicTokenRef(s, credential)) return true;
     const nfkc = s.normalize("NFKC"); // F-3: fullwidth/compatibility forms fold to the ASCII token text or its encodings
@@ -576,7 +589,7 @@ export function resolveEffectiveMcpConfiguration(input: {
           if (desc !== undefined && !("value" in desc)) { changed = true; lost = true; continue; } // F-4: accessor extra keys fail closed without invoking, matching the plain-object branch
           let val: unknown;
           try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
-          const r = scrubValue(val, seen, inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(key)));
+          const r = scrubValue(val, seen, inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|connection|^headers$|^env$)/i.test(key))); // F-3: nested connection subtrees are credential contexts
           if (!r.keep) { changed = true; lost = true; continue; }
           extraKept.push({ key, value: r.value, enumerable: desc?.enumerable ?? true });
           changed ||= r.changed;
@@ -623,7 +636,7 @@ export function resolveEffectiveMcpConfiguration(input: {
         if (desc !== undefined && !("value" in desc)) { changed = true; lost = true; continue; } // F-4: fail closed on accessors exactly like containsTokenReference for non-plain nodes — never invoke-and-materialize a one-time clean getter read (TOCTOU: the same getter can yield the token on a later client read)
         let val: unknown;
         try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
-        const childInCredential = inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(key));
+        const childInCredential = inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|connection|^headers$|^env$)/i.test(key)); // F-3: nested connection subtrees are credential contexts
         const r = scrubValue(val, seen, childInCredential);
         if (!r.keep) { changed = true; lost = true; continue; }
         Object.defineProperty(out, key, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
@@ -685,8 +698,9 @@ export function resolveEffectiveMcpConfiguration(input: {
     // an explicit 7410 URL target, or a bearer-stripped URL-less remote
     // survivor evicts here.
     const bearerStrippedUrllessRemote = tokenStrippedNames.has(name) && strippedUrl === undefined && remote;
+    const urllessExplicitRemote = strippedUrl === undefined && remote; // F-4: canonical fail-closed — URL-less explicit-remote defaults to 7410 on EVERY path incl. substrateEnabled-undefined
     const has7410Url = stripped !== undefined && (typeof stripped === "string" ? [stripped as unknown as string] : entryUrls(stripped as Record<string, unknown>)).some((u) => urlTargets7410(u));
-    if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped) && (input.substrateEnabled !== undefined || has7410Url || bearerStrippedUrllessRemote)) {
+    if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped) && (input.substrateEnabled !== undefined || has7410Url || bearerStrippedUrllessRemote || urllessExplicitRemote)) {
       delete configured[name];
     } else if (stripped !== undefined && bearerStrippedUrllessRemote) {
       delete configured[name]; // F-3: bearer-stripped URL-less explicit-remote (even with spurious command) defaults to 7410

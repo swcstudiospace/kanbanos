@@ -483,26 +483,26 @@ it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is 
     substrateEnabled: false,
   });
   expect(urllessOff.configuredServers["substrate"]).toBeUndefined();
-  // F-1: substrateEnabled undefined (non-entrypoint caller) preserves a
-  // URL-less explicit-remote no-bearer user entry (canonical predicate
-  // alone must not evict it here); defined toggle state still evicts above,
-  // as do explicit-7410 and bearer-stripped URL-less survivors elsewhere.
+  // F-4: substrateEnabled undefined (non-entrypoint caller) must also fail
+  // closed for URL-less explicit-remote entries — the canonical predicate
+  // treats them as built-in (client defaults them to 7410), matching the
+  // entrypoint path instead of silently retaining a direct-7410 entry.
   const urllessUndefined = resolveEffectiveMcpConfiguration({
     enabled: true,
     servers: { substrate: { type: "http" as const } as never },
   });
-  expect(urllessUndefined.configuredServers["substrate"]).toBeDefined(); // F-1: URL-less entry kept on substrateEnabled-undefined path
-  expect(urllessUndefined.mcp.servers["substrate"]).toBeDefined();
+  expect(urllessUndefined.configuredServers["substrate"]).toBeUndefined(); // F-4: URL-less explicit-remote evicted on undefined path too
+  expect(urllessUndefined.mcp.servers["substrate"]).toBeUndefined();
   const renamedUrlless = resolveEffectiveMcpConfiguration({
     enabled: true,
     servers: { renamed: { type: "http" as const } as never },
   });
-  expect(renamedUrlless.configuredServers["renamed"]).toBeDefined(); // F-1: renamed equivalent also kept on undefined path
+  expect(renamedUrlless.configuredServers["renamed"]).toBeUndefined(); // F-4: renamed equivalent also evicted on undefined path
   const customUrlless = resolveEffectiveMcpConfiguration({
     enabled: true,
     servers: { custom: { type: "http" as const, headers: { "x-keep": "1" } } as never },
   });
-  expect(customUrlless.configuredServers["custom"]).toBeDefined(); // F-1: kept on undefined path
+  expect(customUrlless.configuredServers["custom"]).toBeUndefined(); // F-4: evicted on undefined path
   // F-45: spurious `command` must not exempt an explicit-remote entry whose
   // bearer was scrubbed on the substrateEnabled-undefined path.
   const urllessCommand = resolveEffectiveMcpConfiguration({
@@ -511,6 +511,21 @@ it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is 
   });
   expect(urllessCommand.configuredServers["substrate"]).toBeUndefined();
   expect(urllessCommand.mcp.servers["substrate"]).toBeUndefined();
+});
+
+it("F-1/F-3: supplied env is authoritative for scrub and nested connection bearerTokenEnvVar is scrubbed", () => {
+  const nested = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { custom: { type: "http", url: "http://127.0.0.1:9999/", connection: { bearerTokenEnvVar: " SUBSTRATE_TOKEN " } } as never },
+    substrateEnv: { SUBSTRATE_TOKEN: "host-token" },
+  });
+  expect(JSON.stringify(nested.configuredServers)).not.toMatch(/SUBSTRATE_TOKEN/);
+  const host = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { custom: { type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: "Bearer host-token", "x-keep": "1" } } as never },
+    substrateEnv: { SUBSTRATE_TOKEN: "host-token" },
+  });
+  expect(host.configuredServers["custom"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/", headers: { "x-keep": "1" } });
 });
 
 it("F-82: SUBSTRATE_TOKEN under a non-Authorization header is stripped in enabled/undefined/distinct paths", () => {

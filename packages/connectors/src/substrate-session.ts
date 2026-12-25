@@ -336,11 +336,21 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
       try {
-        // F-7: a `sha256:` pin is the single spec fingerprint form — the
-        // SHA-256 of the SPKI DER encoding only (never the raw-key digest).
-        const spki = presented.export({ format: "der", type: "spki" });
-        const digest = createHash("sha256").update(spki).digest("hex");
-        if (isEd25519PublicKey(presented) && digest.toLowerCase() === hashPin.toLowerCase() && !keys.includes(presented)) keys.push(presented);
+        // F-5: canonical-encoding gate — a `sha256:` pin accepts ONLY the
+        // canonical 44-byte SPKI DER form presented verbatim (hex/base64url
+        // decoding to exactly the exported SPKI bytes), never a raw/PEM/
+        // prefixed alias normalized through presentedKeyFromHeader to the
+        // digest-matching key; digest compared in constant time.
+        const headerMat = headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER).trim();
+        if (!headerMat.includes("BEGIN") && !/^(raw|spki|sha256):/i.test(headerMat) && isEd25519PublicKey(presented)) {
+          const bytes = /^[0-9a-fA-F]+$/.test(headerMat) && headerMat.length % 2 === 0 ? Buffer.from(headerMat, "hex") : Buffer.from(headerMat, "base64url");
+          const spki = presented.export({ format: "der", type: "spki" }) as Buffer;
+          if (bytes.length === 44 && bytes.equals(spki)) {
+            const digest = createHash("sha256").update(spki).digest();
+            const pinBytes = Buffer.from(hashPin, "hex");
+            if (digest.length === pinBytes.length && timingSafeEqual(digest, pinBytes) && !keys.includes(presented)) keys.push(presented);
+          }
+        }
       } catch { /* fall through: pinned-only keys may still verify */ }
     }
   }
@@ -1110,9 +1120,14 @@ export class SubstrateSessionRegistry {
     const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
     if (!(interval > 0)) return false;
     const age = Date.now() - record.verifiedAt;
-    // F-12: strict `<` — at age==interval the attempt-start check (`>=`) and
-    // the expiry timer already revoke; `<=` admitted it there and flapped.
-    return age >= 0 && age < interval;
+    // F-7: a routine re-verification already in flight retains trust for its
+    // bounded probe+register duration (3s+5s transport timeouts) — with a
+    // 1s interval and mid-window start, >500ms jitter otherwise expires the
+    // proof before the attempt settles and routine re-verify itself flaps
+    // attach/detach + MCP eviction. The expiry timer revokes at this same
+    // extended bound if the attempt stalls past it.
+    const windowMs = interval + (record.reverifyInFlight ? SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS : 0);
+    return age >= 0 && age < windowMs;
   }
 
   /** F-5/F-16: re-verify starts mid-window, anchored to verifiedAt, not to
@@ -1365,7 +1380,7 @@ export class SubstrateSessionRegistry {
       // strict gate still admits. reachable=undefined decides `attaching`.
       const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
       const proofAge = record.verifiedAt === undefined ? undefined : Date.now() - record.verifiedAt;
-      if (!this.#isStrictlyFreshlyVerified(record) || (proofAge !== undefined && interval > 0 && proofAge >= interval)) {
+      if (!this.#isStrictlyFreshlyVerified(record) || (proofAge !== undefined && interval > 0 && proofAge >= interval + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS)) { // F-7: grace window matches #isStrictlyFreshlyVerified in-flight retention
         expiryRevoked = true;
         record.verifiedAt = undefined; // F-8: clear stale proof so no gate/schedule anchors to it (prev agent/token kept in locals above)
         record.registered = false; // F-1: expiry revocation must not leave registered=true — decide() would republish attached (registered=>attached once reachable) instead of attaching, defeating deadline eviction
@@ -1382,7 +1397,7 @@ export class SubstrateSessionRegistry {
     if (wasAttached && !expiryRevoked && record.verifiedAt !== undefined) {
       const intervalMs = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
       if (intervalMs > 0) {
-        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs - Date.now()); // F-2: strict deadline — publish revocation at expiry even if the attempt stalls
+        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS - Date.now()); // F-7: publish revocation at the extended in-flight bound even if the attempt stalls; a routine re-verify settling within its transport timeouts publishes nothing
         record.cancelExpiry = this.#schedule(() => {
           record.cancelExpiry = undefined;
           if (stale() || record.reverifyGeneration !== generation || record.state !== "attached") return;

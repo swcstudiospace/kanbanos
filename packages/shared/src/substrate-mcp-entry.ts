@@ -206,7 +206,7 @@ function tokenValueMatches(value: string, opts?: SubstrateTokenMatchOptions): bo
   return false;
 }
 const CREDENTIAL_KEY_RE =
-  /(?:bearer|auth|token|credential|secret|api[-_]?key|password|^env$|^headers$)/i;
+  /(?:bearer|auth|token|credential|secret|connection|api[-_]?key|password|^env$|^headers$)/i; // F-3: nested connection credential fields count
 /** Canonical bearer check (exported for toolkit live-check, F-11): handles
  *  string/callable/record entries; literal token values count via opts. */
 export function isSubstrateBearerEntry(value: unknown, opts?: SubstrateTokenMatchOptions): boolean {

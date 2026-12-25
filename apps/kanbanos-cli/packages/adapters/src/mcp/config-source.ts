@@ -89,6 +89,23 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           }
         }
         try { Object.defineProperty(wrapper["prototype"] as object, "constructor", { value: wrapper, writable: true, enumerable: false, configurable: true }); } catch { /* keep */ }
+        // F-8: seal against post-clone Base.prototype additions — a Proxy over
+        // the shadowed clone-time prototype exposes only snapshot keys (own/
+        // get/has), while getPrototypeOf still reports the real Base chain so
+        // `instanceof Base` holds. Without it, a prop added to Base.prototype
+        // after cloning leaks into every pristine-restored instance.
+        try {
+          const liveProto = wrapper["prototype"] as object;
+          const snapshotKeys = new Set<PropertyKey>(Reflect.ownKeys(liveProto));
+          const sealedProto = new Proxy(liveProto, {
+            get(t, k, r) { return snapshotKeys.has(k) ? Reflect.get(t, k, r) : undefined; },
+            has(_t, k) { return snapshotKeys.has(k); },
+            ownKeys(t) { return [...snapshotKeys].filter((k) => Reflect.getOwnPropertyDescriptor(t, k) !== undefined); },
+            getOwnPropertyDescriptor(t, k) { return snapshotKeys.has(k) ? Reflect.getOwnPropertyDescriptor(t, k) : undefined; },
+            getPrototypeOf(_t) { return baseProto; },
+          });
+          (wrapper as Record<string, unknown>)["prototype"] = sealedProto;
+        } catch { /* keep Base prototype */ }
         // F-4/F-6: do NOT sever wrapper.prototype to Object.prototype — that
         // broke `instanceof Base` and grandparent prototype methods for
         // pristine-restored handlers. Clone-time props are shadowed above;
@@ -125,7 +142,22 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
             }
           }
         } catch { /* keep cloned shape */ }
-        try { wrapper["prototype"] = clonedProtoObj; } catch { /* functions without writable prototype */ }
+        try {
+          if (clonedProtoObj !== null && typeof clonedProtoObj === "object") {
+            // F-8: same post-clone seal as the class branch — only clone-time
+            // prototype keys are visible; getPrototypeOf keeps the real chain
+            // so instanceof the original constructor still holds.
+            const snapKeys = new Set<PropertyKey>(Reflect.ownKeys(clonedProtoObj as object));
+            const origProto = Object.getPrototypeOf(protoDesc.value as object);
+            wrapper["prototype"] = new Proxy(clonedProtoObj as object, {
+              get(t, k, r) { return snapKeys.has(k) ? Reflect.get(t, k, r) : undefined; },
+              has(_t, k) { return snapKeys.has(k); },
+              ownKeys(t) { return [...snapKeys].filter((k) => Reflect.getOwnPropertyDescriptor(t, k) !== undefined); },
+              getOwnPropertyDescriptor(t, k) { return snapKeys.has(k) ? Reflect.getOwnPropertyDescriptor(t, k) : undefined; },
+              getPrototypeOf(_t) { return origProto; },
+            });
+          }
+        } catch { /* functions without writable prototype */ }
       }
     }
     seen.set(value, wrapper);
@@ -913,10 +945,13 @@ function createConfigView(
           // resolveEffectiveMcpConfiguration: a literal process.env token
           // under a renamed header is still the long-lived secret even
           // when the host env rotated to a different token.
-          tokenValues: [...new Set([env["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter(
+          // F-1: `env` is already the authoritative channel (host env when
+          // supplied, else process.env — see the createConfigView call site);
+          // never union ambient process.env, so host rotation withdraws it.
+          tokenValues: [...new Set([env["SUBSTRATE_TOKEN"]].filter(
             (v): v is string => typeof v === "string" && v !== "",
           ))],
-          envVarValues: { ...process.env, ...env },
+          envVarValues: { ...env },
         };
       } catch { substrateOpts = { tokenValues: [], envVarValues: {} }; }
       // F-3: strip EVERY built-in-shaped entry (any name), not only 'substrate'.
