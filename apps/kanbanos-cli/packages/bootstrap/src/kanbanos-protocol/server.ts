@@ -98,7 +98,6 @@ import {
   getSubstrateAttachStatus,
   getToolkitSnapshot,
   hasLiveSubstrateMcpEntry,
-  hasProvablyLiveSubstrateMcpEntry,
   liveSubstrateMcpEntryNames,
   pauseSubstrateSteering,
   receiveSubstrateSteering,
@@ -450,12 +449,13 @@ export class KanbanOSProtocolAgentServer {
       const liveNow = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
       assertCurrent();
       if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
-      // F-30: trusted verification must use the PROVABLY-live predicate —
-      // a URL-less connected projection under `substrate` is kept by
-      // resolveEffective for a legitimate distinct-port user server named
-      // `substrate`, so treating it as built-in here would throw on every
-      // trusted refresh forever for such sessions.
-      const stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
+      // F-1: trusted verification must use the key-aware fail-closed
+      // predicate (toggle-off parity) — the real URL-less pooled
+      // projection under `substrate` is still live while connected, so
+      // requiring 7410/bearer evidence would report success over a
+      // pooled entry that may still be live. Renamed URL-less entries
+      // still pass via hasLiveSubstrateMcpEntry's key gate.
+      const stillBuiltIn = hasLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
       if (stillBuiltIn) throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`), { provablyLive: true as const });
       assertDisconnectProved();
     };
@@ -475,7 +475,11 @@ export class KanbanOSProtocolAgentServer {
           await boundedApp(() => record.app.disconnectMcpServer?.(name), "disconnectMcpServer");
         } catch (error) {
           disconnectError ??= error;
-          if (discovered) disconnectUnproven = true;
+          // F-2: a failed fallback disconnect (no live names discovered)
+          // is equally unproven — the pooled 7410 connection may never
+          // have been dropped, so never discard it on the absent
+          // projection alone (F-57/F-63 fail-closed).
+          disconnectUnproven = true;
         }
       }
     }

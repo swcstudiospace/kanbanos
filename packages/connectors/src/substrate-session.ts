@@ -457,9 +457,18 @@ function substrateHttpRoundTrip(
         return;
       }
       sent = true;
-      for (const [key, value] of Object.entries(deferredHeaders)) req.setHeader(key, value);
-      if (init.body !== undefined) req.write(init.body);
-      req.end();
+      // F-4: setHeader throws synchronously on CR/LF or non-latin1 values
+      // (e.g. a provisioned bearer token); send() runs from a socket
+      // handler / queueMicrotask, so convert the throw into a promise
+      // rejection (fail-closed) instead of an uncaught exception.
+      try {
+        for (const [key, value] of Object.entries(deferredHeaders)) req.setHeader(key, value);
+        if (init.body !== undefined) req.write(init.body);
+        req.end();
+      } catch (error) {
+        fail(error);
+        req.destroy();
+      }
     };
     req.on("socket", (assigned: Socket) => {
       socket = assigned;

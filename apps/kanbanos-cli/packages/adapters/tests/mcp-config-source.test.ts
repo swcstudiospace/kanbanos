@@ -382,6 +382,37 @@ it.each([
   }
 });
 
+it("F-3: prepare failure fail-closes when Object.keys on the mutated servers throws (proxy ownKeys)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-stale-proxy-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let broken = false;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (servers, _pluginServers, enabled) => {
+      if (broken) throw new Error("prepare boom");
+      return { enabled, servers: { ...servers, substrate: { type: "http", url: "http://127.0.0.1:7410/" } as never } };
+    },
+  });
+  try {
+    const snap = source.getSnapshot();
+    expect(snap.servers.substrate).toBeDefined();
+    (snap as { servers: unknown }).servers = new Proxy(snap.servers, {
+      ownKeys() { throw new Error("ownKeys boom"); },
+    });
+    broken = true;
+    expect(source.getSnapshot().servers.substrate).toBeUndefined();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-5: prepare failure keeps a transport-undefined URL-less substrate entry ({})", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-stale-empty-"));
   const config = join(root, "config.json");

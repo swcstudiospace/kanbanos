@@ -699,11 +699,12 @@ function createConfigView(
         strippedNames = Object.keys(staleServers).filter((name) => {
           try { return isBuiltInSubstrateMcpEntry(staleServers[name], substrateOpts); } catch { return true; } // F-39: unreadable entry fail-closes to stripped, never kept
         });
-      } catch { strippedNames = []; }
+      } catch { strippedNames = ["substrate"]; } // F-3: Object.keys itself throwing (proxy/getter) fail-closes to stripping the canonical entry, never serves it unstripped
       if (strippedNames.length > 0) {
         try {
         lastRawSnapshot = undefined;
-        const servers = { ...(current.servers as Record<string, McpServerConfig>) };
+        let servers: Record<string, McpServerConfig>;
+        try { servers = { ...(current.servers as Record<string, McpServerConfig>) }; } catch { servers = {}; } // F-3: unreadable servers map cannot be spread — fail closed to empty rather than serving last-good unstripped
         for (const name of strippedNames) delete servers[name];
         current = { ...current, servers: servers as typeof current.servers };
         // F-5: the handed-out snapshot may have been mutated into a
