@@ -133,6 +133,9 @@
     "yauzl": "^3.3.0",
     "zod": "4.6.5"
   },
+  "optionalDependencies": {
+    "xstate": "5.33.5"
+  },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/semver": "^7.7.0",
