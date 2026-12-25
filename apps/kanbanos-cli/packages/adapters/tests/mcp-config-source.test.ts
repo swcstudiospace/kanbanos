@@ -34,6 +34,81 @@ it("F-3: unfingerprintable (over-budget) snapshot fails closed to pristine resto
   }
 });
 
+it("F-1: unfingerprintable snapshot is served stably (same identity, no per-read notify) until JSON key changes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-unfp-stable-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  const big: Record<string, unknown> = {};
+  for (let i = 0; i < 2500; i += 1) big[`s${i}`] = { command: "node", args: [String(i)] };
+  let cached: never;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config], userConfigPath: config, pluginStorageRoot: join(root, "plugins"), pluginRoots: [], workingDirectory: root,
+    prepare: () => (cached ??= { servers: big } as never),
+  });
+  try {
+    let calls = 0;
+    source.subscribe(() => { calls += 1; });
+    const first = source.getSnapshot();
+    expect(source.getSnapshot()).toBe(first);
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(calls).toBe(0);
+    (first.servers["s0"] as Record<string, unknown>)["handler"] = () => 1; // JSON-visible: key changes
+    const restored = source.getSnapshot();
+    expect(restored).not.toBe(first);
+    expect((restored.servers["s0"] as Record<string, unknown>)["handler"]).toBeUndefined();
+    expect(source.getSnapshot()).toBe(restored);
+  } finally { source.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+it("F-1: unfingerprintable snapshot with non-memoized prepare is not re-adopted/re-notified per read", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-unfp-nonmemo-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  const big: Record<string, unknown> = {};
+  for (let i = 0; i < 2500; i += 1) big[`s${i}`] = { command: "node", args: [String(i)] };
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config], userConfigPath: config, pluginStorageRoot: join(root, "plugins"), pluginRoots: [], workingDirectory: root,
+    prepare: () => ({ servers: big } as never),
+  });
+  try {
+    let calls = 0;
+    source.subscribe(() => { calls += 1; });
+    const first = source.getSnapshot();
+    expect(source.getSnapshot()).toBe(first);
+    expect(source.getSnapshot()).toBe(first);
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(calls).toBe(0);
+  } finally { source.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+it("F-2: post-clone Base.prototype addition is absent from sealed chain ownKeys/descriptors of restored instances", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-seal-enum-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  class Handler { mode = "pristine"; greet() { return "hi"; } }
+  const memoized = { enabled: true, servers: { a: { type: "stdio", command: "node", handler: Handler } as never } };
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config], userConfigPath: config, pluginStorageRoot: join(root, "plugins"), pluginRoots: [], workingDirectory: root,
+    prepare: () => memoized as never,
+  });
+  try {
+    source.getSnapshot();
+    (Handler.prototype as unknown as Record<string, string>).addedLater = "leaked";
+    (memoized.servers as unknown as Record<string, unknown>).extra = { type: "stdio", command: "x" };
+    const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: never }> };
+    const cls = new (restored.servers.a!.handler as unknown as new () => { greet(): string; addedLater?: string })();
+    const sealed = Object.getPrototypeOf(Object.getPrototypeOf(cls)) as object;
+    expect(Reflect.ownKeys(sealed)).not.toContain("addedLater");
+    expect(Reflect.ownKeys(sealed)).toContain("constructor");
+    expect(Object.getOwnPropertyDescriptor(sealed, "addedLater")).toBeUndefined();
+    expect(Object.getOwnPropertyDescriptor(sealed, "constructor")).toBeDefined();
+    expect(Object.getOwnPropertyDescriptor(sealed, "constructor")?.configurable).toBe(false);
+    expect(cls.addedLater).toBeUndefined();
+    expect("addedLater" in cls).toBe(false);
+    expect(cls).toBeInstanceOf(Handler);
+  } finally { source.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 const { watchers } = vi.hoisted(() => ({ watchers: [] as EventEmitter[] }));
 vi.mock("chokidar", () => ({
   watch: () => {

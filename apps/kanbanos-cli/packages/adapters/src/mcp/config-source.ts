@@ -100,11 +100,33 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           const snapshotKeys = new Set<PropertyKey>(Reflect.ownKeys(liveProto));
           for (let p: object | null = baseProto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Reflect.ownKeys(p)) snapshotKeys.add(k);
           const objectKeys = new Set<PropertyKey>(Reflect.ownKeys(Object.prototype));
+          // F-2: capture clone-time descriptors so ownKeys/getOwnPropertyDescriptor
+          // cannot surface properties added to the live Base.prototype later.
+          const snapshotDescriptors = new Map<PropertyKey, PropertyDescriptor>();
+          for (const k of snapshotKeys) {
+            const liveDesc = Object.getOwnPropertyDescriptor(liveProto, k);
+            if (liveDesc !== undefined) { snapshotDescriptors.set(k, { ...liveDesc }); continue; }
+            for (let p: object | null = baseProto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+              const d = Object.getOwnPropertyDescriptor(p, k);
+              if (d !== undefined) { snapshotDescriptors.set(k, { ...d }); break; }
+            }
+          }
+          // Proxy invariants: a non-configurable own key of the target (e.g.
+          // `constructor`) must stay reported as non-configurable.
+          for (const k of snapshotKeys) {
+            const targetDesc = Object.getOwnPropertyDescriptor(baseProto, k);
+            if (targetDesc !== undefined && !targetDesc.configurable) {
+              const captured = snapshotDescriptors.get(k);
+              snapshotDescriptors.set(k, { ...targetDesc, ...(captured !== undefined && "value" in captured && "value" in targetDesc && targetDesc.writable ? { value: captured.value } : {}), configurable: false });
+            }
+          }
+          if (!snapshotKeys.has("constructor")) snapshotKeys.add("constructor"); // F-2: required by Proxy invariants (target's non-configurable own key)
+          if (!snapshotDescriptors.has("constructor")) { const td = Object.getOwnPropertyDescriptor(baseProto, "constructor"); if (td !== undefined) snapshotDescriptors.set("constructor", { ...td, configurable: false }); }
           const sealedChain = new Proxy(baseProto, {
             get(t, k, r) { if (snapshotKeys.has(k)) return Reflect.get(t, k, r); if (objectKeys.has(k)) return Reflect.get(Object.prototype, k as string, r); return undefined; },
             has(_t, k) { return snapshotKeys.has(k) || objectKeys.has(k); },
-            ownKeys(t) { return Reflect.ownKeys(t); }, // F-10: transparent enumeration (no snapshot-only filtering breaking Reflect.ownKeys/prototype walks)
-            getOwnPropertyDescriptor(t, k) { return Reflect.getOwnPropertyDescriptor(t, k); }, // F-10
+            ownKeys() { return [...snapshotKeys]; }, // F-2: clone-time keys only — post-clone Base.prototype additions must not appear in enumeration
+            getOwnPropertyDescriptor(_t, k) { const d = snapshotDescriptors.get(k); return d !== undefined ? { ...d } : undefined; }, // F-2: clone-time descriptors only
             getPrototypeOf(_t) { return baseProto; },
           });
           Object.setPrototypeOf(liveProto, sealedChain);
@@ -631,6 +653,33 @@ function createConfigView(
   try { lastLoaded = entry.current(); } catch { lastLoaded = undefined; }
   lastRevision = lastLoaded !== undefined ? readRevision(lastLoaded as Awaited<ReturnType<SharedConfigEntry["current"]>>) : readRevision();
   revisionInit = prepareRevision !== undefined && lastRevision !== undefined;
+  // F-1: an unfingerprintable snapshot (deepFingerprint sentinel) can never
+  // prove the handed-out object unchanged, so the fail-closed restore used
+  // to re-restore and re-notify on every read. Instead, once a snapshot is
+  // adopted/restored while unfingerprintable, serve that same object stably
+  // until its JSON key (mcpConfigKey) or prepare revision actually changes.
+  let unfingerprintableStableKey: string | null = null;
+  let unfingerprintableStableRevision: string | undefined;
+  let unfingerprintableStableHasRevision = false;
+  let unfingerprintableStableInit = false;
+  const isUnfingerprintableFp = (fp: string | null): boolean => fp === null || fp.startsWith("#unfingerprintable");
+  const stableUnfingerprintableRevisionOk = (rev: string | undefined): boolean =>
+    !unfingerprintableStableHasRevision || (rev !== undefined && rev === unfingerprintableStableRevision);
+  const noteUnfingerprintableStability = () => {
+    if (!isUnfingerprintableFp(currentFingerprint)) {
+      unfingerprintableStableInit = false; unfingerprintableStableKey = null; unfingerprintableStableRevision = undefined; unfingerprintableStableHasRevision = false; return;
+    }
+    let k: string | null = null;
+    try { k = mcpConfigKey(current); } catch { k = null; }
+    if (k === null && currentKey !== "" && currentKey !== "\u0000unkeyable") k = currentKey;
+    if (k === null) { unfingerprintableStableInit = false; unfingerprintableStableKey = null; return; }
+    const revNow = prepareRevision ? readRevision() : undefined;
+    unfingerprintableStableKey = k;
+    unfingerprintableStableRevision = revNow ?? lastRevision;
+    unfingerprintableStableHasRevision = revNow !== undefined || revisionInit;
+    unfingerprintableStableInit = true;
+  };
+  noteUnfingerprintableStability(); // F-1: initial unfingerprintable snapshot serves stably from the first read
   // F-19: initialize from the initial snapshot — otherwise the first full
   // refresh after a fast-path read sees next !== undefined and adopts a
   // caller-mutated memoized object as trusted (refreshing the pristine
@@ -789,6 +838,7 @@ function createConfigView(
           const curFpFast = fpBaselineUnknown ? null : deepFingerprint(current);
           const fpOk = !fpBaselineUnknown && curFpFast !== null && !curFpFast.startsWith("#unfingerprintable") && curFpFast === currentFingerprint; // F-3: fail closed — an unfingerprintable baseline must not fast-path serve the handed-out object (handler/prototype mutations would leak permanently); fall through to full refresh/pristine restore below
           if (k === currentKey && fpOk) { if (lastRawSnapshot === undefined) lastRawSnapshot = current; return current; }
+          if (k !== null && unfingerprintableStableInit && isUnfingerprintableFp(currentFingerprint) && k === unfingerprintableStableKey && stableUnfingerprintableRevisionOk(rev)) { if (lastRawSnapshot === undefined) lastRawSnapshot = current; return current; } // F-1: serve the restored unfingerprintable clone stably until JSON key/revision changes
         }
       }
     }
@@ -814,7 +864,8 @@ function createConfigView(
         const currentFp = deepFingerprint(current);
         const fpUnknownMain = currentFingerprint === null || currentFingerprint.startsWith("#unfingerprintable") || currentFp === null || currentFp.startsWith("#unfingerprintable");
         const fpMutated = fpUnknownMain || currentFp !== currentFingerprint; // F-4: sentinel/null = UNPROVEN even for a restored clone (current!==lastRawSnapshot) — never serve it on JSON-key equality alone; fail closed to pristine restore below
-        if (!fpMutated && (mutatedKey ?? "\u0000unkeyable") === currentKey) { lastRefreshFailureKey = undefined; } else if (fpMutated || (mutatedKey ?? "\u0000unkeyable") !== currentKey) {
+        const stableUnfpMain = fpUnknownMain && unfingerprintableStableInit && mutatedKey !== null && mutatedKey === unfingerprintableStableKey && stableUnfingerprintableRevisionOk(readRevision(refreshLoaded as never)); // F-1: restored unfingerprintable clone serves stably until JSON key/revision changes — no per-read re-restore/notify
+        if (stableUnfpMain) { lastRefreshFailureKey = undefined; } else if (!fpMutated && (mutatedKey ?? "\u0000unkeyable") === currentKey) { lastRefreshFailureKey = undefined; } else if (fpMutated || (mutatedKey ?? "\u0000unkeyable") !== currentKey) {
           let handled = false;
           try {
             const fresh = snapshot();
@@ -899,7 +950,10 @@ function createConfigView(
       const fpUnknownElse = currentFingerprint === null || currentFingerprint.startsWith("#unfingerprintable") || curFpElse === null || curFpElse.startsWith("#unfingerprintable"); // F-1: sentinel = unknown, not drifted and not proven-equal
       const driftedElse = (curJsonKey === null || curJsonKey !== currentKey) || fpUnknownElse || curFpElse !== currentFingerprint; // F-3: sentinel/null fingerprint = UNPROVEN drift — fail closed to adopting the fresh prepare result below, never serve the handed-out object as proven-unchanged
       const nextDriftedElse = !fpUnknownElse && nextFpElse !== null && !nextFpElse.startsWith("#unfingerprintable") && nextFpElse !== currentFingerprint; // F-2/F-1: fresh handler-only swap adopted when computable; sentinel next = unknown (JSON key above decides adoption)
-      if (driftedElse && curJsonKey !== null && curJsonKey === nextKey && curFpElse !== null && !curFpElse.startsWith("#unfingerprintable") && nextFpElse === curFpElse && pristineClone !== undefined) { // F-3: two sentinel fingerprints are equal strings, not proof of equal content — never restore+notify on sentinel equality
+      const stableUnfpElse = unfingerprintableStableInit && isUnfingerprintableFp(currentFingerprint) && curJsonKey !== null && curJsonKey === unfingerprintableStableKey && nextKey === unfingerprintableStableKey && stableUnfingerprintableRevisionOk(readRevision(refreshLoaded as never)); // F-1: serve current stably — do not adopt the fresh prepare result or notify per read
+      if (stableUnfpElse) {
+        // F-1: JSON key and prepare revision unchanged; keep serving the same snapshot object.
+      } else if (driftedElse && curJsonKey !== null && curJsonKey === nextKey && curFpElse !== null && !curFpElse.startsWith("#unfingerprintable") && nextFpElse === curFpElse && pristineClone !== undefined) { // F-3: two sentinel fingerprints are equal strings, not proof of equal content — never restore+notify on sentinel equality
         let restoredElse: typeof current | undefined;
         try { restoredElse = stableSnapshotClone(pristineClone); } catch { restoredElse = undefined; }
         if (restoredElse !== undefined) {
@@ -933,6 +987,7 @@ function createConfigView(
         if (curJsonKey !== nextKey) { current = next; refreshPristineClone(); }
       }
       }
+      noteUnfingerprintableStability(); // F-1: (re)establish stable serving for an adopted/restored unfingerprintable snapshot; clears the marker once fingerprintable again
       refreshOk = true;
     } catch (error) {
       // F-4/F-2 (provable-only revocation): on prepare failure, strip the
