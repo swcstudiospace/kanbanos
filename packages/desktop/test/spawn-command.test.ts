@@ -1281,7 +1281,26 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
   it("F-12: allowCallerNamedPath preserves the explicit absolute path contract; relative/default fail closed", () => {
     // F-12: relative .exe opt-in refused — spawnSync cwd/PATH search would
     // run a planted binary, same risk as relative .cmd.
-    // F-16: relative repo-local .exe keeps legacy direct contract.
+    // F-16/F-14/F-15: relative repo-local .exe under opt-in is pinned to
+    // the resolver output on the options.cwd-joined path (not the literal
+    // spelling, not process.cwd()); a recording resolver returning a
+    // distinct canonical path proves the join is not masked by identity.
+    {
+      const seen: string[] = [];
+      const recording = (p: string) => {
+        seen.push(p);
+        return p.replace("C:\\work", "C:\\CanonicalWork");
+      };
+      expect(
+        resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", {
+          env: {},
+          cwd: "C:\\work",
+          allowCallerNamedPath: true,
+          resolveRealPath: recording,
+        } as never).command,
+      ).toBe("C:\\CanonicalWork\\node_modules\\.bin\\tsc.exe");
+      expect(seen).toEqual(["C:\\work\\node_modules\\.bin\\tsc.exe"]);
+    }
     expect(
       resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", {
         env: {},
@@ -1440,14 +1459,15 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     expect(fallbackWindowsCscPath({}, (p: string) => p, "C:\\portable\\node.exe")).toBeNull();
     expect(fallbackWindowsCscPath({ SystemDrive: "D:" }, (p: string) => p, "C:\\portable\\node.exe")).toBeNull();
     expect(fallbackWindowsCscPath({}, null as never, "C:\\portable\\node.exe")).toBeNull();
-    if (process.platform !== "win32")
-      expect(
-        fallbackWindowsCscPath(
-          { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
-          (p: string) => p,
-          "C:\\portable\\node.exe",
-        ),
-      ).toBe("c:\\windows\\microsoft.net\\framework64\\v4.0.30319\\csc.exe");
+    // F-13 (review): exercised on every platform incl. win32 — the helper
+    // is pure (injected resolver), host realpath of C:\... never runs here.
+    expect(
+      fallbackWindowsCscPath(
+        { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
+        (p: string) => p,
+        "C:\\portable\\node.exe",
+      ),
+    ).toBe("c:\\windows\\microsoft.net\\framework64\\v4.0.30319\\csc.exe");
     // F-13/F-14 (review round): bare generic trailing-dot resolves like its normalized bare spelling.
     // F-13 (round-2): trailing-dot bare .exe now throws without a trusted candidate.
     expect(() => resolveWindowsShellSpawn("git.exe.", { env: {} })).toThrow(/refusing/);

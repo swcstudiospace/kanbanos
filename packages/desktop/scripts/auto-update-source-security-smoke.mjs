@@ -26,11 +26,12 @@ if (unsupportedArgs.length > 0) {
   console.error(`FAIL auto-update-source-security-smoke: unsupported flag(s) ${unsupportedArgs.join(" ")}`);
   process.exit(1);
 }
-// F-20: legacy CI invocations with a platform flag delegate to the
-// behavioral leg (its exit code governs) instead of failing loud here
-// or passing on text alone as silent platform evidence.
+// F-20/F-21: delegate to the behavioral leg on EVERY invocation —
+// platform-flagged (its exit code governs) and default (direct
+// `node auto-update-source-security-smoke.mjs` must not vacuous-PASS on
+// text alone); only then fall through to the source-text assertions.
 const delegated = process.argv.slice(2);
-if (delegated.length > 0) {
+{
   if (delegated.length !== 1) {
     console.error(`FAIL auto-update-source-security-smoke: duplicate/conflicting delegated platform flag(s) ${delegated.join(" ")}`);
     process.exit(1);

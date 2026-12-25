@@ -90,13 +90,9 @@ const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, cscVetEnv, 
 // F-13: no corroborated root trusts no candidate — fallbackWindowsCscPath
 // no longer fabricates a synthetic corroborated env, so no fallback
 // candidate list exists here.
-// F-20 (review): stripped SystemRoot/SystemDrive/windir envs (common in
-// CI/minimal shells) must not hard-fail the build — fall back to the
-// well-known C:\Windows Framework csc.exe candidates, still vetted by
-// isTrustedWindowsCscCandidate (realpath equality with the canonical
-// location + lstat/reparse checks) under the canonical well-known root.
-// Only these two fixed paths are candidates; no env-named path is trusted
-// without a corroborated root.
+// F-20/F-27 (review): stripped SystemRoot/SystemDrive/windir envs trust
+// NO candidate below (cscCandidates = [] when trustedWindowsRoot is null);
+// there is no well-known-C: fallback — the build fails loud instead.
 const cscCandidates = trustedWindowsRoot
   ? [
       // F-16 (review): well-known Framework64 first for x64 — an env-named
