@@ -118,7 +118,7 @@ const hasWindowsShellExpansion = (value) => {
   // %<digit> rejects — no %HH URL-escape carve-out (it misclassified
   // joined lines like ['%2','0%']). Solitary % not followed by a digit passes.
   // F-14: any %<digit> rejects — on the .cmd batch-shim path cmd.exe expands %2 from %20/%12 (digit followed by digit is positional+literal, not a harmless %HH escape); no (?![0-9]) carve-out.
-  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|%(?:~[A-Za-z]*[0-9*])/.test(value)) return true; // F-16 (this round): %<digit> rejects only when not followed by a digit (%20 %HH escapes pass); %~ batch modifiers reject anywhere
+  if (/(?<!%)%(?:[0-9]|\*)|%(?:~[A-Za-z]*[0-9*])/.test(value)) return true; // F-14: any %<digit> rejects (no %HH carve-out — %2 expands from %20 on the .cmd batch-shim path); %~ batch modifiers reject anywhere
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -174,7 +174,7 @@ const hasWindowsShellExpansion = (value) => {
       // F-15 (review round-4): no %HH carve-out — paired digit-start
       // forms (%20evil%20, a%20b%20c) expand %2 on the .cmd batch-shim
       // path, so every digit-start pair rejects. Lone unpaired %20 passes.
-      if (inner !== "" && /^[0-9](?![0-9])/.test(inner)) return true; // F-16: %HH-start pairs (%20 escapes, a%20b%20c) pass; single-digit-start pairs reject
+      if (inner !== "" && /^[0-9]/.test(inner)) return true; // F-14: any digit-start pair rejects (no %HH carve-out — %2 expands on the .cmd batch-shim path: a%20b%20c, %200%, %20a%)
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -1979,21 +1979,8 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     // {shell:true} (default ComSpec, cwd/PATH search) or an unchecked
     // direct spawn for absolute/bare/relative spellings; resolver
     // refusals propagate, incl. bare names with no trusted where.exe.
-    // F-15 (this round): restore pre-trust legacy contract at THIS
-    // (runCommand) layer only — resolveWindowsShellSpawn stays
-    // fail-closed. (a) Absolute non-tool .exe outside temp/tmp:
-    // caller named the concrete file (no PATH/cwd/shell search).
-    // (b) Bare generic names: legacy PATH direct spawn only when NO
-    // corroborated system root exists (minimal CI envs). Tool
-    // basenames, paired-%/trailing-dot spellings, .cmd/.bat shell
-    // code and relative paths stay closed.
-    const legacySegments = typeof command === "string" ? command.split(/[\\/]/).map((s) => s.toLowerCase()) : [];
-    if (clean && !isTool && absolute && /\.exe$/i.test(command) && !legacySegments.includes("temp") && !legacySegments.includes("tmp")) {
-      return { command, direct: true };
-    }
-    if (clean && !isTool && /^[a-z0-9_+][a-z0-9_+-]*(\.exe)?$/i.test(command) && !resolveTrustedWindowsSystemRoot(env)) {
-      return { command, direct: true };
-    }
+    // F-13: no legacy resurrection — every other resolver refusal
+    // propagates (no unchecked direct/PATH spawn for absolute/bare names).
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32
