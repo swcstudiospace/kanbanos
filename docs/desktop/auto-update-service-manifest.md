@@ -17,7 +17,7 @@ CA PEM 文件可以包含完整服务链或“根 CA + 服务端叶证书”。�
 名称约束按每一级 CA 分别施加：同一级 permittedSubtrees 内是候选集合，不同 CA 之间必须全部满足；任一级 excludedSubtrees 命中即拒绝。检查每张后代证书的所有 DNS/IP SAN，不能只检查用于本次连接的名字。自颁发中间证书沿用路径验证的例外，但最终叶证书不能跳过。此补充验证支持 ASCII DNS 名和 IPv4/IPv6 地址及掩码；带约束的通配符 SAN、其他名称类型的约束、非零 minimum 或显式 maximum 等未可靠支持的形式拒绝放行，不静默忽略。普通无名称约束的链保持原行为。
 
 回归入口 `node packages/desktop/scripts/auto-update-ca-constraints-smoke.mjs` 同时检查策略回调与实际 updater HTTPS。`--app <完整包可执行文件>` 在隔离数据目录中运行真实完整包，使用同组证书验证，不替换包内策略实现。
-该入口同时接入 `test:auto-update-source-security` 的 MR 自动 job，网络策略或回归脚本改动会触发；完整签名包验收仍单独记录，源码夹具不冒充完整包。
+该入口为手动运行的本地回归（无 CI workflow 接线、不是 CI 门禁）；完整签名包验收仍单独记录，源码夹具不冒充完整包。
 
 2026-11-02 验证：旧完整包 3.17.112 可实际放行畸形 CA keyUsage、扩大后的名称约束及越界的第二个 SAN。修复后启用自动更新的 production 完整签名包 3.17.113，通过新增 18 个约束场景与原 34 个 TLS 场景；真实下载完整 ZIP 时，原生关闭和“后台下载”均不取消任务，重开读到当前进度，完成后可再次打开，实际只下载一次且不执行安装。源码窗口生命周期 E2E 另行通过。此为隔离合成证书和本地更新源，不代表生产网络、Apple 公证或其他操作系统验收。
 
@@ -54,20 +54,17 @@ GET /api/v1/releases/electron/manifest
 | `channel`    | `X-Release-Channel` | 标准通道 `1`；抢先体验/preview 通道 `3`                                          |
 | `device_mid` | `X-Device-Mid`      | 桌面端 telemetry 复用的 uuidv4 风格设备 ID                                       |
 
-已登录时，manifest 请求携带 `Authorization: Bearer <kanbanosjwttoken>`。每次请求前通过
-注入的凭据读取函数获取当前 KanbanOS JWT，不缓存启动时的登录状态；未登录或 Token 为空时
-省略该 header。退出或切换账号后的下一次检查使用新的凭据状态。
-更新检查与 telemetry 共用 `@kanbanos/shared` 的 `toBearerAuthorization`：先 trim，再检查
-Token 是否全部为可见 ASCII 字符（`0x21–0x7e`），合法时生成 Bearer 头，否则返回空值。
-这是请求头字符校验，不校验 JWT 签名、有效期或登录身份。
-Token 只用于 manifest 请求，不写入 URL、日志或 updater 全局请求头，安装包与 blockmap
-下载不携带该 Token。凭据读取失败时，只记录固定、不含异常正文的 warn，继续发送不带
-Authorization 的 manifest 请求；不清理登录态。Token 内容不合法时也省略该头。
+generic 路径行为冒烟（F-11/F-12：主命令 `test:auto-update-source-security-smoke` 链 `--platform-leg-if-capable && behavioral && source-smoke --text-only`（Linux/win32 含平台腿、macOS 等平台平台腿 SKIP 不构成平台证据：macOS 等平台上其 PASS 不构成平台证据、不得以名为安全门禁的绿色结果冒充平台证据；AppImage/NSIS 平台证据须在 Linux/win32 runner 经独立 `:platform-leg`/`:appimage`/`:nsis` 脚本取得，独立 `--platform-leg` 错平台仍退出码 1；CA 约束回归入口为手动本地回归、无 CI 接线、不是 CI 门禁）；独立 `:platform-leg`/`--platform-leg` 错平台退出码 1 失败关闭；`:generic` 别名仅默认 generic 腿、不构成平台证据），不是打包 GitHub HTTP 线缆门禁，平台证据须在 Linux/win32 runner 经主命令平台腿或独立 `:platform-leg`/`:appimage`/`:nsis` 脚本取得；不得引用 generic 腿的通过作为打包 GitHub HTTP 线缆证据——在 electron-updater provider 构造处（`applyGitHubUpdateProvider` 之外）新增的 `requestHeaders`/`Authorization` 会由打包 init 后 `autoUpdater.requestHeaders` 与 `httpExecutor.requestHeaders` 快照及打包 GitHub 线缆腿记录的 provider 请求头检出）：`pnpm --filter @kanbanos/desktop test:auto-update-source-security-smoke` 以真实 Electron + 真实 updater 对本地 generic 开发态 feed 运行默认腿（源码检查 + 默认 generic 行为腿 + `--platform-leg`，含 mocked `isPackaged` 在 `setFeedURL` 边界的打包 feed 选择执行验证；主命令链 `--platform-leg-if-capable && behavioral && source-smoke --text-only`：Linux/win32 上运行平台腿构成证据，macOS 等其他平台平台腿 SKIP（不构成平台证据）而主命令以 generic+源码检查通过；`:generic` = `behavioral && source-smoke --text-only`，仅默认 generic 腿、不构成平台证据；NSIS/AppImage 独立证据分别在 win32/linux runner 经独立 `:platform-leg`/`:nsis`/`:appimage` 脚本取得），legacy `--appimage-if-linux`/`--nsis-if-windows` 链式腿在错平台 SKIP 通过（恢复旧契约），AppImage 证据来自 Linux 独立脚本 `:appimage`，NSIS 运行时证据来自 win32 独立脚本 `:nsis`，覆盖该 generic 路径上的登录态 present/switch/logout/illegal/throw、线缆与下载不带 token、日志不泄漏（含 init 阶段与逐场景非空校验）；`--nsis` 在 win32 未打包夹具中另在 mocked `isPackaged` 下执行打包态 `async () => null` override 并断言其 resolve null，但不证明该 override 已在真实打包 app 安装或其安装时验签被强制执行（真实打包 GitHub 线缆/安装时强制验签仍属打包 Windows 验收，不得称已恢复的打包安全门禁）。源码检查仅作补充：`auto-update-source-security-smoke` 是源码文本检查（仅读取 `autoUpdater.ts` 并正则断言提取的函数体，不执行任何 NSIS verifier 场景——提取的 verifier 裁决场景执行在行为冒烟中）；它不是打包线缆证据、不是安全门禁，不得引用源码检查或 generic 行为夹具的通过作为打包 GitHub 路径已验证。
 
-回归入口 `node packages/desktop/scripts/auto-update-source-security-smoke.mjs` 使用隔离
-Electron 和本地 HTTP 服务，检查未登录、登录、切账号、退出、非法字符、读取抛错及恢复后的
-请求头，并确认下载请求不携带登录 Token、降级日志不含异常正文；同一场景也随
-`--appimage`、`--nsis` 运行。
+## Authorization 与凭据契约
+
+打包态更新走公开 GitHub Releases（`swcstudiospace/kanbanos` 的 `github` provider，见 `electron-builder.config.js` 的 `publish`），该打包 GitHub 路径不向任何更新端点发送 KanbanOS JWT 或其他 Authorization 头，也不解析凭据。未打包开发态的 generic feed 是另一条路径（见下）：当前代码中 generic provider 直接拉取 `latest.yml`、不设置 `requestHeaders`、也不解析凭据（旧 manifest provider 已移除），故其线缆同样不携带 Authorization；但回滚夹具只证明 generic 路径，不得读作打包 GitHub provider 的真实线缆证据。
+
+- 打包 GitHub 路径：检查请求与安装包/blockmap 下载请求都不携带 `Authorization`/`Bearer`，token 不进入 URL、全局请求头或 updater 的 `requestHeaders`，凭据 resolver 在该路径上从不被调用；下载仅受清单文件哈希约束，与验签是两道独立关口（见「兼容与迁移」）。注意：行为安全夹具已以 mocked `isPackaged` + `setFeedURL` 边界执行验证打包 feed 选择（计算/拼接的凭据进入 feed 对象、resolver 被调用都会失败），真实 GitHub HTTP 线缆只有拦截式本地回环夹具腿（传输重写到回环夹具、不访问真实 github.com、非真实打包 app 验收），不得引用为真实网络证据；回滚夹具只证明 generic 路径。线缆不变式属未在真实网络路径上实测的声明，feed 选择结论以行为夹具的本地执行捕获为准。
+- 打包态忽略 `KANBANOS_UPDATE_FEED_URL`、`--kanbanos-update-feed-url`、内部传入的自定义 feed URL，以及后端 endpoint origin / deep-link 风格的启动参数覆盖；`--` 后的参数不作为更新器开关解析。未打包开发态才可通过 `updateFeedSource` 使用 generic feed（见「本地调试启动」）。
+- generic dev feed 路径（未打包）：当前实现以 electron-updater generic provider 直接拉取 feed 的 `latest.yml`，不设置 `requestHeaders`、从不解析 KanbanOS JWT，检查与下载请求都不携带 `Authorization: Bearer`，也不把凭据写入 URL（回滚夹具的 `tokenCalls===0` 与无 Authorization 线缆断言只 scoped 到此 generic 路径）。旧 manifest provider「逐请求新鲜读取并仅 manifest 携带 Bearer」规则随该 provider 移除而失效；若未来重新引入 manifest provider，必须同步恢复该契约并更新本节与夹具，不得与当前 generic/GitHub 两条无凭据路径混述。
+- 凭据行为场景夹具（present/switch/logout/illegal/throw 各阶段断言 resolver 不被调用、请求与日志不含阶段凭据）现由恢复的 generic 行为夹具覆盖，但只 scoped 到未打包 generic feed 路径：恢复的源码级 smoke 只断言 `applyGitHubUpdateProvider` 函数体内不出现 resolver 调用/`requestHeaders`/`Authorization` 且全文件无 resolver 调用点，打包 GitHub 路径的 feed 选择已由行为夹具在 `setFeedURL` 边界执行验证（无 `requestHeaders`/凭据、resolver 不被调用，win32 `--nsis` 腿另执行 packaged verify override 调用并断言 resolve null），真实 GitHub HTTP 线缆/日志不变式仅由拦截式本地夹具腿执行（setFeedURL 边界腿 stub 了 checkForUpdates，线缆腿将 httpExecutor 重写到回环夹具，均不在真实 GitHub 网络或真实打包 app 内运行），不构成已执行的打包路径证据；源码文本检查仅为补充。generic 行为夹具与回滚夹具的 generic-feed `tokenCalls===0` 不得引用为真实 GitHub 线缆证据。若行为夹具扩展到打包 GitHub 路径，须同步改回本节表述。
+- 若未来重新引入需要凭据的打包更新源，必须恢复逐请求新鲜读取、可见 ASCII 校验、仅 manifest 请求携带、下载不携带、失败仅记脱敏 warn 的契约，并同步更新本节与夹具场景；在此之前不得把 JWT 接入 GitHub provider 路径。
 
 响应体保持 electron-builder 生成的 `latest*.yml` 格式，例如：
 
