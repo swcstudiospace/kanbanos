@@ -272,7 +272,7 @@ async function settle(predicate, windowMs = 1500, allowInFlight = false) {
   // F-18 (review): include tokenCalls/wire/logs in the signature — a
   // resolver call that produces no finished response in the window (lazy
   // retry, swallowed throw) must still reset the stability clock.
-  // F-17 (round-4): serverInFlight IS in the signature (its change resets the clock like a finish does) but no longer gates `held` — a held/slow response with a constant in-flight count must not spin to the deadline when state is already final.
+  // F-17 (round-4): serverInFlight IS in the signature (its change resets the clock like a finish does) but no longer gates held — a held/slow response with a constant in-flight count must not spin to the deadline when state is already final.
   const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + serverInFlight + '|' + wire.length + '|' + tokenCalls + '|' + (globalThis.__smokeLogs?.length ?? 0);
   let last = null;
   // F-14/F-15: 10s per-settle budget (window 1.5s); predicate held at entry
@@ -482,7 +482,7 @@ try {
   // outer gate instead of leaving a null override installed vacuously.
   try {
     // F-15 (review): always re-define the native verifier as an own
-    // property — `delete` alone permanently removes it when native is an
+    // property — delete alone permanently removes it when native is an
     // own property on the updater singleton (not prototype).
     Object.defineProperty(autoUpdater, 'verifyUpdateCodeSignature', { value: nativeVerifyUpdateCodeSignature, configurable: true, writable: true });
     if (autoUpdater.verifyUpdateCodeSignature !== nativeVerifyUpdateCodeSignature) {
@@ -560,11 +560,11 @@ try {
     // F-13: route to the distinct-version (3.19.9) endpoints so this leg
     // cannot reuse the 3.19.1 package cached by earlier legs.
     const localPath = ghLocalPath(rawUrl);
-    if (!localPath) { rejectReq(new Error(`unexpected packaged GitHub wire URL: ${rawUrl}`)); return; }
+    if (!localPath) { rejectReq(new Error('unexpected packaged GitHub wire URL: ' + rawUrl)); return; }
     // F-19 (review round-3): preserve the fixture status — a >=400 local
     // response rejects instead of being forced to 200, which masked
     // download/hash mismatches when a real GitHub asset was missing.
-    const req = httpGet(feedUrl.replace(/\/$/, '') + localPath, { headers: options?.headers ?? {} }, (resp) => { const sc = resp.statusCode ?? 0; if (sc >= 400) { resp.resume(); rejectReq(new Error(`fixture ${localPath} responded ${sc} for ${rawUrl}`)); return; } resolveReq(resp); });
+    const req = httpGet(feedUrl.replace(/\/$/, '') + localPath, { headers: options?.headers ?? {} }, (resp) => { const sc = resp.statusCode ?? 0; if (sc >= 400) { resp.resume(); rejectReq(new Error('fixture ' + localPath + ' responded ' + sc + ' for ' + rawUrl)); return; } resolveReq(resp); });
     req.on('error', rejectReq);
   });
   ghExecutor.request = (options) => (ghPatchDepth > 0 ? ghRequestImpl(options) : withGhWireLock(() => ghRequestImpl(options)));
@@ -586,7 +586,7 @@ try {
       ghRequests.push(recorded);
       if (hasAuth(recorded.headers) || findAuthKey(downloadOptions)) throw new Error('credential header rejected at packaged GitHub wire executor (download leg)');
       const localPath = ghLocalPath(rawUrl);
-      if (!localPath) throw new Error(`unexpected packaged GitHub wire URL: ${rawUrl}`);
+      if (!localPath) throw new Error('unexpected packaged GitHub wire URL: ' + rawUrl);
       // F-16 (review): serialise the shared-executor patch — a concurrent
       // download/check must not interleave with the awaited original
       // download or race the restore.
