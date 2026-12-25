@@ -561,6 +561,23 @@ it("F-8: non-enumerable token-bearing property is scrubbed, not handed out by re
   expect(Reflect.ownKeys(effective.configuredServers["renamed"] as object)).not.toContain("xApiKey");
 });
 
+it("F-2: token-bearing extra own property on an array value is scrubbed, not kept by reference", () => {
+  const args = ["keep"] as unknown as string[];
+  Object.defineProperty(args, "xApiKey", { value: "Bearer ${SUBSTRATE_TOKEN}", enumerable: false });
+  const effective = resolveEffectiveMcpConfiguration({ enabled: true, servers: { renamed: { type: "http" as const, url: "http://127.0.0.1:9999/", args } as never } });
+  const outArgs = (effective.configuredServers["renamed"] as unknown as { args: string[] }).args;
+  expect(outArgs).toEqual(["keep"]);
+  expect(Reflect.ownKeys(outArgs)).not.toContain("xApiKey");
+  expect(JSON.stringify(effective.configuredServers)).not.toMatch(/SUBSTRATE_TOKEN/);
+});
+
+it("F-3: string-form 7410/bearer entry is evicted on the substrateEnabled-undefined path", () => {
+  const byUrl = resolveEffectiveMcpConfiguration({ enabled: true, servers: { renamed: "http://127.0.0.1:7410/" as never } });
+  expect(byUrl.configuredServers["renamed"]).toBeUndefined();
+  const byBearer = resolveEffectiveMcpConfiguration({ enabled: true, servers: { renamed: "Bearer ${SUBSTRATE_TOKEN}" as never } });
+  expect(byBearer.configuredServers["renamed"]).toBeUndefined();
+});
+
 it("F-3: process-env token value is scrubbed even when host env supplies a rotated token", () => {
   const prev = process.env["SUBSTRATE_TOKEN"];
   process.env["SUBSTRATE_TOKEN"] = "proc-token-value";

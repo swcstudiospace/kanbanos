@@ -342,6 +342,7 @@ describe("steering consumer", () => {
       reason: "unauthenticated",
     });
     expect(registry.receiveSteering(steering()).status).toBe("accepted");
+    expect(registry.receiveSteering(steering({ requestId: "r-zwnj", message: "می‌خواهم 👩‍💻" }))).toMatchObject({ status: "accepted" });
     const [applied] = registry.drainSteeringAtTurnBoundary("s1");
     expect(applied!.additionalContext).toContain("<<<STEERING r1 BEGIN>>>");
     expect(applied!.additionalContext).toContain("untrusted steering data");

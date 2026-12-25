@@ -537,6 +537,21 @@ export function resolveEffectiveMcpConfiguration(input: {
           changed ||= r.changed;
           lost ||= r.lost;
         }
+        const extraKept: Array<{ key: PropertyKey; value: unknown; enumerable: boolean }> = [];
+        for (const key of Reflect.ownKeys(value as Record<PropertyKey, unknown>)) {
+          if (key === "length" || (typeof key === "string" && /^(0|[1-9]\d*)$/.test(key))) continue;
+          if (typeof key === "string" && referencesSubstrateToken(key, inCredentialMap || /(?:bearer|auth|token|credential|secret|^env$|^headers$)/i.test(key))) { changed = true; lost = true; continue; }
+          const desc = Object.getOwnPropertyDescriptor(value, key);
+          if (desc !== undefined && !("value" in desc)) changed = true;
+          let val: unknown;
+          try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
+          const r = scrubValue(val, seen, inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(key)));
+          if (!r.keep) { changed = true; lost = true; continue; }
+          extraKept.push({ key, value: r.value, enumerable: desc?.enumerable ?? true });
+          changed ||= r.changed;
+          lost ||= r.lost;
+        }
+        if (changed) for (const e of extraKept) Object.defineProperty(out, e.key, { value: e.value, writable: true, enumerable: e.enumerable, configurable: true });
         return { keep: true, value: changed ? out : value, changed, lost };
       }
       const proto = Object.getPrototypeOf(value);
@@ -615,8 +630,8 @@ export function resolveEffectiveMcpConfiguration(input: {
     // (no direct-7410 URL is installed on the enabled path either).
     const stripped = configured[name] as Record<string, unknown> | undefined;
     const conn = stripped?.["connection"];
-    const strippedUrl = stripped !== undefined && entryUrls(stripped as Record<string, unknown>)[0];
-    const strippedTransport = stripped !== undefined ? entryTransport(stripped as Record<string, unknown>) : undefined; // F-3: canonical deep-nested discovery, not a shallow field list
+    const strippedUrl = stripped !== undefined ? (typeof stripped === "string" ? ((stripped as unknown as string).trim() !== "" ? (stripped as unknown as string).trim() : undefined) : entryUrls(stripped as Record<string, unknown>)[0]) : undefined;
+    const strippedTransport = stripped !== undefined && typeof stripped !== "string" ? entryTransport(stripped as Record<string, unknown>) : undefined; // F-3: canonical deep-nested discovery, not a shallow field list; string-form entries carry their URL/bearer as the string itself
     const remote = strippedTransport !== undefined && ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(strippedTransport);
     // F-2/F-18: evict every URL-less explicit-remote survivor on every
     // path, matching the canonical isBuiltInSubstrateMcpEntry

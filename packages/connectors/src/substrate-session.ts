@@ -226,8 +226,8 @@ function isValidSteeringContent(request: SteeringRequest): boolean {
     request.message.trim() !== "" &&
     request.message.length <= SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH &&
     !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(request.message) &&
-    // F-11 (round2): reject format/zero-width chars anywhere in the ORIGINAL message — the framed output uses the original, so a zero-width-joined fence (<\u200b<<) must never reach the model even if the normalized check would catch it.
-    !/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD]/.test(request.message) &&
+    // F-11 (round2): reject format/zero-width chars anywhere in the ORIGINAL message — the framed output uses the original, so a zero-width-joined fence (<\u200b<<) must never reach the model even if the normalized check would catch it. ZWNJ (U+200C) and ZWJ (U+200D) are excluded: legitimate in Persian text / emoji sequences, and a fence joined by them is caught by the normalized fence check above and escaped at drain.
+    !/[\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD]/.test(request.message) &&
     !fenceLike(request.message) &&
     !fenceLike(normalized)
   );

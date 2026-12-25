@@ -1679,6 +1679,7 @@ export async function runKanbanOSProtocolAgent(
                   void (async () => {
                     try {
                       await withSubstrateTimeout(serverForCleanup?.refreshSessionMcpTrust(status.sessionId));
+                      if (substrateMcpEpochBySession.get(status.sessionId) === epoch) substrateEvictionPendingBySession.delete(status.sessionId);
                     } catch (retryError) {
                       if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
                       const failureKey = `${retryError instanceof Error ? retryError.name : typeof retryError}:${retryError instanceof Error ? retryError.message : String(retryError)}`;
