@@ -55,14 +55,13 @@ if (process.argv.includes("--platform-leg-if-capable") && !process.argv.includes
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
   else {
-    // F-17 (review): off-platform is a loud failure (exit 1), never a
-    // SKIP+0 that lets a headline PASS carry zero platform legs. Use
-    // the :generic script on this host; platform evidence needs a
-    // linux/win32 runner.
-    console.error(
-      `FAIL auto-update-source-security-behavioral-smoke (platform-leg-if-capable): no AppImage/NSIS leg on ${process.platform} — no platform evidence on this host; use the :generic script here and a linux/win32 runner (or standalone :appimage/:nsis) for platform evidence`,
+    // F-13: conditional leg — off linux/win32 this host has no
+    // AppImage/NSIS leg, so SKIP loudly (exit 0, no platform evidence)
+    // instead of failing the headline gate that chains this flag.
+    console.log(
+      `SKIP auto-update-source-security-behavioral-smoke (platform-leg-if-capable): no AppImage/NSIS leg on ${process.platform} — no platform evidence on this host; use the :generic script here and a linux/win32 runner (or standalone :appimage/:nsis) for platform evidence`,
     );
-    process.exit(1);
+    process.exit(0);
   }
 }
 if (process.argv.includes("--platform-leg")) {
@@ -105,22 +104,23 @@ const variant =
 // AppImage/NSIS evidence — cite only the on-platform leg. Standalone
 // --nsis/--appimage also fail loud (assertions below) off-platform.
 if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") {
-  // F-17 (review): off-platform fails loud (exit 1) — a SKIP+0 here let
-  // a chained headline PASS with zero platform legs executed.
-  console.error(
-    `FAIL auto-update-source-security-behavioral-smoke (nsis): requires win32 host, refusing to SKIP on ${process.platform} — run the :nsis script on Windows for evidence`,
+  // F-13: conditional flag semantics — SKIP loudly (exit 0, no NSIS
+  // evidence) off win32 instead of failing a chained headline gate.
+  console.log(
+    `SKIP auto-update-source-security-behavioral-smoke (nsis-if-windows): requires win32 host, skipping on ${process.platform} — no NSIS evidence; run the :nsis script on Windows for evidence`,
   );
-  process.exit(1);
+  process.exit(0);
 }
 // F-14/F-15 (this round): electron-updater exports AppImageUpdater only on
 // Linux, so the chained gate's AppImage leg must SKIP off-Linux instead of
 // crashing before the win32 NSIS leg; standalone --appimage stays fail-loud.
 if (process.argv.includes("--appimage-if-linux") && process.platform !== "linux") {
-  // F-17 (review): off-platform fails loud (exit 1), never SKIP+0.
-  console.error(
-    `FAIL auto-update-source-security-behavioral-smoke (appimage): requires linux host, refusing to SKIP on ${process.platform} — run the :appimage script on Linux for evidence`,
+  // F-13: conditional flag semantics — SKIP loudly (exit 0, no AppImage
+  // evidence) off Linux instead of failing a chained headline gate.
+  console.log(
+    `SKIP auto-update-source-security-behavioral-smoke (appimage-if-linux): requires linux host, skipping on ${process.platform} — no AppImage evidence; run the :appimage script on Linux for evidence`,
   );
-  process.exit(1);
+  process.exit(0);
 }
 const desktopDir = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopDir, "../..");

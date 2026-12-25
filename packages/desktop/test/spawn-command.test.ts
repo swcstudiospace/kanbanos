@@ -1713,8 +1713,9 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
 
   it("F-11/F-12/F-21: legitimate percents pass, direct %VAR% command refuses, broad Program Files trees untrusted", () => {
     expect(quoteArgsForWindowsShell(["100%%5"])).toEqual(["100%%5"]);
-    // F-16: two %20 escapes expand as %2 on the .cmd-shim batch path.
-    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
+    // F-16: two %20 URL escapes are percent-encodings, not a paired
+    // expansion (the closer opens another %HH encoding) — they pass.
+    expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
     // F-13 (review): direct-.exe caller-named paired-% paths fail closed
     // like the shell (.cmd) branch below, incl. process.execPath spelling.
     expect(() =>

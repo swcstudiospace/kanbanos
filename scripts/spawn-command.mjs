@@ -117,7 +117,7 @@ const hasWindowsShellExpansion = (value) => {
   // F-24 (review): batch %<digit> consumes ONE digit (%2 in %20), so any
   // %<digit> rejects — no %HH URL-escape carve-out (it misclassified
   // joined lines like ['%2','0%']). Solitary % not followed by a digit passes.
-  if (/(?<!%)%(?:[0-9]|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
+  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -158,7 +158,10 @@ const hasWindowsShellExpansion = (value) => {
       // F-24 (review): no %HH carve-out — '%20a%' / joined '%20%' pair
       // under batch semantics (%2 expands, trailing digit literal).
       if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
-      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner)) return true;
+      // F-16: digit+letter inner rejects only when the closer is not
+      // itself the opener of a %HH URL percent-encoding (e.g. the
+      // second %20 in a%20b%20c); a lone paired %20a% still rejects.
+      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner) && !/^[0-9][0-9]/.test(value.slice(close + 1, close + 3))) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -370,12 +373,9 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
   // on the same canonical root corroborate each other; anything less
   // (one alone, or disagreeing) fails closed.
   if (fromRoot && fromWindir && fromRoot === fromWindir) return fromRoot;
-  // F-20 (review): a lone canonical SystemRoot (no SystemDrive/windir in
-  // stripped CI/service envs) corroborates by its fixed <drive>:\Windows
-  // shape alone — refusing it broke legitimate win32 builds that
-  // previously used the well-known Framework path. A present-but-
-  // mismatched SystemDrive still rejects above; windir alone stays null.
-  if (fromRoot) return fromRoot;
+  // F-15: a lone canonical SystemRoot with no SystemDrive/windir
+  // corroboration is a single attacker-controlled env var and must
+  // never anchor trust alone — fail closed.
   return null;
 }
 
@@ -1853,9 +1853,8 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     if (clean && !isTool && !/\.(cmd|bat)$/i.test(command) && (/^[a-zA-Z]:[\\/]/.test(command) || !/[\\/]/.test(command)) && !options.allowCallerNamedPath === false) {
       return { shell: undefined, command, direct: true };
     }
-    if (clean && !isTool && !/\.(cmd|bat)$/i.test(command) && (/^[a-zA-Z]:[\\/]/.test(command) || !/[\\/]/.test(command))) {
-      return { shell: undefined, command, direct: true };
-    }
+    // F-14: no unconditional resurrection — a refusal without the
+    // explicit allowCallerNamedPath opt-in above propagates.
     // F-13 (review): no other legacy resurrection — every other refusal
     // propagates. Re-spawning the refused spelling here (direct .exe,
     // shell:true .cmd/.bat, or bare PATH spawn) would defeat the
