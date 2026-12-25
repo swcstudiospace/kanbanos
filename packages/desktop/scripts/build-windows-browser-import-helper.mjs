@@ -7,7 +7,6 @@ import { arch, platform } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  fallbackWindowsCscPath,
   isTrustedWindowsCscCandidate,
   resolveTrustedWindowsSystemRoot,
   runCommand,
@@ -71,12 +70,8 @@ const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, process.env
 // canonical-shaped tree on a writable C: (or an env-named one) whenever
 // SystemRoot/SystemDrive were absent/stripped, contradicting the
 // corroborated-drive invariant in isTrustedWindowsCscCandidate. Removed.
-// F-18 (review round-4): no corroborated root no longer means no
-// candidate — fallbackWindowsCscPath re-vets the canonical Framework
-// csc.exe at fixed well-known drives (canonical execPath drive, else C:)
-// with the full isTrustedWindowsCscCandidate checks, restoring stripped-
-// env CI builders (SystemDrive unset / %SystemRoot% form) that previously
-// built via the existsSync C: fallback.
+// F-18/F-16 (this round): no stripped-env rescue — without a corroborated
+// root there is no candidate and the build fails loud below.
 // F-13: no corroborated root trusts no candidate — fallbackWindowsCscPath
 // no longer fabricates a synthetic corroborated env, so no fallback
 // candidate list exists here.

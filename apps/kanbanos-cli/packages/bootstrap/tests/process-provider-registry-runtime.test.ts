@@ -430,7 +430,7 @@ describe("process provider registry runtime", () => {
     }
     // F-13 (review): explicit 20s test budget (2×1.5s loop + 6s catch-up ≈9s
     // plus dispose/cleanup) so the default 5s timeout cannot mask the diagnostic.
-  }, 12_000);
+  }, 20_000);
   it("真实 Built-in 下完整状态跨协议往返；仅切 current 即更新 Worker 的有效选择", async () => {
     const root = await temporaryDirectory();
     const runtime = await startProcessProviderRegistryRuntime({

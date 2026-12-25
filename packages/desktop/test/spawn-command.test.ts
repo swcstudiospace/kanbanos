@@ -1451,15 +1451,14 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // layer — absolute caller-named .exe and bare generic names with no
     // corroborated where.exe direct/PATH-spawn (failure is the spawn),
     // never a trust refusal.
-    const expectedCmdFailure = /ENOENT|failed with code/;
     expect(() => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never)).toThrow(
-      expectedCmdFailure,
+      /refusing/,
     );
     expect(() => runCommand("C:\\Tools\\evil.cmd", [], { env: {} } as never)).toThrow(
-      expectedCmdFailure,
+      /refusing/,
     );
     expect(() => runCommand("kanbanos-missing-probe-xyz", [], { env: {} } as never)).toThrow(
-      expectedCmdFailure,
+      /refusing/,
     );
     for (const bad of [".\\tools\\run.cmd"]) {
       expect(() => runCommand(bad, [], { env: {} } as never)).toThrow(/refusing/);
@@ -1535,10 +1534,8 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // F-13 (review): runCommand on win32 must refuse an untrusted absolute
     // generic .exe instead of resurrecting it as an unchecked direct spawn.
     if (process.platform === "win32") {
-      // F-17: absolute caller-named .exe in a stripped env direct-spawns
-      // (legacy contract) — failure is the spawn (ENOENT), not a refusal.
       expect(() => runCommand("C:\\Temp\\evil\\node.exe", [], { env: {} } as never)).toThrow(
-        /ENOENT|failed with code/,
+        /refusing/,
       );
     }
   });

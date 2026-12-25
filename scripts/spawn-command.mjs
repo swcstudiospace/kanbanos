@@ -578,15 +578,9 @@ export function fallbackWindowsComSpecPath(env = process.env, resolveRealPath = 
   return fallbackWindowsSystemToolPath(env, resolveRealPath, "cmd.exe", execPath);
 }
 
-// F-18 (review round-4): stripped-env rescue for csc.exe (mirrors the
-// ComSpec fallback above) — when no corroborated root exists (SystemDrive
-// unset, SystemRoot in %SystemRoot% expansion form, case/slash disagreement
-// in a minimal CI env), the canonical Framework csc.exe at the well-known
-// location is still vetted with the FULL isTrustedWindowsCscCandidate
-// checks (realpath equality, no temp, no symlink component) anchored to
-// fixed drives only: the execPath drive when node itself sits at a
-// canonical Program Files/hostedtoolcache/Windows location, else C:.
-// Env-named drives are never anchors (that was the spoofed-root bypass).
+// F-18/F-16 (this round): NOT a stripped-env rescue — only a real
+// corroborated root (see below) vets a candidate; with no corroborated
+// root this returns null and builders fail loud.
 export function fallbackWindowsCscPath(env = process.env, resolveRealPath = realpathSync, execPath = process.execPath) {
   if (!resolveRealPath) return null;
   void execPath;
@@ -1726,25 +1720,7 @@ function resolveWindowsSpawnForRunCommand(command, options) {
         if (fb) return { shell: fb, command: quoteWindowsShellCommand(vetted) };
       }
     }
-    // F-17: stripped-env legacy contract — legitimate PATH-only
-    // git/node and caller-named absolute .exe in minimal CI (no
-    // corroborated SystemRoot/SystemDrive, hence no trusted where.exe)
-    // previously spawned and must not hard-fail. Restore narrowly:
-    // absolute caller-named .exe (no search ambiguity) direct-spawns;
-    // bare generic names PATH-spawn ONLY when no corroborated trusted
-    // where.exe exists (a corroborated where that found only untrusted
-    // candidates stays fail-closed above). Tools, relative paths,
-    // .cmd/.bat and paired-% spellings stay fail-closed.
-    if (clean && !isTool) {
-      const bare =
-        !/[\\/]/.test(command) &&
-        /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(command);
-      const bareExe = bare && (!command.includes(".") || /\.exe$/i.test(command));
-      const absExe = absolute && /\.exe$/i.test(command);
-      if (absExe) return { command, direct: true };
-      if (bareExe && !fallbackWindowsWhereExePath(env, (p) => realpathSync(p)))
-        return { command, direct: true };
-    }
+    void absolute;
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32
