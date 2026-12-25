@@ -104,12 +104,18 @@ function vertexTokenTransportId(transport: typeof fetch): number {
   }
   return id;
 }
+const MAX_TOKEN_CACHE_ENTRIES = 32;
 function pruneTokenCache(nowMs: number): void {
-  // Bounded by expiry only: never evict a still-valid token (the former
-  // 8-entry insertion-order LRU evicted live entries unpredictably when
-  // prune never refreshed recency on hits, forcing re-exchanges).
+  // Bounded by expiry, plus a hard size cap (F-37): a long-lived process
+  // cycling many distinct ADC paths/fingerprints/transports must not grow
+  // this map without limit. Past the cap, evict oldest entries first.
   for (const [key, entry] of tokenCache) {
     if (entry.expiresAtMs - TOKEN_REFRESH_SKEW_MS <= nowMs) tokenCache.delete(key);
+  }
+  while (tokenCache.size > MAX_TOKEN_CACHE_ENTRIES) {
+    const oldest = tokenCache.keys().next().value;
+    if (oldest === undefined) break;
+    tokenCache.delete(oldest);
   }
 }
 /** Clear cached ADC bearer tokens (e.g. after credential removal/rotation). */
@@ -1967,9 +1973,14 @@ export function createKiroFetch(
       throw new Error("Kiro credential region does not match the local KANBANOS_KIRO_REGION pin; refusing to send the bearer token");
     }
     const expectedKiroRegion = envKiroRegion ?? credential.region;
-    // F-32: with neither env pin nor credential region (bare ksk_/SSO token),
-    // expectedKiroRegion is undefined — any known runtime.{region}.kiro.dev
-    // host is admitted; a set pin must still match exactly.
+    // F-32: fail closed when neither pin is present. A bare ksk_/SSO token
+    // carries no region, so admitting any known runtime.{region}.kiro.dev
+    // host would let an imported bundle with a stolen token pick the
+    // destination region itself (same env/credential-pin requirement as
+    // Bedrock/Vertex/Azure).
+    if (expectedKiroRegion === undefined || !KNOWN_AWS_REGIONS.has(expectedKiroRegion)) {
+      throw new Error("Kiro request requires a region pinned by the KANBANOS_KIRO_REGION environment variable or the login credential region; refusing to send the bearer token to an unpinned runtime host");
+    }
     if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || hasDotSegment || kiroHostRegion === undefined || !KNOWN_AWS_REGIONS.has(kiroHostRegion) || (expectedKiroRegion !== undefined && kiroHostRegion !== expectedKiroRegion)) {
       throw new Error(
         `Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing ${parsedUrl.origin}`,

@@ -50,8 +50,15 @@ async function applyAnthropicRequestBodyCompatibility(
   else if (init?.body == null && input instanceof Request && input.body !== null) {
     // F-33: bounded read (16MiB, same cap as every other body reader) —
     // never materialize an unbounded Request body via clone().text().
-    try { bodyText = await readBoundedRequestText(input.clone().body); } catch { throw new Error("Anthropic request body could not be read; refusing to forward it without the compatibility rewrite"); }
-    if (bodyText === undefined) throw new Error("Anthropic request body exceeds the 16MiB size limit; refusing to forward it without the compatibility rewrite");
+    // F-34: this rewrite is best-effort compatibility (memory-selector /
+    // mid-conversation system shape), not a security strip — the strip
+    // fetch below compat still runs on whatever is forwarded. A body past
+    // the bounded-read cap (or a clone that cannot be read) must therefore
+    // fall back to forwarding unchanged, exactly as the pre-existing
+    // string-body path did, instead of hard-failing legitimate large
+    // histories that previously succeeded.
+    try { bodyText = await readBoundedRequestText(input.clone().body); } catch { return init; }
+    if (bodyText === undefined) return init;
   }
   if (bodyText === undefined) return init;
 

@@ -270,7 +270,11 @@ describe("credentialEntryResult — sync back-compat (F-35)", () => {
     expect(syncResult.credential.kind).toBe("oauth");
     const pending = credentialEntryResult(bedrockFlow(validFields), NOW_MS);
     expect(pending).toBeInstanceOf(Promise);
-    expect("credential" in pending).toBe(false);
+    // F-39: non-vertex results are computed synchronously and carried on
+    // the returned Promise, restoring the pre-PR sync contract.
+    expect("credential" in pending).toBe(true);
+    expect("apiKey" in pending).toBe(true);
+    expect((pending as { credential?: { kind: string } }).credential?.kind).toBe("oauth");
     expect((await pending).credential).toBeDefined();
     await expect(credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS)).rejects.toThrow(/region is invalid/);
     const vertexAdcPath = await writeAdc(roots.tmp, "adc-hybrid.json", VALID_ADC);

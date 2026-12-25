@@ -1329,6 +1329,17 @@ export function createBedrockConverseFetch(
     const partitionSuffix = region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
     if (hostRegion !== undefined) base.hostname = `bedrock-runtime.${region}.${partitionSuffix}`;
     const prefix = base.pathname.replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
+    // F-36: a model id whose percent-decoded form contains a dot segment
+    // (e.g. "a%2F..%2Fb" -> "a/../b") must never reach the signed path:
+    // reject it instead of relying on %2F re-encoding alone, since a
+    // downstream decoder could collapse it into a different endpoint.
+    {
+      let decodedModel = model;
+      try { decodedModel = decodeURIComponent(model); } catch { throw new Error("Amazon Bedrock model id is invalid; refusing to sign the request"); }
+      if (decodedModel.split(/[\\/]/u).some((seg) => seg === "." || seg === "..")) {
+        throw new Error("Amazon Bedrock model id is invalid; refusing to sign the request");
+      }
+    }
     const urlPath = `${prefix}/model/${encodeRfc3986(model)}/converse-stream`;
     const url = `${base.origin}${urlPath}`;
     const signed = signBedrockRequest({

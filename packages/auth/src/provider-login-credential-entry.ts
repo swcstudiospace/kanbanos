@@ -476,7 +476,20 @@ export function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
 ): Promise<CredentialEntryResult> {
-  return credentialEntryResultAsync(flow, nowMs);
+  if (flow.providerId === "google-vertex") return credentialEntryResultAsync(flow, nowMs);
+  // F-39: restore the pre-PR synchronous contract for every provider the
+  // sync path handles — compute the result synchronously and attach its
+  // fields to the returned Promise, so existing non-awaiting callers that
+  // read .credential/.apiKey directly keep working, while awaiting
+  // callers still receive the same Promise<CredentialEntryResult>.
+  // Validation failures surface as a rejected Promise (awaiting callers
+  // observe the same AuthError).
+  try {
+    const result = credentialEntryResultSync(flow, nowMs);
+    return Object.assign(Promise.resolve(result), result);
+  } catch (error) {
+    return Promise.reject(error);
+  }
 }
 
 /** Engine session record for a credential-entry login (structural SessionBase fields + flow). */

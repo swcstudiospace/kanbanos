@@ -161,8 +161,15 @@ export function createGitLabDuoFetch(
       // implementations, so a stale caller content-length carried on the
       // cloned Request would survive. Merged headers already drop
       // content-length/authorization/x-api-key (see mergeDuoHeaders/delete).
-      const base = new Request(rewritten, input);
-      const request = new Request(base, { headers });
+      // F-33: a stream body needs duplex:"half" at every Request
+      // construction in Node/undici; without it construction throws (and
+      // with a disturbed stream the compat/strip layers below could then
+      // never read the body they must inspect). The strip fetch under
+      // compat(strippedFetch) reads this Request via clone() and replays
+      // the stripped text, so the body reaches the proxy stripped.
+      const streamBody = input.body !== null;
+      const base = new Request(rewritten, streamBody ? { method: input.method, headers: input.headers, body: input.body, signal: input.signal, duplex: "half" } : input);
+      const request = new Request(base, streamBody ? { headers, duplex: "half" } : { headers });
       // 不透传 init：init 会覆盖已清理的 Request 头（PAT 可能被重新带上）。
       return underlying(request);
     }

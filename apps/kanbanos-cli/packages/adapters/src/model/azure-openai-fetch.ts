@@ -151,7 +151,7 @@ function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; t
     if (normalizedTenantHost === undefined) {
       throw new Error("Azure OpenAI credential is malformed; sign in again");
     }
-    return { apiKey: key.trim(), tenantHost: normalizedTenantHost };
+    return { apiKey: key, tenantHost: normalizedTenantHost };
   }
   // Bare path: check the RAW apiKey like decodeBedrockCredentials, so
   // leading/trailing whitespace (incl. CR/LF) is rejected, not trimmed away.
@@ -211,7 +211,7 @@ async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit
       if (body instanceof ReadableStream) return await readBoundedAzureStreamText(body);
       throw new Error("Azure OpenAI request body type is unsupported; refusing to send an unstripped request");
     }
-    if (input instanceof Request) { const cloned = input.clone(); if (cloned.body !== null) return await readBoundedAzureStreamText(cloned.body); return ""; }
+    if (input instanceof Request) { const cloned = input.clone(); if (cloned.body !== null) return await readBoundedAzureStreamText(cloned.body); return undefined; }
   } catch (error) {
     if (error instanceof Error && /unsupported|size limit/.test(error.message)) throw error;
     throw new Error("Azure OpenAI request body could not be read; refusing to send an unstripped request");

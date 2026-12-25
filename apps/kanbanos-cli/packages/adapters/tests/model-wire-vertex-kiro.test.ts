@@ -12,13 +12,15 @@ import type { ModelRequestSecurityState } from "../src/model/request-security.js
 // F-13: the shim requires the local project env pin to match the
 // credential project (writeAdcFile binds "kanbanos-proj"); save/restore
 // ambient project/location env vars around every case.
-const savedVertexPinEnv = ["KANBANOS_VERTEX_PROJECT", "GOOGLE_CLOUD_PROJECT", "GCP_PROJECT", "GCLOUD_PROJECT", "KANBANOS_VERTEX_LOCATION", "GOOGLE_VERTEX_LOCATION", "GOOGLE_CLOUD_LOCATION", "VERTEX_LOCATION"].map((name) => [name, process.env[name]] as const);
+const savedVertexPinEnv = ["KANBANOS_VERTEX_PROJECT", "GOOGLE_CLOUD_PROJECT", "GCP_PROJECT", "GCLOUD_PROJECT", "KANBANOS_VERTEX_LOCATION", "GOOGLE_VERTEX_LOCATION", "GOOGLE_CLOUD_LOCATION", "VERTEX_LOCATION", "KANBANOS_KIRO_REGION"].map((name) => [name, process.env[name]] as const);
 beforeEach(() => {
   for (const [name] of savedVertexPinEnv) delete process.env[name];
   process.env["KANBANOS_VERTEX_PROJECT"] = "kanbanos-proj";
   // F-22: location is env-pinned like project (credential location in
   // writeAdcFile is "us-central1" and must match this pin).
   process.env["KANBANOS_VERTEX_LOCATION"] = "us-central1";
+  // F-32: bare ksk_ credentials need the env region pin to admit the host.
+  process.env["KANBANOS_KIRO_REGION"] = "us-east-1";
 });
 afterEach(() => {
   for (const [name, value] of savedVertexPinEnv) {
@@ -658,6 +660,14 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(seenHeaders?.get("authorization")).toBe("Bearer ksk_test-token");
     expect(text).toContain('"finish_reason":"stop"');
     expect(text).not.toContain('"finishReason"');
+  });
+
+  it("kiro refuses a bare token with no region pin (F-32)", async () => {
+    delete process.env["KANBANOS_KIRO_REGION"];
+    const underlying = vi.fn<typeof fetch>(async () => new Response(new Uint8Array(0)));
+    const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
+    await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/region pinned/);
+    expect(underlying).not.toHaveBeenCalled();
   });
 
   it("kiro refuses bearer token to http or non-kiro.dev origins before calling underlying", async () => {

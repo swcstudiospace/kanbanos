@@ -353,14 +353,14 @@ export async function validateGoogleVertexCredentialEntry(fields: {
     !/[\u0000-\u001f\u007f]/.test(adcPath) &&
     (adcPath.startsWith("/") || adcPath.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(adcPath) || /^~[\\/]/.test(adcPath));
   if (!pathLike) {
-    throw new ProtocolRequestError(-32602, "Google Vertex ADC path must be an absolute path under your home or temp directory");
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file is invalid");
   }
   const expanded = adcPath === "~" ? homedir() : /^~[\\/]/.test(adcPath) ? join(homedir(), adcPath.slice(2)) : adcPath;
   let real: string;
   try {
     real = await realpath(resolve(expanded));
   } catch {
-    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file not found");
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file is invalid");
   }
   const roots = await Promise.all(
     [homedir(), tmpdir()].map(async (root) => {
@@ -368,11 +368,11 @@ export async function validateGoogleVertexCredentialEntry(fields: {
     }),
   );
   if (!roots.some((root) => isUnderRoot(real, root))) {
-    throw new ProtocolRequestError(-32602, "Google Vertex ADC path must be under your home or temp directory");
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file is invalid");
   }
   const st = await stat(real).catch(() => undefined);
   if (st === undefined || !st.isFile()) {
-    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file not found");
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file is invalid");
   }
 }
 

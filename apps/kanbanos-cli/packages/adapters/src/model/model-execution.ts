@@ -756,6 +756,16 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
         if (!/\s/.test(c)) { isJsonShape = c === "{" || c === "["; decided = true; break; }
       }
     }
+    // F-41: flush any partial multibyte sequence held by the streaming
+    // decoder so a shape-deciding character split across the sniff
+    // boundary is still classified before falling back to the SSE wrap.
+    if (!decided) {
+      const tail = decoder.decode();
+      for (let i = 0; i < tail.length; i += 1) {
+        const c = tail[i]!;
+        if (!/\s/.test(c)) { isJsonShape = c === "{" || c === "["; decided = true; break; }
+      }
+    }
   } catch { /* fall through to the always-on streaming wrap below */ }
   let sniffedIndex = 0;
   const replayedBody = new ReadableStream<Uint8Array>({
@@ -1124,7 +1134,10 @@ export function createDestinationPinnedFetch(
     // trailing dot already normalized out) so an http:// request/pin to a
     // path-tenanted gateway cannot miss the sets and fall into the generic
     // env-pin branch, where a bare-origin http pin would admit any tenant path.
-    const parsedBareHost = parsedNormalizedOrigin.replace(/:\d+$/u, "").replace(/^[a-z][a-z0-9+.-]*:\/\//iu, "");
+    // F-35: take the bare host from the parsed URL hostname directly
+    // (trailing dot already normalized above) instead of regex-stripping
+    // scheme/port off the origin string, which mishandles IPv6 forms.
+    const parsedBareHost = parsed.hostname.endsWith(".") ? parsed.hostname.slice(0, -1) : parsed.hostname;
     const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsedBareHost);
     const pathTenanted = PATH_TENANTED_GATEWAY_ORIGINS.has(parsedBareHost);
     // F-33: consult the in-code canonical list (normalized like every other
