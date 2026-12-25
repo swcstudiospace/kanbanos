@@ -358,13 +358,14 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     if (upper === "HOME") {
       // F-16: world-writable/ephemeral dirs (/tmp/evil etc.) are not a home —
       // a child trusting HOME there would read attacker-planted config.
-      let worldWritable = value !== undefined && /^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(value);
+      const normalizedHome = value === undefined ? undefined : value.replace(/^\/+/, "/").replace(/^\/private\//, "/");
+      let worldWritable = normalizedHome !== undefined && /^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(normalizedHome);
       // F-7: no statSync on HOME — sandboxed/inaccessible homes must not lose
       // HOME or stall startup on synchronous filesystem IO.
       if (!worldWritable && value !== undefined && /(^|[\\/])\.([\\/]|$)/.test(value)) worldWritable = true;
       // F-63: system directories are not a home — a child trusting HOME=/etc
       // (or /usr, /proc, C:\Windows) reads planted system config, not user config.
-      if (!worldWritable && value !== undefined && (/^\/(?:etc|proc|sys|dev|boot|bin|sbin|usr|lib|lib64)(?:\/|$)/.test(value) || /^[a-z]:\\(?:windows|program files)(?:\\|$)/i.test(value))) worldWritable = true;
+      if (!worldWritable && normalizedHome !== undefined && (/^\/(?:etc|proc|sys|dev|boot|bin|sbin|usr|lib|lib64)(?:\/|$)/.test(normalizedHome) || /^[a-z]:\\(?:windows|program files)(?:\\|$)/i.test(normalizedHome))) worldWritable = true;
       // F-7: no strict home-shape allowlist — /var/root, /workspace,
       // container-managed homes etc. are legitimate; the world-writable
       // check above plus absolute/control-char/`..` checks cover the threat.

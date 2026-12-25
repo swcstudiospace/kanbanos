@@ -417,12 +417,47 @@ export async function createAppMcpConfigurationSource(input: {
           if (v !== undefined) envParts.push(`${k}=${createHash("sha256").update(v).digest("hex")}`); // F-4: every env entry (incl. FINGERPRINT/non-credential aliases); F-7: hashed values only
         }
       }
+      const nonPlainFp = (val: unknown, seen = new Set<object>()): string => {
+        if (typeof val === "function") {
+          if (seen.has(val as object)) return `#fn${memoRefId(val as object)}`;
+          seen.add(val as object);
+          try {
+            const props = Object.entries(val as Record<string, unknown>).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, vv]) => `${JSON.stringify(k)}=${nonPlainFp(vv, seen)}`).join(",");
+            let protoPart = "";
+            try {
+              const proto = (val as { prototype?: unknown }).prototype;
+              if (proto !== null && typeof proto === "object") protoPart = `{${Reflect.ownKeys(proto).filter((k) => k !== "constructor").map((k) => { try { return `${String(k)}=${nonPlainFp((proto as Record<PropertyKey, unknown>)[k], seen)}`; } catch { return `${String(k)}=?`; } }).join(",")}}`;
+            } catch { /* keep fn identity only */ }
+            return `#fn${memoRefId(val as object)}{${props}}${protoPart}`;
+          } catch { return `#fn${memoRefId(val as object)}`; } finally { seen.delete(val as object); }
+        }
+        if (val === null || typeof val !== "object") return typeof val === "bigint" ? `#bigint:${val}` : typeof val === "string" ? `#str:${val.length}:${val}` : `#${typeof val}:${String(val)}`;
+        if (seen.has(val)) return `#id${memoRefId(val)}`;
+        seen.add(val);
+        try {
+          if (val instanceof Map) return `#map${memoRefId(val)}{${[...val.entries()].map(([k, vv]) => `${nonPlainFp(k, seen)}=${nonPlainFp(vv, seen)}`).join(",")}}`;
+          if (val instanceof Set) return `#set${memoRefId(val)}[${[...val.values()].map((item) => nonPlainFp(item, seen)).join(",")}]`;
+          if (val instanceof Date) return `#date${memoRefId(val)}(${val.getTime()})`;
+          const proto = Object.getPrototypeOf(val);
+          const prefix = proto === Object.prototype || proto === null ? "" : `#id${memoRefId(val)}`;
+          const props = Reflect.ownKeys(val).filter((k) => !(Array.isArray(val) && k === "length")).toSorted((a, b) => (String(a) < String(b) ? -1 : 1)).map((k) => { try { return `${String(k)}=${nonPlainFp((val as Record<PropertyKey, unknown>)[k], seen)}`; } catch { return `${String(k)}=?`; } }).join(",");
+          return `${prefix}{${props}}`;
+        } catch { return `#id${memoRefId(val)}`; } finally { seen.delete(val); }
+      };
       const revOf = (v: unknown, cacheIdentity?: object): string => {
         // F-58/F-5: cache by the long-lived loader/caller identity passed
         // explicitly (never a per-call snapshot copy), reusing prepare's
         // memo entry instead of recomputing a fresh fingerprint key.
         const memo = identityMemoKey(v, cacheIdentity);
-        if (memo !== null) return memo;
+        if (memo !== null) {
+          // identityMemoKey returns only a hash of mcpConfigKey JSON, which
+          // drops functions/non-plain nodes: replacing a handler with a
+          // different function under the same JSON fields must change the
+          // revision, or the config-source fast path serves the stale
+          // snapshot indefinitely (defeating prepare's hasNonPlain bypass).
+          if (containsNonPlain(v)) return createHash("sha256").update(`${memo}|${nonPlainFp(v)}`).digest("hex");
+          return memo;
+        }
         // F-3: stable per-identity revision for unkeyable objects — a fresh
         // random hash per call can never take the fast path and re-runs full
         // prepare on every read. Identity-keyed: replacing the map changes

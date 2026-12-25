@@ -120,7 +120,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
             }
           }
         } catch { /* keep cloned shape */ }
-        try { Object.defineProperty(wrapper, "prototype", { value: clonedProtoObj, writable: true, enumerable: false, configurable: true }); } catch { /* functions without writable prototype */ }
+        try { wrapper["prototype"] = clonedProtoObj; } catch { /* functions without writable prototype */ }
       }
     }
     seen.set(value, wrapper);
