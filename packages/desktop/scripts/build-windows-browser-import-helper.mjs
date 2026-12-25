@@ -199,11 +199,21 @@ try {
   // result.error verbatim, e.g. ENOENT when csc.exe vanished) is a genuine
   // spawn/build failure, not a trust refusal — classify by error.code
   // before the message regexes so it is not masked as a re-check refusal.
-  if (typeof error?.code === "string" && error.code) {
-    throw new Error(`browser-import helper: csc compilation failed to spawn (${error.code}: ${msg})`, { cause: error });
-  }
   if (/failed with code \d+/.test(msg)) {
     throw new Error(`browser-import helper: csc compilation failed (${msg})`, { cause: error });
+  }
+  // F-22 (review): trust/TOCTOU refusals and fs errors from the
+  // re-vet readFileSync (syscall open/read, codes ENOENT/EACCES…)
+  // are not spawn failures — check them before the spawn branch.
+  const isSpawnError = typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && error.syscall.startsWith("spawn");
+  if (!isSpawnError && (/failed pre-spawn re-vet|content changed since vetting|refusing csc\.exe/i.test(msg) || (typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && !error.syscall.startsWith("spawn")))) {
+    throw new Error(
+      `browser-import helper: csc candidate ${cscPath} was vetted by isTrustedWindowsCscCandidate but runCommand re-check/spawn refused it: ${msg}`,
+      { cause: error },
+    );
+  }
+  if (isSpawnError) {
+    throw new Error(`browser-import helper: csc compilation failed to spawn (${error.code}: ${msg})`, { cause: error });
   }
   throw new Error(
     `browser-import helper: csc candidate ${cscPath} was vetted by isTrustedWindowsCscCandidate but runCommand re-check/spawn refused it: ${msg}`,

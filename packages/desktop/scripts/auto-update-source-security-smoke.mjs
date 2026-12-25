@@ -31,7 +31,13 @@ if (unsupportedArgs.length > 0) {
 // or passing on text alone as silent platform evidence.
 const delegated = process.argv.slice(2);
 if (delegated.length > 0) {
+  if (delegated.length !== 1) {
+    console.error(`FAIL auto-update-source-security-smoke: duplicate/conflicting delegated platform flag(s) ${delegated.join(" ")}`);
+    process.exit(1);
+  }
   const r = spawnSync(process.execPath, [resolve(import.meta.dirname, "auto-update-source-security-behavioral-smoke.mjs"), ...delegated], { stdio: "inherit" });
+  if (r.error) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation failed to start: ${r.error.message}`); process.exit(1); }
+  if (r.signal) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation terminated by signal ${r.signal}`); process.exit(1); }
   if (r.status !== 0) process.exit(r.status ?? 1);
 }
 

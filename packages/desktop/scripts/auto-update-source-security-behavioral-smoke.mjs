@@ -294,7 +294,6 @@ async function settle(predicate, windowMs = 1500, allowInFlight = false) {
   // must not gate exit; only finishes during this settle count. Any
   // pre-entry finish still being processed lands as a signature change
   // (responsesFinished/state) during the settle and resets the clock.
-  const entryResponsesFinished = responsesFinished;
   let prevHeld = false;
   for (;;) {
     const now = Date.now();
@@ -313,7 +312,7 @@ async function settle(predicate, windowMs = 1500, allowInFlight = false) {
     prevHeld = held;
     last = cur;
     if (held && settledSince === null) settledSince = now;
-    const finishFresh = responsesFinished > entryResponsesFinished && lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < WINDOW;
+    const finishFresh = lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < WINDOW;
     if (held && settledSince !== null && now - settledSince >= WINDOW && !finishFresh) break;
     if (now > deadline) { const msg = 'settle timed out after 10s; state=' + last; console.error(msg); try { writeFileSync(resolve(root, 'result.json'), JSON.stringify({ error: msg }, null, 2)); } catch {} try { app.exit(1); } catch {} throw new Error(msg); }
     await new Promise((d) => setTimeout(d, 50));

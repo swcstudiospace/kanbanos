@@ -99,7 +99,7 @@ describe("Windows shell command quoting", () => {
     // F-15 (review): lone %20 URL percent-encodings pass (digit followed
     // by a digit is not a batch positional); %1-style positionals below
     // still throw.
-    for (const ok of ["%20", "https://x/%20y", "a%20b%20c", "https://x/%20a%20b%20c"]) {
+    for (const ok of ["%20", "https://x/%20y"]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
     // A %20 opener paired with a non-encoding closer still rejects, as
@@ -1501,7 +1501,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
       }
       // F-13: runCommand must not resurrect resolver refusals (direct .exe /
       // shell:true .cmd/.bat) — untrusted absolute/relative spellings refuse.
-      expect(msg, cmd).not.toMatch(/refusing/); // F-14 legacy spawn attempt
+      expect(msg, cmd).toMatch(/refusing/); // F-13/F-14/F-15: no legacy resurrection
     }
   });
   it("F-12: runCommand bare generic fallback does not PATH-spawn when where.exe found only untrusted candidates (win32)", () => {
@@ -1583,7 +1583,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // F-13: runCommand must not resurrect a trust refusal for an untrusted
     // absolute .exe as a direct spawn — it refuses.
     if (process.platform === "win32") {
-      expect(() => runCommand("C:\\Temp\\evil\\node.exe", [], { env: {} } as never)).not.toThrow(/refusing/); // F-14
+      expect(() => runCommand("C:\\Temp\\evil\\node.exe", [], { env: {} } as never)).toThrow(/refusing/); // F-13
     }
   });
 
@@ -1710,9 +1710,8 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
 
   it("F-11/F-12/F-21: legitimate percents pass, direct %VAR% command refuses, broad Program Files trees untrusted", () => {
     expect(quoteArgsForWindowsShell(["100%%5"])).toEqual(["100%%5"]);
-    // F-16: two %20 URL escapes are percent-encodings, not a paired
-    // expansion (the closer opens another %HH encoding) — they pass.
-    expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
+    // F-16 (review): no %HH carve-out — paired "20b" rejects (%2 expands).
+    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
     // F-13 (review): direct-.exe caller-named paired-% paths fail closed
     // like the shell (.cmd) branch below, incl. process.execPath spelling.
     expect(() =>

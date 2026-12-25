@@ -158,21 +158,10 @@ const hasWindowsShellExpansion = (value) => {
       // F-24 (review): no %HH carve-out — '%20a%' / joined '%20%' pair
       // under batch semantics (%2 expands, trailing digit literal).
       if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
-      // F-16: digit+letter inner rejects only when the closer is not
-      // itself the opener of a %HH URL percent-encoding (e.g. the
-      // second %20 in a%20b%20c); a lone paired %20a% still rejects.
-      // F-16 (review): a digit+letter pair is two %HH URL escapes only when
-      // BOTH the opener and the closer open a %HH encoding
-      // (%20a%20b%20c: every pair's opener+closer are %HH) — check the
-      // opener side too, not only the closer's following chars, so the
-      // last pair in a %HH sequence passes regardless of what follows it.
-      // A lone paired %20a% (closer opens no %HH) still rejects.
-      // F-19: the %HH-pair exemption needs a genuine embedded sequence:
-      // a char before the opener and a payload char after the closer's
-      // %HH. A lone fragment (%20evil%20, terminal/second encoding with
-      // no following payload) rejects — %2 expands on the .cmd shim path.
-      const embeddedHH = i > 0 && /^[0-9][0-9]/.test(value.slice(i + 1, i + 3)) && /^[0-9][0-9]/.test(value.slice(close + 1, close + 3)) && close + 3 < value.length && !/[\s"]/.test(value[close + 3]);
-      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner) && !embeddedHH) return true;
+      // F-16 (review): no %HH carve-out — a digit+letter paired inner
+      // (a%20b%20c -> "20b") rejects because %2 expands on the .cmd
+      // shim path; a lone unpaired %20 still passes above.
+      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner)) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -466,9 +455,17 @@ export function isTrustedWindowsCscCandidate(
     // F-23 (review): also lstat prefixes of the CANONICAL spelling — a
     // junction planted at the canonical csc.exe location (resolved away
     // by realpath) is invisible when only the target's prefixes are checked.
-    const canonParts = candidate.replace(/\//g, "\\").toLowerCase().split("\\").filter(Boolean);
-    let canonPrefix = canonParts[0];
-    for (let pi = 1; pi < canonParts.length; pi++) { canonPrefix = `${canonPrefix}\\${canonParts[pi]}`; if (lstatSync(canonPrefix).isSymbolicLink()) return null; }
+    // F-18 (review): build prefixes from the drive-absolute form —
+    // a raw split retains the drive as parts[0], making the first
+    // prefix malformed for drive-relative/forward-slash spellings
+    // ("c:windows") and skipping the drive component entirely.
+    // Non-drive-absolute canonical spellings cannot be prefix-vetted
+    // against the drive, so fail closed here.
+    const canonNormalized = candidate.replace(/\//g, "\\").toLowerCase();
+    if (!/^[a-z]:\\/.test(canonNormalized)) return null;
+    const canonParts = canonNormalized.slice(3).split("\\").filter(Boolean);
+    let canonPrefix = canonNormalized.slice(0, 3);
+    for (const part of canonParts) { canonPrefix = canonPrefix.endsWith("\\") ? `${canonPrefix}${part}` : `${canonPrefix}\\${part}`; if (lstatSync(canonPrefix).isSymbolicLink()) return null; }
     const parts = resolved.split("\\").filter(Boolean);
     let prefix = parts[0];
     for (let pi = 1; pi < parts.length; pi++) {
@@ -1220,7 +1217,26 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // pnpm.exe) exactly as the plain spelling does via directExe.
     // Only a non-gated fallthrough (no direct marker, no pinned shell)
     // must string-equal the normalized spelling.
-    const gated = resolved.direct === true || (typeof resolved.shell === "string" && !!resolved.shell);
+    // F-17 (review): direct/string-shell flags alone are not proof —
+    // the runCommand fallback can manufacture them for normalized
+    // spellings. Verify the resolved target itself is under a trusted
+    // root (or is the running binary by realpath identity).
+    const gatedFlag = resolved.direct === true || (typeof resolved.shell === "string" && !!resolved.shell);
+    const gatedBasename = resolvedTarget.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+    const gatedTrustedRoot = gatedBasename
+      ? resolveTrustedWindowsPnpmPath(resolvedTarget, env, process.execPath, resolveReal, [gatedBasename])
+      : null;
+    let gatedExecIdentity = false;
+    if (resolveReal && process.execPath) {
+      try {
+        const a = resolveReal(resolvedTarget);
+        const b = resolveReal(process.execPath);
+        gatedExecIdentity =
+          typeof a === "string" && typeof b === "string" &&
+          a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase();
+      } catch { gatedExecIdentity = false; }
+    }
+    const gated = gatedFlag && !!(gatedTrustedRoot || gatedExecIdentity);
     if (!gated && !matchesNormalized)
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
@@ -1873,26 +1889,11 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     // Tool basenames (pnpm/npm), %-expansion and trailing-dot spellings
     // stay fail-closed; bare names stay closed when a corroborated
     // where.exe exists but candidates were untrusted (planted PATH).
-    if (clean && !isTool) {
-      const rooted = /^[a-zA-Z]:/.test(command) || /^[\\/]/.test(command);
-      const bare = !/[\\/]/.test(command);
-      const validBare = /^[a-z0-9_+][a-z0-9._+-]*$/i.test(command);
-      if (absolute && /\.exe$/i.test(command)) return { shell: undefined, command, direct: true };
-      if (absolute && /\.(cmd|bat)$/i.test(command)) {
-        const fb = trustedWindowsComSpecPath(env, (p) => realpathSync(p)) ?? fallbackWindowsComSpecPath(env, (p) => realpathSync(p));
-        return fb ? { shell: fb, command: quoteWindowsShellCommand(command) } : { shell: true, command: quoteWindowsShellCommand(command) };
-      }
-      if (bare && validBare) {
-        const where = trustedWindowsWhereExePath(env, (p) => realpathSync(p)) ?? fallbackWindowsWhereExePath(env, (p) => realpathSync(p));
-        if (!where && !/\.(cmd|bat)$/i.test(command)) return { shell: undefined, command, direct: true };
-        if (!where) return { shell: true, command: quoteWindowsShellCommand(command) };
-      }
-      if (!bare && !rooted) {
-        if (/\.(cmd|bat)$/i.test(command)) return { shell: true, command: quoteWindowsShellCommand(command) };
-        return { shell: undefined, command, direct: true };
-      }
-      if (absolute && !/\.[^.\\/]+$/.test(command)) return { shell: undefined, command, direct: true };
-    }
+    // F-13/F-14/F-15 (review): no legacy resurrection — never return
+    // {shell:true} (default ComSpec, cwd/PATH search) or an unchecked
+    // direct spawn for absolute/bare/relative spellings; resolver
+    // refusals propagate, incl. bare names with no trusted where.exe.
+    void clean; void isTool; void absolute;
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32
