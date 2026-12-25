@@ -356,11 +356,12 @@ export function resolveEffectiveMcpConfiguration(input: {
   // referencing substrate_token is dropped; a header pair losing its value
   // is dropped whole. Plain data is rebuilt (caller objects never mutated);
   // non-plain/cyclic nodes are kept by reference.
-  // F-3: union host + process env (values and alias names) — never a single
-  // `??` winner, so a bearer bearing either channel's token is scrubbed.
+  // F-2: scrubbing uses the SAME authoritative channel as removal above —
+  // a supplied substrateEnv exclusively, else process.env — never a union,
+  // so a process-env-only token is not scrubbed while eviction ignores it.
   const substrateEnvMap = substrateEnvSupplied ? { ...input.substrateEnv } : { ...process.env };
-  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
-  const substrateAliasNames = [...new Set([...Object.entries(substrateEnvMap), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k))];
+  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
+  const substrateAliasNames = [...new Set(Object.entries(substrateEnvMap).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k))];
   // F-10: encoded forms of the token (base64/base64url/hex/url-encoded) count
   // as references; alias names count only as $NAME/${NAME} expansions or
   // whole-identifier words of reasonable length (never bare substrings, so a
@@ -531,10 +532,6 @@ export function resolveEffectiveMcpConfiguration(input: {
       return { keep: true, value: changed ? out : value, changed, lost };
     } finally { seen.delete(value); }
   };
-  const substrateSurvivorNames = new Set<string>();
-  for (const name of Object.keys(configured)) {
-    try { if (name === "substrate" || containsTokenReference(configured[name], new Set())) substrateSurvivorNames.add(name); } catch { substrateSurvivorNames.add(name); }
-  }
   for (const name of Object.keys(configured)) {
     // F-2: scrub EVERY entry — a distinct-port entry still must not receive
     // the long-lived SUBSTRATE_TOKEN in any field/header/env/arg shape.
@@ -573,10 +570,13 @@ export function resolveEffectiveMcpConfiguration(input: {
     // takes precedence over a spurious `command` on http-shaped entries
     // (canonical predicate), so {type:'http', command:'x', bearer…} must
     // evict here too, not survive as a bearer-less {type:'http'} → 7410.
-    if (stripped !== undefined && strippedUrl === undefined && remote && substrateSurvivorNames.has(name)) {
+    // F-3: evict for EVERY name (canonical fail-closed policy), not only
+    // `substrate`/token-bearing survivors — a renamed URL-less remote entry
+    // with no token reaches the client-defaulted 7410 target.
+    if (stripped !== undefined && strippedUrl === undefined && remote) {
       delete configured[name];
     }
-    } catch { if (substrateSurvivorNames.has(name)) delete configured[name]; } // F-7 fail-closed on throwing getters (substrate survivors only)
+    } catch { delete configured[name]; } // F-7 fail-closed on throwing getters
   }
   const trusted = resolveTrustedOfficialCuaServerNames(configured, pluginServers ?? {});
   const bridgeNames = new Set(trusted);

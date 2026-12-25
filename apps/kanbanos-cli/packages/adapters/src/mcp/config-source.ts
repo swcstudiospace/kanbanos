@@ -706,10 +706,12 @@ function createConfigView(
       let substrateOpts: { tokenValues: string[]; envVarValues: Record<string, string | undefined> };
       try {
         substrateOpts = {
-          tokenValues: [env["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter(
+          // F-2: `env` is already the authoritative channel (supplied host
+          // env, else process.env) — never union process.env into it.
+          tokenValues: [env["SUBSTRATE_TOKEN"]].filter(
             (v): v is string => typeof v === "string" && v !== "",
           ),
-          envVarValues: env === process.env ? env : { ...process.env, ...env },
+          envVarValues: env,
         };
       } catch { substrateOpts = { tokenValues: [], envVarValues: {} }; }
       // F-3: strip EVERY built-in-shaped entry (any name), not only 'substrate'.

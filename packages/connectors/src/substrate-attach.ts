@@ -34,14 +34,18 @@ export interface SubstrateMcpEntry {
   readonly bearerTokenEnvVar?: string;
 }
 
+import { isLoopbackHost } from "@kanbanos/shared/substrate-mcp-entry";
+
 /** Loopback-only guard: Substrate is attached on loopback (specs), never a remote host by default. */
 export function buildSubstrateMcpEntry(url: string, bearerTokenEnvVar?: string): SubstrateMcpEntry {
   const parsed = new URL(url);
   // Loopback aliases (127.0.0.1 / localhost / [::1]) are valid 7410 targets
   // throughout substrate code (evicted as built-in elsewhere); only
   // non-loopback hosts reject.
-  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  // F-8: canonical loopback spellings (127.1, integer/hex 127.0.0.1,
+  // ::ffff:127.0.0.1, trailing-dot/*.localhost) accepted here exactly as
+  // the eviction predicates classify them elsewhere.
+  const loopback = isLoopbackHost(parsed.hostname);
   if (parsed.protocol !== "http:" || !loopback) {
     throw new Error("substrate MCP entry must be an http loopback URL");
   }

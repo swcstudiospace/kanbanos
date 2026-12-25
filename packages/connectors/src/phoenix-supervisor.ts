@@ -876,10 +876,14 @@ export class PhoenixSupervisor {
     // Post-ready crash handler registered at spawn time: an exit between probe
     // success and late registration must not be missed. It only acts once ready.
     let ready = false;
+    // F-6: single-owner claim — exactly one of the ready path (returns
+    // `exited` for the loop to relaunch) or this handler relaunches.
+    let crashClaimed = false;
     const handlePostReadyCrash = () => {
-      if (!ready) return;
+      if (!ready || crashClaimed) return;
+      crashClaimed = true;
       // F-1: only relaunch if no drain/stop/start superseded this launch generation.
-      if (this.#child === child && this.#phase === "listening" && !this.#stopRequested && this.#lifecycleGeneration === generation) {
+      if (this.#child === child && !this.#stopRequested && this.#lifecycleGeneration === generation) {
         this.#child = null;
         this.#port = null;
         this.#bearer.revoke();
@@ -944,12 +948,15 @@ export class PhoenixSupervisor {
       }
       return outcome;
     }
-    // Already exited before the ready flag flips: report exited so #launchLoop
-    // relaunches/fails through the normal outcome path instead of missing the exit.
-    if (child.exitCode !== null || child.signalCode !== null) {
+    // Claim ownership synchronously with the ready flip: if the child
+    // already exited, claim the crash here and report `exited` for the
+    // loop's single relaunch; the exit handler then sees the claim and
+    // cannot relaunch a second time (and vice versa after ready=true).
+    ready = true;
+    if (exited || child.exitCode !== null || child.signalCode !== null) {
+      crashClaimed = true;
       return { kind: "exited" };
     }
-    ready = true;
     return outcome;
   }
 

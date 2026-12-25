@@ -285,7 +285,7 @@ function urlTargetsBuiltIn7410(url: string): boolean {
   // proves nothing for eviction.
   return urlTargets7410(url);
 }
-function isLoopbackHost(rawHost: string): boolean {
+export function isLoopbackHost(rawHost: string): boolean {
   let h = rawHost.trim().toLowerCase();
   if (h.startsWith("[")) h = h.slice(1, h.endsWith("]") ? -1 : undefined);
   h = h.replace(/\.+$/, "");
@@ -303,7 +303,7 @@ function isLoopbackHost(rawHost: string): boolean {
 /** Provably-live 7410: only a loopback host proves the built-in target; a
  * distinct host on 7410 is a distinct user target for revocation proof
  * (config-level removal above remains any-host fail-closed). */
-function urlTargetsLoopback7410(url: string): boolean {
+export function urlTargetsLoopback7410(url: string): boolean {
   try {
     const parsed = new URL(url);
     return parsed.port === "7410" && isLoopbackHost(parsed.hostname);

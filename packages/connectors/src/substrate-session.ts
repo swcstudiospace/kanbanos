@@ -322,10 +322,11 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
       try {
-        const raw = presented.export({ format: "der", type: "spki" });
-        const rawKey = raw.subarray(raw.length - 32);
-        const digests = [createHash("sha256").update(raw).digest("hex"), createHash("sha256").update(rawKey).digest("hex")];
-        if (isEd25519PublicKey(presented) && digests.some((d) => d.toLowerCase() === hashPin.toLowerCase()) && !keys.includes(presented)) keys.push(presented);
+        // F-7: a `sha256:` pin is the single spec fingerprint form — the
+        // SHA-256 of the SPKI DER encoding only (never the raw-key digest).
+        const spki = presented.export({ format: "der", type: "spki" });
+        const digest = createHash("sha256").update(spki).digest("hex");
+        if (isEd25519PublicKey(presented) && digest.toLowerCase() === hashPin.toLowerCase() && !keys.includes(presented)) keys.push(presented);
       } catch { /* fall through: pinned-only keys may still verify */ }
     }
   }

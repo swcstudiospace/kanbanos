@@ -2,7 +2,7 @@
 // 工具 id 就是内置 connector id，状态唯一来源是 ConnectorBootHandle 的快照；这里只做映射与严格校验，
 // 不持有状态、不持久化（持久化归 Host 偏好，Host 启动时用 toolkit/toggle 重放）。
 import { isProvablyLiveSubstrateMcpEntry, SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
-import { isSubstrateBearerEntry } from "@kanbanos/shared/substrate-mcp-entry";
+import { isSubstrateBearerEntry, urlTargetsLoopback7410 } from "@kanbanos/shared/substrate-mcp-entry";
 import {
   kanbanosProtocolErrorCodes,
   kanbanosSteeringPauseParamsSchema,
@@ -113,12 +113,12 @@ export async function receiveSubstrateSteering(
  */
 type SubstrateLiveEnv = Record<string, string | undefined>;
 
-/** F-35: union host-env and process-env tokens (either channel can hold the
- * rotated token, matching the resolve/strip paths) — never a single winner. */
+/** F-2: a supplied host env is authoritative (matching removal/scrub);
+ * only an absent host env falls back to process.env — never a union. */
 function substrateLiveTokenOpts(hostEnv?: SubstrateLiveEnv): { tokenValues: string[]; envVarValues: Record<string, string | undefined> } {
-  const merged = hostEnv !== undefined && hostEnv !== process.env ? { ...process.env, ...hostEnv } : process.env;
-  const tokenValues = [...new Set([hostEnv?.["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
-  return { tokenValues, envVarValues: merged };
+  const authoritative = hostEnv ?? process.env;
+  const tokenValues = [...new Set([authoritative["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
+  return { tokenValues, envVarValues: authoritative };
 }
 
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown, hostEnv?: SubstrateLiveEnv): boolean {
@@ -174,33 +174,10 @@ function has7410OrSubstrateBearer(entry: unknown, hostEnv?: SubstrateLiveEnv, se
   const conn = rec["connection"];
   const connRec = conn !== null && typeof conn === "object" && !Array.isArray(conn) ? (conn as Record<string, unknown>) : undefined;
   const urls = ["url", "serverUrl", "endpoint", "urlPath", "href"].flatMap((f) => [rec[f], connRec?.[f]]).filter((v): v is string => typeof v === "string" && v.trim() !== "");
-  // Mirror the canonical isLoopbackHost (substrate-mcp-entry): trailing-dot
-  // localhost and mapped-IPv6 loopbacks ([::ffff:127.0.0.1]:7410, normalized
-  // by URL to ::ffff:7f00:1) are provably live 7410 targets too.
-  const isLoopbackHostName = (rawHost: string): boolean => {
-    let h = rawHost.trim().toLowerCase();
-    if (h.startsWith("[")) h = h.slice(1, h.endsWith("]") ? -1 : undefined);
-    h = h.replace(/\.+$/, "");
-    if (h === "localhost" || h.endsWith(".localhost")) return true;
-    if (/^127\.\d+\.\d+\.\d+$/.test(h) || h === "127.1" || h === "2130706433" || h === "0x7f000001") return true;
-    if (h === "::1" || h === "0:0:0:0:0:0:0:1") return true;
-    return /^(?:0*:){5}ffff:(?:127\.0\.0\.1|7f00:0*1)$/.test(h) || /^::ffff:(?:127\.\d+\.\d+\.\d+|7f00:0*1)$/.test(h);
-  };
-  const isLoopback7410 = (u: string): boolean => {
-    try {
-      const parsed = new URL(u);
-      return parsed.port === "7410" && isLoopbackHostName(parsed.hostname);
-    } catch {
-      const noQuery = u.split(/[?#]/, 1)[0]!;
-      const afterSlashes = noQuery.includes("//") ? noQuery.slice(noQuery.indexOf("//") + 2) : noQuery;
-      const authority = (afterSlashes.split("/", 1)[0] ?? "").split("@").pop() ?? "";
-      const hostPart = authority.split(/[\s/?#]/, 1)[0] ?? "";
-      if (!hostPart.endsWith(":7410")) return false;
-      const host = hostPart.startsWith("[") ? hostPart.slice(0, hostPart.indexOf("]") + 1) : hostPart.replace(/:7410$/, "");
-      return isLoopbackHostName(host);
-    }
-  };
-  if (urls.some(isLoopback7410)) return true;
+  // F-4: canonical loopback-7410 predicate (shared substrate-mcp-entry) —
+  // no local re-parse, so mapped-IPv6/trailing-dot handling cannot drift
+  // from isProvablyLiveSubstrateMcpEntry.
+  if (urls.some(urlTargetsLoopback7410)) return true;
   const CRED_KEY_RE = /(?:bearer|auth|token|credential|secret|api[-_]?key|password|^env$|^headers$)/i;
   const visit = (value: unknown, credential: boolean, visited: Set<object>): boolean => {
     if (typeof value === "string") return /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(value) || (credential && /substrate_token/i.test(value));

@@ -417,11 +417,11 @@ export async function createAppMcpConfigurationSource(input: {
           if (v !== undefined) envParts.push(`${k}=${createHash("sha256").update(v).digest("hex")}`); // F-4: every env entry (incl. FINGERPRINT/non-credential aliases); F-7: hashed values only
         }
       }
-      const revOf = (v: unknown): string => {
-        // F-58: identityMemoKey already fingerprints deep content and caches
-        // by identity — reuse it instead of recomputing mcpConfigKey +
-        // containsNonPlain + identityMemoKey on every read.
-        const memo = identityMemoKey(v);
+      const revOf = (v: unknown, cacheIdentity?: object): string => {
+        // F-58/F-5: cache by the long-lived loader/caller identity passed
+        // explicitly (never a per-call snapshot copy), reusing prepare's
+        // memo entry instead of recomputing a fresh fingerprint key.
+        const memo = identityMemoKey(v, cacheIdentity);
         if (memo !== null) return memo;
         if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${Date.now()}|${Math.random()}|${Math.random()}`).digest("hex");
         let key = "";
@@ -434,12 +434,12 @@ export async function createAppMcpConfigurationSource(input: {
           const servers = (rec["servers"] as Record<string, unknown> | undefined) ?? rec;
           if (servers !== null && typeof servers === "object") ids = Object.entries(servers).map(([n, e]) => `${n}#${e !== null && typeof e === "object" ? memoRefId(e as object) : String(e)}`).join(",");
         }
-        const deep = containsNonPlain(v) ? (identityMemoKey(v) ?? `nonplain|${Date.now()}|${Math.random()}`) : "";
+        const deep = containsNonPlain(v) ? `nonplain|${Date.now()}|${Math.random()}` : "";
         // F-3: hash before retaining in the long-lived revision string —
         // mcpConfigKey/fingerprint/ids may embed a literal bearer value.
         return createHash("sha256").update(`${key}|${ids}|${deep}`).digest("hex");
       };
-      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), envParts.toSorted(), revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers), enabled ?? null, revOf(servers), revOf(pluginServers)]); // F-7: hashed token values only; F-3: loader-owned maps included
+      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), envParts.toSorted(), revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers), enabled ?? null, revOf(servers, servers), revOf(pluginServers, pluginServers)]); // F-7: hashed token values only; F-3/F-5: loader-owned maps by their own identity
     },
   };
   // 同一进程内输入相同的会话共用一组 watcher 与读盘结果；prepare 仍按会话执行。
