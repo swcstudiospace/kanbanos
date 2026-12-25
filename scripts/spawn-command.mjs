@@ -161,7 +161,14 @@ const hasWindowsShellExpansion = (value) => {
       // F-16 (review): no %HH carve-out — a digit+letter paired inner
       // (a%20b%20c -> "20b") rejects because %2 expands on the .cmd
       // shim path; a lone unpaired %20 still passes above.
-      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner)) return true;
+      // F-13 (review round-4): on the JOINED line a digit-start pair
+      // spanning an arg separator contains whitespace in its inner
+      // ("20a https://x/" across two %20 URL args) — that cannot be a
+      // %VAR% name (letter-start pairs above still reject spaced
+      // inners), so exempt whitespace-bearing digit+letter inners to
+      // keep multi-arg %20 URLs passing like a lone %20. Single-token
+      // digit+letter inners (a%20b%20c) still reject.
+      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner) && !/\s/.test(inner)) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -1529,7 +1536,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // inside the resolver (immediately before spawnSync), not only
         // in the caller, narrowing the recheck-to-exec TOCTOU window.
         if (options.__vettedCscHash) {
-          const vetEnv = env; // F-13: never a fabricated/synthetic vet env
+          // F-14 (review round-4): thread the caller's vetted env
+          // (__vettedCscEnv, stripped from spawnSync options in
+          // runCommand below) so the resolver re-vet uses the exact env
+          // the caller vetted under; fall back to the resolver env.
+          const vetEnv = options.__vettedCscEnv ?? env;
           if (isTrustedWindowsCscCandidate(command, vetEnv, resolveReal) !== command.toLowerCase().replace(/\//g, "\\")) throw new Error(`refusing csc.exe failing resolver re-vet: ${command}`);
           if (createHash("sha256").update(readFileSync(command)).digest("hex") !== options.__vettedCscHash) throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
         }
@@ -1976,6 +1987,10 @@ export function runCommand(command, args, options = {}) {
     // with one in an arg forms a %VAR% cmd.exe would expand.
     if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]);
   }
+  // F-14: vetted-csc threading was consumed by the resolver above;
+  // never forward __vettedCscEnv/__vettedCscHash to spawnSync.
+  delete spawnOptions.__vettedCscEnv;
+  delete spawnOptions.__vettedCscHash;
   const result = spawnSync(spawnCommand, spawnArgs, {
     stdio: "inherit",
     ...spawnOptions,
@@ -2033,6 +2048,8 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
     if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]);
   }
+  delete spawnOptions.__vettedCscEnv;
+  delete spawnOptions.__vettedCscHash;
   const result = spawnSync(spawnCommand, spawnArgs, {
     encoding: "utf8",
     ...spawnOptions,
