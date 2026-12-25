@@ -325,11 +325,13 @@ export function resolveEffectiveMcpConfiguration(input: {
   // This must run BEFORE the bearer strip below: for a URL-less bearer-bearing
   // entry the bearer is the only eviction signal, so stripping first would
   // make isBuiltInSubstrateMcpEntry return false and keep the entry.
+  // F-4: a supplied substrateEnv is authoritative — never resurrect a
+  // process.env token/alias the host channel omitted. Only when no env is
+  // supplied does process.env govern.
+  const substrateEnvSupplied = input.substrateEnv !== undefined;
   if (input.substrateEnabled !== undefined) {
-    // F-3: union of host-env and process-env token values — a single `??`
-    // chain dropped the rotated/host value whenever the other channel was set.
-    const removalEnv = { ...process.env, ...(input.substrateEnv ?? {}) };
-    const cleaned = removeSubstrateMcpEntry(configured, { tokenValues: [...new Set([input.substrateToken, removalEnv["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))], envVarValues: removalEnv });
+    const removalEnv = substrateEnvSupplied ? { ...input.substrateEnv } : { ...process.env };
+    const cleaned = removeSubstrateMcpEntry(configured, { tokenValues: [...new Set([input.substrateToken, removalEnv["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))], envVarValues: removalEnv });
     for (const key of Object.keys(configured)) {
       if (!Object.prototype.hasOwnProperty.call(cleaned, key)) delete configured[key]; // F-2: `in` matches Object.prototype members (toString/constructor/...)
     }
@@ -356,8 +358,8 @@ export function resolveEffectiveMcpConfiguration(input: {
   // non-plain/cyclic nodes are kept by reference.
   // F-3: union host + process env (values and alias names) — never a single
   // `??` winner, so a bearer bearing either channel's token is scrubbed.
-  const substrateEnvMap = { ...process.env, ...(input.substrateEnv ?? {}) };
-  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
+  const substrateEnvMap = substrateEnvSupplied ? { ...input.substrateEnv } : { ...process.env };
+  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
   const substrateAliasNames = Object.entries(substrateEnvMap).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k);
   // F-10: encoded forms of the token (base64/base64url/hex/url-encoded) count
   // as references; alias names count only as $NAME/${NAME} expansions or
@@ -546,6 +548,9 @@ export function resolveEffectiveMcpConfiguration(input: {
   // fail closed — a URL-less explicit-remote no-bearer entry is not in
   // tokenStrippedNames, so scan every entry unless verified-enabled.
   for (const name of Object.keys(configured)) {
+    // F-7: a throwing accessor (type/url/command/connection) must fail
+    // closed — evict this entry, never let the throw escape resolve.
+    try {
     // Stripping the bearer from a URL-less explicit-remote entry leaves a
     // {type:'http'} survivor that defaults to 7410; evict it on every path
     // (no direct-7410 URL is installed on the enabled path either).
@@ -567,6 +572,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     if (stripped !== undefined && strippedUrl === undefined && remote) {
       delete configured[name];
     }
+    } catch { delete configured[name]; } // F-7 fail-closed on throwing getters
   }
   const trusted = resolveTrustedOfficialCuaServerNames(configured, pluginServers ?? {});
   const bridgeNames = new Set(trusted);

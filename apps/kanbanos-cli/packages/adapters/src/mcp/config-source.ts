@@ -73,14 +73,20 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // still reaches Base.prototype for `instanceof Base`, so a prop
         // ADDED to Base.prototype after cloning remains visible — pristine
         // isolation covers every prop present at clone time.
-        for (const k of Reflect.ownKeys(baseProto)) {
-          if (k === "constructor") continue;
-          const d = Object.getOwnPropertyDescriptor(baseProto, k);
-          if (d === undefined) continue;
-          try {
-            if (!("value" in d)) Object.defineProperty(wrapper["prototype"] as object, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true });
-            else Object.defineProperty(wrapper["prototype"] as object, k, { value: cloneSnapshotWithFallback(d.value, seen), writable: true, enumerable: d.enumerable, configurable: true });
-          } catch { /* keep wrapper shape */ }
+        // F-3: shadow EVERY prototype-chain level (closest wins) so later
+        // mutation of a grandparent prototype cannot leak into the pristine
+        // clone through wrapper.prototype's Base chain.
+        for (let p: object | null = baseProto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+          for (const k of Reflect.ownKeys(p)) {
+            if (k === "constructor") continue;
+            if (Object.getOwnPropertyDescriptor(wrapper["prototype"] as object, k) !== undefined) continue;
+            const d = Object.getOwnPropertyDescriptor(p, k);
+            if (d === undefined) continue;
+            try {
+              if (!("value" in d)) Object.defineProperty(wrapper["prototype"] as object, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true });
+              else Object.defineProperty(wrapper["prototype"] as object, k, { value: cloneSnapshotWithFallback(d.value, seen), writable: true, enumerable: d.enumerable, configurable: true });
+            } catch { /* keep wrapper shape */ }
+          }
         }
         try { Object.defineProperty(wrapper["prototype"] as object, "constructor", { value: wrapper, writable: true, enumerable: false, configurable: true }); } catch { /* keep */ }
       } catch { /* wrapper keeps Base prototype */ }
@@ -98,6 +104,22 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // own fields shadow, detaching caller mutation of those fields).
         const clonedProtoObj = cloneSnapshotWithFallback(protoDesc.value, seen);
         try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, protoDesc.value); } catch { /* keep cloned shape */ }
+        // F-3: shadow ancestor-prototype own props (closest wins) so later
+        // grandparent mutation cannot leak through the original-prototype parent.
+        try {
+          if (clonedProtoObj !== null && typeof clonedProtoObj === "object") {
+            for (let p: object | null = Object.getPrototypeOf(protoDesc.value as object); p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+              for (const k of Reflect.ownKeys(p)) {
+                if (k === "constructor" || Object.getOwnPropertyDescriptor(clonedProtoObj as object, k) !== undefined) continue;
+                const d = Object.getOwnPropertyDescriptor(p, k); if (d === undefined) continue;
+                try {
+                  if (!("value" in d)) Object.defineProperty(clonedProtoObj as object, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true });
+                  else Object.defineProperty(clonedProtoObj as object, k, { value: cloneSnapshotWithFallback(d.value, seen), writable: true, enumerable: d.enumerable, configurable: true });
+                } catch { /* keep cloned shape */ }
+              }
+            }
+          }
+        } catch { /* keep cloned shape */ }
         try { Object.defineProperty(wrapper, "prototype", { value: clonedProtoObj, writable: true, enumerable: false, configurable: true }); } catch { /* functions without writable prototype */ }
       }
     }
@@ -207,8 +229,12 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
   for (const k of Reflect.ownKeys(value)) {
     // F-13: per-key try/catch like the detached branch — a throwing getter
     // or non-configurable key must not abort the whole pristine clone.
+    // F-3: preserve accessor semantics instead of materializing a getter's
+    // one-time value into a data prop (TOCTOU class the mcp-config scrub
+    // guards against) — clone get/set like the detached branch.
     try {
       const desc = Object.getOwnPropertyDescriptor(value, k);
+      if (desc !== undefined && !("value" in desc)) { Object.defineProperty(out, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
       const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
       Object.defineProperty(out, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
     } catch { /* keep pristine clone; drop only this key */ }
@@ -741,7 +767,7 @@ function createConfigView(
       refreshing = false;
       if (refreshOk && refreshLoaded !== undefined) {
         const rev = readRevision(refreshLoaded as Awaited<ReturnType<SharedConfigEntry["current"]>>);
-        if (rev !== undefined) { lastLoaded = refreshLoaded; lastRevision = rev; revisionInit = true; } else { revisionInit = false; }
+        if (rev !== undefined) { lastLoaded = refreshLoaded; lastRevision = rev; revisionInit = true; } // F-9: a transiently throwing prepareRevision (rev undefined) must not permanently clear revisionInit once a baseline exists; the fast path still requires a defined rev, so preserving init only restores the fast path when prepareRevision recovers.
       }
     }
     // F-4: a re-entrant refresh during snapshot() set refreshPending and its

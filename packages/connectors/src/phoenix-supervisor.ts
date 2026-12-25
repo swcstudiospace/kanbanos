@@ -302,6 +302,9 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
       // F-13: env-FILE loading flags (--envfile / --env-file / --env_file) rejected.
       const compactFlag = flagTokens.join("");
       if (compactFlag.includes("envfile") || rawFlag.toLowerCase().replace(/[^a-z0-9]/g, "").includes("envfile")) reject();
+      // F-10: combined single-dash flags (-eTOKEN/-oAuthorization) hide the
+      // marker as a suffix of one token — whole-token match misses them.
+      if (!rawFlag.startsWith("--") && PHOENIX_ARGS_SECRET_FLAG_MARKERS.some((m) => compactFlag.includes(m))) reject();
     }
     // F-11: at launch time also reject any 16-char window of the live bearer
     // (or its encodings) in this arg. 8 chars false-positived on benign long
@@ -317,6 +320,8 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
       }
     }
   }
+  // F-10: bearer word split across argv entries (['Bear','er …']) evades per-arg checks — test joined form.
+  if (PHOENIX_ARGS_BEARER_PATTERN.test(args.join(""))) reject();
   // F-7: a bearer split across argv entries (even sub-12-char chunks, with
   // separators) is still visible in listings and reassemblable by the child.
   if (bearer !== "") {
@@ -1006,8 +1011,10 @@ export class PhoenixSupervisor {
         const state = text.split(/\s+/)[0] ?? "";
         if (stat.status !== 0 || state === "") return null;
         const rawStart = text.slice(state.length).trim().replace(/\s+/g, " ");
-        const parsedStart = Date.parse(rawStart);
-        return { state, startTime: Number.isFinite(parsedStart) ? String(Math.floor(parsedStart / 1000)) : rawStart };
+        // F-5: keep the raw lstart string — Date.parse+floor collapsed
+        // distinct spellings to the same second and widened same-second
+        // pid-reuse collisions.
+        return { state, startTime: rawStart };
       } catch { return null; }
     };
     const pinnedChildPid = expectedChild.pid;
@@ -1029,8 +1036,13 @@ export class PhoenixSupervisor {
         const pinnedAt = procStatUncached(pid);
         if (pinnedAt === null || pinnedAt.state.startsWith("Z") || pinnedAt.startTime === "") return false;
         childStartTime = pinnedAt.startTime;
+        return true;
       }
-      return true;
+      // F-5: re-verify the pinned start time on every check — kill(pid,0)
+      // alone passes a pid-reusing squatter (previously this branch
+      // returned true blindly once pinned).
+      const now = procStatUncached(pid);
+      return now !== null && !now.state.startsWith("Z") && now.startTime !== "" && now.startTime === childStartTime;
     };
     const childSendable = (): boolean => childStillOurs() && pidAlive();
     try {

@@ -37,17 +37,14 @@ export interface SubstrateMcpEntry {
 /** Loopback-only guard: Substrate is attached on 127.0.0.1 (specs), never a remote host by default. */
 export function buildSubstrateMcpEntry(url: string, bearerTokenEnvVar?: string): SubstrateMcpEntry {
   const parsed = new URL(url);
-  // F-64: localhost/[::1]/*.localhost are loopback aliases of the normative
-  // signed endpoint — normalize them to 127.0.0.1 instead of throwing on
-  // previously valid configs; attestation still decides trust at connect.
-  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
-  const loopback =
-    host === "127.0.0.1" || host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "[::1]";
-  if (parsed.protocol !== "http:" || !loopback) {
+  // F-1: only the normative literal 127.0.0.1 endpoint (assertLoopbackHttpUrl
+  // parity) — localhost/*.localhost/[::1] are rejected, never normalized, so
+  // a config naming an alias fails closed instead of silently widening the
+  // trusted endpoint surface / attestation model.
+  if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1") {
     throw new Error("substrate MCP entry must be an http loopback URL");
   }
   if (bearerTokenEnvVar !== undefined && !/^[A-Z][A-Z0-9_]*$/.test(bearerTokenEnvVar)) throw new Error("bearerTokenEnvVar must be an environment variable name");
-  parsed.hostname = "127.0.0.1";
   return bearerTokenEnvVar === undefined
     ? { type: "http", url: parsed.toString() }
     : { type: "http", url: parsed.toString(), bearerTokenEnvVar };

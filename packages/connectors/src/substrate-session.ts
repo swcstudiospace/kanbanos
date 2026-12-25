@@ -1425,7 +1425,7 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
 ): Record<string, T | SubstrateMcpEntry> {
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
-  if (SUBSTRATE_MCP_SERVER_NAME in safeServers) return { ...safeServers };
+  if (Object.prototype.hasOwnProperty.call(safeServers, SUBSTRATE_MCP_SERVER_NAME)) return { ...safeServers };
   if (entry === undefined) return { ...safeServers };
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
