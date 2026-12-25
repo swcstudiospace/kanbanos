@@ -445,20 +445,26 @@ it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is 
     substrateEnabled: false,
   });
   expect(urllessOff.configuredServers["substrate"]).toBeUndefined();
-  // F-18: substrateEnabled undefined (non-entrypoint caller) + URL-less
-  // explicit-remote no-bearer entry is still evicted — fail-closed, it
-  // would reach the client-defaulted 7410 target.
+  // F-1: substrateEnabled undefined (non-entrypoint caller) preserves a
+  // URL-less explicit-remote no-bearer user entry (canonical predicate
+  // alone must not evict it here); defined toggle state still evicts above,
+  // as do explicit-7410 and bearer-stripped URL-less survivors elsewhere.
   const urllessUndefined = resolveEffectiveMcpConfiguration({
     enabled: true,
     servers: { substrate: { type: "http" as const } as never },
   });
-  expect(urllessUndefined.configuredServers["substrate"]).toBeDefined(); // F-2: URL-less entry kept on substrateEnabled-undefined path
+  expect(urllessUndefined.configuredServers["substrate"]).toBeDefined(); // F-1: URL-less entry kept on substrateEnabled-undefined path
   expect(urllessUndefined.mcp.servers["substrate"]).toBeDefined();
+  const renamedUrlless = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { renamed: { type: "http" as const } as never },
+  });
+  expect(renamedUrlless.configuredServers["renamed"]).toBeDefined(); // F-1: renamed equivalent also kept on undefined path
   const customUrlless = resolveEffectiveMcpConfiguration({
     enabled: true,
     servers: { custom: { type: "http" as const, headers: { "x-keep": "1" } } as never },
   });
-  expect(customUrlless.configuredServers["custom"]).toBeDefined(); // F-2: kept on undefined path
+  expect(customUrlless.configuredServers["custom"]).toBeDefined(); // F-1: kept on undefined path
   // F-45: spurious `command` must not exempt an explicit-remote entry whose
   // bearer was scrubbed on the substrateEnabled-undefined path.
   const urllessCommand = resolveEffectiveMcpConfiguration({
@@ -591,6 +597,31 @@ it("F-3: process-env token value is scrubbed even when host env supplies a rotat
     expect(JSON.stringify(effective.configuredServers)).not.toContain("proc-token");
   } finally {
     if (prev === undefined) delete process.env["SUBSTRATE_TOKEN"]; else process.env["SUBSTRATE_TOKEN"] = prev;
+  }
+});
+
+it("F-2: separator-split literal/base64/hex token values are scrubbed, not reassemblable", () => {
+  const token = "alphaSECRETvalue99";
+  const splitEvery = (v: string, sep: string, n = 4): string => v.match(new RegExp(`.{1,${n}}`, "g"))!.join(sep);
+  const forms = [
+    splitEvery(token, "-"),
+    splitEvery(token, "_"),
+    `${token.slice(0, 5)}.${token.slice(5)}`,
+    splitEvery(Buffer.from(token).toString("base64"), "-"),
+    splitEvery(Buffer.from(token).toString("base64url"), "_"),
+    splitEvery(Buffer.from(token).toString("hex"), "-"),
+    splitEvery(Buffer.from(token).toString("hex"), "_", 6),
+  ];
+  for (const form of forms) {
+    const effective = resolveEffectiveMcpConfiguration({
+      enabled: true,
+      servers: { renamed: { type: "http" as const, url: "http://127.0.0.1:9999/", headers: { "X-Api-Key": `Bearer ${form}`, "x-keep": "1" } } as never },
+      substrateToken: token,
+      substrateEnv: { SUBSTRATE_TOKEN: token },
+    });
+    expect(effective.configuredServers["renamed"]).toBeDefined();
+    expect((effective.configuredServers["renamed"] as unknown as { headers: Record<string, string> }).headers).toEqual({ "x-keep": "1" });
+    expect(JSON.stringify(effective.configuredServers)).not.toContain(form);
   }
 });
 

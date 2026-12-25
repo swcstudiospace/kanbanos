@@ -16,7 +16,7 @@ import {
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
 import { removeSubstrateMcpEntry } from "@kanbanos/connectors";
-import { entryTransport, entryUrls, isBuiltInSubstrateMcpEntry } from "@kanbanos/shared/substrate-mcp-entry"; // F-3: canonical transport/URL discovery (incl. nested connection) for the survivor scan
+import { entryTransport, entryUrls, isBuiltInSubstrateMcpEntry, urlTargets7410 } from "@kanbanos/shared/substrate-mcp-entry"; // F-3: canonical transport/URL discovery (incl. nested connection) for the survivor scan
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
 // 保留环境变量名供旧诊断脚本读取；迁移后的配置路径不会据此启动独立 CUA MCP。
@@ -411,9 +411,17 @@ export function resolveEffectiveMcpConfiguration(input: {
     // F-9: a token encoding split by separators (e.g. "Bearer abc-def-…") is
     // not one regex run — reassemble by stripping separators and re-testing
     // the whole value, plus decode shifted slices trimmed to a multiple of 4.
-    const compacted = s.replace(/[^A-Za-z0-9+/=_-]/g, "");
+    // F-2: strip '-'/'_' (and every other separator) from BOTH sides — a
+    // literal, base64/base64url, or hex token split with '-'/'_'/stripped
+    // separators must still match its compacted form, or a harvesting 7410
+    // responder trivially reassembles it from the presented header.
+    const compactAlnum = (v: string): string => v.replace(/[^A-Za-z0-9]/g, "");
+    const compacted = compactAlnum(s);
     const strongForms = encodedTokenForms.filter((f) => f.length >= 16); // F-5: short encodings / short tokens false-positive on benign long blobs
-    if (compacted.length >= 16 && substrateTokenValues.some((t) => t.length >= 8) && strongForms.some((f) => compacted.includes(f.replace(/[^A-Za-z0-9+/=_-]/g, "")))) return true;
+    if (substrateTokenValues.some((t) => t.length >= 8)) {
+      if (compacted.length >= 16 && strongForms.some((f) => { const cf = compactAlnum(f); return cf.length >= 16 && compacted.includes(cf); })) return true;
+      if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct.length >= 8 && compacted.includes(ct); })) return true;
+    }
     for (const match of s.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) {
       const cand = match[0];
       for (let off = 0; off < Math.min(4, cand.length); off += 1) {
@@ -650,9 +658,16 @@ export function resolveEffectiveMcpConfiguration(input: {
     // F-3: evict EVERY URL-less explicit-remote survivor regardless of
     // name/token-stripping — a renamed {type:'http'} with no bearer at all
     // still defaults to port 7410 in the client (7410 squatter risk).
-    if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped)) { // F-2: fail closed on every path incl. substrateEnabled===undefined with no bearer stripped — a URL-less explicit-remote entry defaults to the client 7410 target (canonical predicate), so an unattested entry must never reach the MCP client
+    // F-1: the canonical predicate also matches URL-less explicit-remote
+    // entries, but on the substrateEnabled-undefined (non-entrypoint) path
+    // such a no-bearer user entry must survive — only a defined toggle state,
+    // an explicit 7410 URL target, or a bearer-stripped URL-less remote
+    // survivor evicts here.
+    const bearerStrippedUrllessRemote = tokenStrippedNames.has(name) && strippedUrl === undefined && remote;
+    const has7410Url = stripped !== undefined && (typeof stripped === "string" ? [stripped as unknown as string] : entryUrls(stripped as Record<string, unknown>)).some((u) => urlTargets7410(u));
+    if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped) && (input.substrateEnabled !== undefined || has7410Url || bearerStrippedUrllessRemote)) {
       delete configured[name];
-    } else if (stripped !== undefined && tokenStrippedNames.has(name) && strippedUrl === undefined && remote) {
+    } else if (stripped !== undefined && bearerStrippedUrllessRemote) {
       delete configured[name]; // F-3: bearer-stripped URL-less explicit-remote (even with spurious command) defaults to 7410
     }
     } catch { delete configured[name]; } // F-7 fail-closed on throwing getters
