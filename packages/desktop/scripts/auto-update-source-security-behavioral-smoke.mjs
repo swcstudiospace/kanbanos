@@ -684,6 +684,27 @@ function mockNativeAndPowerShellVerify() {
     globalThis.__mockExecFilePatchedSpecs.push(spec);
   const orig = cp.execFile;
   const execFileProxy = new Proxy(orig, {
+    // F-13 (this round): util.promisify(execFile) resolves
+    // Symbol(util.promisify.custom) through this Proxy to Node's original,
+    // whose implementation calls the original directly and bypasses the
+    // mock. Route that symbol back through the Proxy apply trap (with a
+    // callback appended) so promisified callers see the mocked verdicts.
+    get(target, prop, receiver) {
+      if (prop === require("node:util").promisify.custom) {
+        return (file, args, options) => new Promise((resolve, reject) => {
+          const callback = (error, stdout, stderr) => {
+            if (error) reject(error);
+            else resolve({ stdout, stderr });
+          };
+          if (Array.isArray(args)) {
+            if (options && typeof options === "object") execFileProxy(file, args, options, callback);
+            else execFileProxy(file, args, callback);
+          } else if (args && typeof args === "object") execFileProxy(file, args, callback);
+          else execFileProxy(file, callback);
+        });
+      }
+      return Reflect.get(target, prop, receiver);
+    },
     apply(target, receiver, invocation) {
       // F-14: execFile overloads — (file, args, options, callback) and
       // (file, args, callback) (util.promisify may pass either arity);
