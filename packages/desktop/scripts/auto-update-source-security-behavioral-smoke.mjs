@@ -460,17 +460,31 @@ try {
   Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
   const ghRequests = [];
   ghOrigExecutor = autoUpdater.httpExecutor;
-  autoUpdater.httpExecutor = {
-    request: (options) => new Promise((resolveReq, rejectReq) => {
-      const rawUrl = String(options?.href ?? options?.url ?? ((options?.host ?? '') + (options?.path ?? '')) ?? '');
-      ghRequests.push({ url: rawUrl, headers: { ...(options?.headers ?? {}) } });
-      // F-13: route to the distinct-version (3.19.9) endpoints so this leg
-      // cannot reuse the 3.19.1 package cached by earlier legs.
+  // F-13: inherit the original executor and override only request();
+  // downloads go through downloadUpdateFile -> executor.download(), so a
+  // plain {request} object made downloadAvailableUpdate throw. Delegate
+  // download() to the original executor with the URL rewritten to the
+  // local fixture (recording the request first), keeping the real
+  // transport/hash handling of the original executor.
+  const ghExecutor = Object.create(ghOrigExecutor ?? {});
+  ghExecutor.request = (options) => new Promise((resolveReq, rejectReq) => {
+    const rawUrl = String(options?.href ?? options?.url ?? ((options?.host ?? '') + (options?.path ?? '')) ?? '');
+    ghRequests.push({ url: rawUrl, headers: { ...(options?.headers ?? {}) } });
+    // F-13: route to the distinct-version (3.19.9) endpoints so this leg
+    // cannot reuse the 3.19.1 package cached by earlier legs.
+    const localPath = rawUrl.includes('api.github.com') ? '/__api__-gh' : rawUrl.includes('.AppImage') ? '/KanbanOS-3.19.9.AppImage' : '/latest-gh.yml';
+    const req = httpGet(feedUrl.replace(/\/$/, '') + localPath, { headers: options?.headers ?? {} }, (resp) => { resp.statusCode = 200; resolveReq(resp); });
+    req.on('error', rejectReq);
+  });
+  if (typeof ghOrigExecutor?.download === 'function') {
+    ghExecutor.download = (url, destination, downloadOptions) => {
+      const rawUrl = String(url?.href ?? url ?? '');
+      ghRequests.push({ url: rawUrl, headers: { ...(ghOrigExecutor.requestHeaders ?? {}), ...(downloadOptions?.headers ?? downloadOptions?.requestHeaders ?? {}) } });
       const localPath = rawUrl.includes('api.github.com') ? '/__api__-gh' : rawUrl.includes('.AppImage') ? '/KanbanOS-3.19.9.AppImage' : '/latest-gh.yml';
-      const req = httpGet(feedUrl.replace(/\/$/, '') + localPath, { headers: options?.headers ?? {} }, (resp) => { resp.statusCode = 200; resolveReq(resp); });
-      req.on('error', rejectReq);
-    }),
-  };
+      return ghOrigExecutor.download(new URL(feedUrl.replace(/\/$/, '') + localPath), destination, downloadOptions);
+    };
+  }
+  autoUpdater.httpExecutor = ghExecutor;
   const ghBeforeTok = tokenCalls; const ghBeforeWire = wire.length; globalThis.__smokeLogs.length = 0; mode = 'present';
   autoUpdater.setFeedURL({ provider: 'github', owner: 'swcstudiospace', repo: 'kanbanos' });
   await autoUpdater.checkForUpdates();
