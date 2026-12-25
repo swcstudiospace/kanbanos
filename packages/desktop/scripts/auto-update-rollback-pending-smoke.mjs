@@ -5,12 +5,12 @@
 //         且 pending 永不清除，每次启动重复。
 // 修复后：先向 manifest 确认。仍提供 3.19.1 则命中缓存直接安装；已回滚则撤掉提示并清除 pending。
 //
-// 复用 auto-update-source-security-smoke.mjs 的隔离方式：esbuild 打包真实 autoUpdater.ts，
+// 隔离方式：esbuild 打包真实 autoUpdater.ts，
 // 本机 HTTP 服务充当更新源，安装走 renderer 使用的同一 IPC 入口。
 // 每个 scenario 分两个 Electron 进程：进程 A 真实下载落盘，进程 B 模拟重启后的用户操作。
 // 不等于真实 AppImage 文件替换验收。
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { build } from "esbuild";
@@ -87,14 +87,30 @@ autoUpdater.updateConfigPath = configPath;
 const packageBytes = readFileSync(resolve(root, 'KanbanOS-3.19.1.AppImage'));
 const packageSha512 = createHash('sha512').update(packageBytes).digest('base64');
 const requests = [];
+// F-9: real-wire headers from the real electron-updater HTTP requests.
+const wireHeaders = [];
 // early-click 场景：扣住启动检查的 manifest 响应，直到夹具点完「安装」才放行。
 // 这样点击一定发生在检查在途期间，不靠延时赌时序。
 let releaseManifest = () => {};
 const manifestHeld = new Promise((done) => { releaseManifest = done; });
+// F-19: in-flight response count (see behavioral smoke settle()).
+let serverInFlight = 0;
+// F-11 (review round): track finished responses — wire length is pushed at
+// request receipt, so stability must also reset on response finish and
+// require a full window since the last finish (client-side YAML/state
+// processing after server 'finish' is not proven by wire counts alone).
+let responsesFinished = 0;
+let lastResponseFinishedAt = 0;
 async function listen(version) {
   const server = createServer((req, res) => {
+    serverInFlight += 1;
+    let settledInFlight = false;
+    const settleInFlight = () => { if (!settledInFlight) { settledInFlight = true; serverInFlight -= 1; responsesFinished += 1; lastResponseFinishedAt = Date.now(); } };
+    res.once('finish', settleInFlight); res.once('close', settleInFlight);
     requests.push(req.url);
-    if (req.url === '/KanbanOS-3.19.1.AppImage') {
+    // F-16: snapshot headers by value at capture time; Node may reuse/mutate req.headers.
+    wireHeaders.push({ url: req.url, headers: { ...req.headers } });
+    if (req.url.endsWith('/KanbanOS-3.19.1.AppImage')) {
       res.end(packageBytes);
       return;
     }
@@ -121,15 +137,57 @@ const originalHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => { handlers.set(channel, handler); originalHandle(channel, handler); };
 // 等状态连续 1500ms 不变，视为在途的检查/下载结果处理都已收口。
 // 产品不暴露「检查收口」信号，这里用状态稳定代替固定延时点击。
-async function settleStartupCheck() {
-  let last = JSON.stringify(getAutoUpdaterState());
-  let stableSince = Date.now();
+async function settleStartupCheck(predicate, allowInFlight = false) {
+  // F-17 (review): signature includes requests/wireHeaders/tokenCalls —
+  // a late resolver call with no state change and no finished response
+  // must reset the stability clock, otherwise the monotonic
+  // () => requests.length >= 1 predicate (true forever after first
+  // request) lets phase A snapshot tokenCalls vacuously after two
+  // windows. lastResponseFinishedAt stays out (responsesFinished counts
+  // its finishes); the finish-fresh gate requires a full window since it.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + serverInFlight + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0);
+  let last = null;
   const deadline = Date.now() + 15000;
-  while (Date.now() - stableSince < 1500) {
-    if (Date.now() > deadline) throw new Error('updater state never settled; last=' + last);
+  // F-17 (this round): evaluate signature/predicate ONCE per iteration and
+  // reset each clock only on an actual change/drop of its own signal (see
+  // behavioral smoke settle()) — repeated predicate() calls plus resetting
+  // stableSince on a predicate rise looped flapping states to the deadline
+  // even once the final state was correct.
+  // F-17 (this round): predicate evaluated once per iteration below;
+  // no pre-loop double evaluation and no dead no-predicate clock.
+  let settledSince = null;
+  // F-19 (review): no entry baseline — see finishFresh below; a finish
+  // just before entry may still be processing client-side.
+  let lastHeld = false;
+  let prevHeld = false;
+  let lastInFlight = 0;
+  for (;;) {
+    const now = Date.now();
+    const current = signature();
+    // F-14 (review): held must be continuous and (unless the early-click
+    // scenario explicitly allows it) no response may be in flight — a
+    // constant serverInFlight=1 signature must not pass as settled.
+    const held = (!predicate || predicate()) && (allowInFlight || serverInFlight === 0);
+    lastHeld = held; lastInFlight = serverInFlight;
+    // F-14 (review): ONE clock — a signature change OR a held drop resets
+    // it, and a full window must also pass since the last response
+    // finished. A late response whose processing produced the current
+    // signature therefore cannot exit mid-flight: counts in the signature
+    // do not include response-processing state, the finish window does.
+    if (!held) settledSince = null;
+    else if (prevHeld === false || current !== last) settledSince = now;
+    prevHeld = held;
+    last = current;
+    if (held && settledSince === null) settledSince = now;
+    // F-19 (review): a finish just BEFORE settle entry can still be in
+    // client processing (YAML/state publish after server 'finish') with
+    // responsesFinished == entry, so the entry-baseline comparison must
+    // not exempt it — ANY finish within the last window blocks exit,
+    // stale pre-entry finishes older than the window do not.
+    const finishFresh = lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < 1500;
+    if (held && settledSince !== null && now - settledSince >= 1500 && !finishFresh) break;
+    if (now > deadline) throw new Error('updater state never settled; last=' + last + '; held=' + lastHeld + '; serverInFlight=' + lastInFlight + '; responsesFinished=' + responsesFinished + '; requests=' + requests.length + '; settledSince=' + settledSince);
     await new Promise((done) => setTimeout(done, 50));
-    const current = JSON.stringify(getAutoUpdaterState());
-    if (current !== last) { last = current; stableSince = Date.now(); }
   }
 }
 async function waitForState(predicate) {
@@ -156,6 +214,9 @@ async function clickInstall() {
 }
 (async () => {
   await app.whenReady();
+  // F-15 (review): per-process counter starts at 0 for this phase — phase
+  // A calls can never be attributed to phase B (separate processes).
+  globalThis.__smokeTokenCalls = 0; globalThis.__smokeTokenPatchError = null;
   const feed = phase === 'A' ? await listen('3.19.1') : await listen(scenario.remoteVersion);
   setSmokeOrigin(feed.url);
   await initAutoUpdater({
@@ -163,7 +224,17 @@ async function clickInstall() {
     onBeforeQuitAndInstall: async () => { installOrder.push('prepare'); },
     updateFeedSource: { url: feed.url },
     deviceMid: '00000000-0000-4000-8000-000000000000',
-    resolveKanbanOSJwtToken: async () => null,
+    // F-12: this fixture configures a generic local feed (updateFeedSource
+    // below), so its wire assertions cover only the generic-feed path. They
+    // cannot detect GitHub-provider-specific header injection for the
+    // packaged feed and must not be cited as its real-wire gate; a configured
+    // resolver returning a secret must simply never reach this generic wire.
+    resolveKanbanOSJwtToken: async () => { globalThis.__smokeTokenCalls = (globalThis.__smokeTokenCalls || 0) + 1; // F-17 (review): after admission result-B.json is already written — patch its tokenCalls synchronously on any late call so B.tokenCalls===0 cannot pass vacuously for a resolver call between admission and exit.
+      // F-15 (review): audit every call to a phase-owned file (never
+      // throw-swallowed); after admission also patch result-B.json and
+      // record any patch error for the outer gate instead of {}.
+      try { writeFileSync(resolve(root, 'token-calls-' + phase + '.txt'), String(globalThis.__smokeTokenCalls)); } catch (e) { globalThis.__smokeTokenPatchError = String(e?.message ?? e); try { writeFileSync(resolve(root, 'token-patch-error-' + phase + '.txt'), globalThis.__smokeTokenPatchError); } catch {} }
+      if (globalThis.__smokeAdmitted) { try { const p = resolve(root, 'result-B.json'); const cur = JSON.parse(readFileSync(p, 'utf8')); cur.tokenCalls = globalThis.__smokeTokenCalls; cur.tokenPatchError = globalThis.__smokeTokenPatchError ?? null; writeFileSync(p, JSON.stringify(cur, null, 2)); } catch (e) { globalThis.__smokeTokenPatchError = String(e?.message ?? e); try { writeFileSync(resolve(root, 'token-patch-error-' + phase + '.txt'), globalThis.__smokeTokenPatchError); } catch {} } } return 'tok-secret-wire-rollback'; },
     resolveEndpointOrigin: () => feed.url,
   });
   let result = {};
@@ -173,8 +244,16 @@ async function clickInstall() {
     await waitForState((state) => state.kind === 'update-downloaded');
     // ready 状态先同步发布，pending 版本说明随后异步落盘；等它写完再让进程退出。
     await waitForState(() => settings.pendingPostUpdateReleaseNotes?.version === '3.19.1');
+    // F-19 (round-2): settle a full window before snapshotting tokenCalls —
+    // a lazy resolver call landing after the pending-notes wait (but before
+    // exit) must be counted, not missed by the phase-A snapshot.
+    await settleStartupCheck(() => requests.length >= 1);
+    // F-19 (review): second full window before snapshotting tokenCalls, so a
+    // lazy resolver call landing just after the first window is not missed.
+    // F-21 (review): predicate is tokenCalls-aware (not monotonic requests>=1) — a resolver call in this window makes the predicate false and fails loud instead of snapshotting vacuously.
+    await settleStartupCheck(() => (globalThis.__smokeTokenCalls || 0) === 0);
     installStubs();
-    result = { phaseA: getAutoUpdaterState().kind, pendingPersisted: settings.pendingPostUpdateReleaseNotes?.version ?? null };
+    result = { phaseA: getAutoUpdaterState().kind, pendingPersisted: settings.pendingPostUpdateReleaseNotes?.version ?? null, tokenCalls: globalThis.__smokeTokenCalls || 0 };
   } else {
     // 模拟重启：上一进程已退出，本进程启动时先 hydrate，再初始化更新器。
     await hydratePendingPostUpdateReleaseNotes(settingService);
@@ -190,11 +269,17 @@ async function clickInstall() {
       afterInstallVersion: afterVersion ?? null,
       pendingPersisted: settings.pendingPostUpdateReleaseNotes?.version ?? null,
       requests,
-      packageDownloads: requests.filter((url) => url === '/KanbanOS-3.19.1.AppImage').length,
+      wireHeaders,
+      tokenCalls: globalThis.__smokeTokenCalls || 0,
+      tokenPatchError: globalThis.__smokeTokenPatchError ?? null,
+      packageDownloads: requests.filter((url) => url.endsWith('/KanbanOS-3.19.1.AppImage')).length,
     });
     persistResult = () => {
       installAdmitted = true;
-      writeFileSync(resolve(root, 'result-B.json'), JSON.stringify(snapshot('installing', getAutoUpdaterState().version), null, 2));
+      globalThis.__smokeAdmitted = true;
+      const admitted = snapshot('installing', getAutoUpdaterState().version);
+      admitted.tokenCalls = globalThis.__smokeTokenCalls || 0;
+      writeFileSync(resolve(root, 'result-B.json'), JSON.stringify(admitted, null, 2));
     };
     installStubs();
     let beforeInstall;
@@ -202,6 +287,8 @@ async function clickInstall() {
       // 启动检查还在途（manifest 响应被服务端扣住）时用户就点「安装」。
       // 此时状态还是恢复出的伪 ready，点击走「确认恢复出的 pending」分支，而不是其后的普通安装分支。
       await waitForState(() => requests.some((url) => url.includes('/manifest')));
+      // F-17 (round-4): settle while the manifest is still held (constant in-flight signature) — proves the click-during-check race instead of deadlocking on serverInFlight>0.
+      await settleStartupCheck(() => requests.some((url) => url.includes('/manifest')), true);
       beforeInstall = getAutoUpdaterState();
       await clickInstall();
       // 点击已发生在检查在途期间；放行被扣住的 manifest，让在途检查的裁决落地。
@@ -209,18 +296,24 @@ async function clickInstall() {
     } else {
       // 用户在启动检查收口之后才点「安装」：伪 ready 要么已被启动检查换成真实 ready
       // （远端仍提供），要么已被撤掉（远端已回滚）。
-      await settleStartupCheck();
+      await settleStartupCheck(() => requests.length >= 1);
       beforeInstall = getAutoUpdaterState();
       await clickInstall();
     }
     if (installAdmitted) return;
     // 未被接管：等在途检查/下载收口后读终态。
-    await settleStartupCheck();
+    await settleStartupCheck(() => requests.length >= 1);
     const after = getAutoUpdaterState();
     result = snapshot(after.kind, after.version);
   }
   result.requests = requests;
-  result.packageDownloads = requests.filter((url) => url === '/KanbanOS-3.19.1.AppImage').length;
+  result.wireHeaders = wireHeaders;
+  // F-13: restore tokenCalls after the snapshot reassignment (snapshot
+  // predates the counter), read fresh so a resolver call on this path is
+  // recorded rather than dropped and coerced to 0 by the assertion.
+  result.tokenCalls = globalThis.__smokeTokenCalls || 0;
+  result.tokenPatchError = globalThis.__smokeTokenPatchError ?? null;
+  result.packageDownloads = requests.filter((url) => url.endsWith('/KanbanOS-3.19.1.AppImage')).length;
   await writeFileSync(resolve(root, 'result-' + phase + '.json'), JSON.stringify(result, null, 2));
   console.log('UPDATE_ROLLBACK_RESULT=' + JSON.stringify(result));
   feed.server.close(); app.exit(0);
@@ -317,6 +410,97 @@ for (const scenario of scenarios) {
       `${scenario.name}: phase A must persist pending notes`,
     );
     const { A, B } = results;
+    // F-12: real-wire assertions for the generic local feed only (this
+    // fixture sets updateFeedSource {url: feed.url}); they prove nothing
+    // about GitHub-provider-specific header injection on the packaged path.
+    for (const phaseResult of [A, B]) {
+      // F-26: wire assertions must be non-vacuous — require the captured
+      // array and at least one entry with headers, instead of `?? []`
+      // letting dropped capture/serialization pass silently (as tokenCalls
+      // presence is enforced below).
+      assert.ok(
+        Array.isArray(phaseResult.wireHeaders) && phaseResult.wireHeaders.length >= 1,
+        `${scenario.name}: wireHeaders must be present and non-empty (wireHeaders=${Array.isArray(phaseResult.wireHeaders) ? phaseResult.wireHeaders.length : "missing"})`,
+      );
+      for (const entry of phaseResult.wireHeaders) {
+        assert.ok(
+          entry &&
+            typeof entry === "object" &&
+            entry.headers &&
+            typeof entry.headers === "object" &&
+            Object.keys(entry.headers).length >= 1,
+          `${scenario.name}: wireHeaders entry must carry headers (entry=${JSON.stringify(entry)})`,
+        );
+        for (const [k, v] of Object.entries(entry.headers)) {
+          assert.notEqual(
+            k.toLowerCase(),
+            "authorization",
+            `${scenario.name}: no Authorization header on the wire`,
+          );
+          assert.equal(
+            /Bearer/i.test(String(v)),
+            false,
+            `${scenario.name}: no Bearer value on the wire`,
+          );
+        }
+      }
+      // F-12: generic-feed scope — with a credential resolver configured and
+      // returning a secret, the secret must appear nowhere on this generic
+      // wire and the resolver must never be consulted by this path.
+      assert.equal(
+        JSON.stringify(phaseResult.wireHeaders).includes("tok-secret-wire-rollback"),
+        false,
+        `${scenario.name}: configured credential never on the wire`,
+      );
+    }
+    // F-13: presence asserted first, so a dropped field fails here instead
+    // of being coerced to 0 and passing the never-called assertion vacuously.
+    assert.equal(
+      typeof B.tokenCalls,
+      "number",
+      `${scenario.name}: phase B result must carry tokenCalls`,
+    );
+    await stat(root); // F-27: cleaned-up root fails loud here instead of missing error/audit files reading as null/0 pass
+    const readAuditErr = async (p) => { try { return await readFile(p, "utf8"); } catch (e) { if (e?.code === "ENOENT") return null; throw e; } }; // F-27: only a genuine ENOENT (no error recorded) is null; other read failures fail loud
+    const tokenPatchErrorFile = await readAuditErr(resolve(root, "token-patch-error-B.txt"));
+    assert.equal(tokenPatchErrorFile, null, `${scenario.name}: tokenCalls audit patch must not fail (error=${tokenPatchErrorFile})`);
+    const tokenPatchErrorFileA = await readAuditErr(resolve(root, "token-patch-error-A.txt")); // F-19: phase A audit file is gated too, not only B
+    assert.equal(tokenPatchErrorFileA, null, `${scenario.name}: phase A tokenCalls audit patch must not fail (error=${tokenPatchErrorFileA})`);
+    assert.equal(B.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (B.tokenPatchError=${B.tokenPatchError})`);
+    assert.equal(A.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (A.tokenPatchError=${A.tokenPatchError})`);
+    // F-20 (review): gate the token-calls-*.txt audit files too — a
+    // resolver call landing after the final result-*.json write (lazy
+    // timer between settle and app.exit) writes only the audit file
+    // (and patches result-B only when admitted), so result JSON alone
+    // can pass vacuously. The file is written on every call; absent
+    // means zero calls this phase.
+    for (const phaseName of ["A", "B"]) {
+      const audit = await readAuditErr(resolve(root, `token-calls-${phaseName}.txt`)); // F-17 (review): only ENOENT reads as absent — EACCES/EISDIR fail loud via readAuditErr
+      assert.ok(
+        audit === null || audit.trim() === "0",
+        `${scenario.name}: phase ${phaseName} token-calls audit must be absent/0 (audit=${audit})`,
+      );
+    }
+    // F-26: admitted-path result-B.json patch can race app.exit — cross-check B.tokenCalls against the synchronously-written audit file; a lost patch (stale 0 vs audit>0) fails loud, never vacuous-pass.
+    const auditB = await readAuditErr(resolve(root, "token-calls-B.txt"));
+    assert.equal(B.tokenCalls, auditB === null ? 0 : Number(auditB.trim()), `${scenario.name}: phase B tokenCalls must match audit file (patch race)`);
+    const auditA = await readAuditErr(resolve(root, "token-calls-A.txt")); // F-21 (review): phase A result must also match its audit file — a late lazy call after the phase-A snapshot/window cannot pass vacuously
+    assert.equal(A.tokenCalls, auditA === null ? 0 : Number(auditA.trim()), `${scenario.name}: phase A tokenCalls must match audit file (patch race)`);
+    assert.equal(
+      B.tokenCalls,
+      0,
+      `${scenario.name}: credential resolver never called on the generic-feed real-wire path`,
+    );
+    assert.equal(
+      typeof A.tokenCalls,
+      "number",
+      `${scenario.name}: phase A result must carry tokenCalls`,
+    );
+    assert.equal(
+      A.tokenCalls,
+      0,
+      `${scenario.name}: credential resolver never called during generic-feed initial download phase A`,
+    );
     assert.equal(B.packageDownloads, 0, `${scenario.name}: restart must reuse the cached package`);
     assert.equal(
       B.hydrated,
