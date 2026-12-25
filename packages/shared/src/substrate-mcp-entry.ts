@@ -186,6 +186,13 @@ function materializeTokenValues(opts?: SubstrateTokenMatchOptions): string[] | u
   if (!tv) return undefined;
   if (Array.isArray(tv)) return tv;
   if (typeof tv === "object") {
+    // F-5: only self-iterators (one-shot generators, whose [Symbol.iterator]()
+    // returns themselves) may be cached — they cannot be replayed. Re-iterable
+    // collections (Set/array-likes) are spread fresh so tokens added after a
+    // first call (rotation) are seen instead of matching a stale snapshot.
+    let selfIterator = false;
+    try { selfIterator = tv[Symbol.iterator]?.() === (tv as unknown); } catch { selfIterator = false; }
+    if (!selfIterator) return [...tv];
     const hit = tokenValuesCache.get(tv);
     if (hit !== undefined) return hit;
     const arr = [...tv];

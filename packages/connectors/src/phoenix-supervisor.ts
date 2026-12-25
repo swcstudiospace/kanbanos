@@ -220,7 +220,7 @@ const PHOENIX_LC_ALLOWLIST = new Set([
   "LC_MEASUREMENT", "LC_IDENTIFICATION",
 ]);
 /** F-10/F-6: bearer material must never travel in argv (spec forbids); reject at construction/spawn. */
-const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_TOKEN|substrate[\s_-]*token/i;
+const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_TOKEN|substrate[\s_-]*token|api[-_]?key|passwd|private[-_]?key/i;
 /** Secret-carrying long-flag names, matched as whole tokens (split on
  *  separators/camelCase, `=value` stripped): argv is world-visible in process
  *  listings. `--header-value`/`--auth_token`/`--api-token-value` are rejected,
@@ -231,7 +231,7 @@ const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_
 // loading flags are rejected explicitly below. Note: argv screening cannot
 // stop a child that itself reads files/env — it only keeps bearer/header
 // material and known secret-file flags out of world-visible listings.
-const PHOENIX_ARGS_SECRET_FLAG_MARKERS = ["bearer", "token", "auth", "header", "secret", "credential", "password"];
+const PHOENIX_ARGS_SECRET_FLAG_MARKERS = ["bearer", "token", "auth", "header", "secret", "credential", "password", "passwd", "apikey", "privatekey"];
 function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, screenMarkers = true): void {
   const bearer = bearerToken?.trim() ?? "";
   // F-6: check every encoding a caller might smuggle the bearer through — split fragments,

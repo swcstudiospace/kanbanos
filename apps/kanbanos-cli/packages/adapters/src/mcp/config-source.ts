@@ -347,26 +347,10 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // F-1: cannot faithfully detach (internal slots/#private live on the
       // original identity) — keep by reference so instanceof, constructor
       // and #private/native methods keep working on restored snapshots.
-      // #private user classes: a fresh constructor run carries real
-      // #private slots (initial values) without aliasing the handed-out
-      // instance, so caller mutation of public fields cannot leak into
-      // the pristine clone. Copy cloned public own fields onto it.
-      try {
-        const ctor = (proto as { constructor?: unknown } | null)?.constructor;
-        const hasPriv = typeof ctor === "function" && /#[A-Za-z_$][\w$]*/.test(Function.prototype.toString.call(ctor));
-        if (hasPriv && typeof ctor === "function" && !/\[native code\]/.test(Function.prototype.toString.call(ctor))) {
-          const fresh = Reflect.construct(ctor as new (...a: never[]) => object, []);
-          if (fresh !== null && typeof fresh === "object") {
-            seen.set(value, fresh);
-            for (const k of Reflect.ownKeys(value)) {
-              const desc = Object.getOwnPropertyDescriptor(value, k);
-              if (desc !== undefined && !("value" in desc)) continue;
-              try { Object.defineProperty(fresh, k, { value: cloneSnapshotWithFallback(desc?.value, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* keep fresh shape */ }
-            }
-            return fresh;
-          }
-        }
-      } catch { /* fall through to by-reference original */ }
+      // F-3: #private state cannot be cloned in JS — Reflect.construct would
+      // reset it to constructor-initial values (and run constructor side
+      // effects). Keep such instances by reference so private state captured
+      // at snapshot time is the state restored; never construct a fresh one.
       seen.set(value, value);
       return value;
     }
@@ -663,8 +647,57 @@ function createConfigView(
   let unfingerprintableStableHasRevision = false;
   let unfingerprintableStableInit = false;
   const isUnfingerprintableFp = (fp: string | null): boolean => fp === null || fp.startsWith("#unfingerprintable");
+  // F-2: an unfingerprintable snapshot may serve stably only if it still
+  // deep-equals the pristine clone — JSON key/revision alone are blind to
+  // handler-function/prototype mutations, which must restore pristine.
+  const unfingerprintableMatchesPristine = (): boolean => {
+    if (pristineClone === undefined) return false;
+    const seen = new Map<object, object>();
+    let budget = 200_000;
+    const eq = (a: unknown, b: unknown): boolean => {
+      if (--budget < 0) return false;
+      if (Object.is(a, b)) return true;
+      if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+      if (seen.get(a) === b) return true;
+      seen.set(a, b);
+      if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b) && !(Object.getPrototypeOf(a) === Object.prototype && Object.getPrototypeOf(b) === Object.prototype)) {
+        // Cloned intermediates parent on the original proto; accept only
+        // when both protos share the same parent chain root is too loose —
+        // fail closed on any proto identity mismatch for non-plain nodes.
+        const pa = Object.getPrototypeOf(a) as object | null;
+        const pb = Object.getPrototypeOf(b) as object | null;
+        const plainish = (p: object | null): boolean => p === null || p === Object.prototype;
+        if (!(plainish(pa) && plainish(pb))) return false;
+      }
+      if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+      if (a instanceof RegExp || b instanceof RegExp) return a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags && a.lastIndex === b.lastIndex;
+      const ka = Reflect.ownKeys(a);
+      const kb = Reflect.ownKeys(b);
+      if (ka.length !== kb.length) return false;
+      for (const k of ka) {
+        const da = Object.getOwnPropertyDescriptor(a, k);
+        const db = Object.getOwnPropertyDescriptor(b, k);
+        if (db === undefined) return false;
+        const aAcc = da !== undefined && !("value" in da);
+        const bAcc = !("value" in db);
+        if (aAcc !== bAcc) return false;
+        if (aAcc) { if (da!.get !== db.get || da!.set !== db.set) return false; continue; }
+        if (!eq((da as PropertyDescriptor).value, (db as PropertyDescriptor).value)) return false;
+      }
+      if (a instanceof Map || b instanceof Map) {
+        if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false;
+        for (const [k, v] of a) if (!b.has(k) || !eq(v, b.get(k))) return false;
+      }
+      if (a instanceof Set || b instanceof Set) {
+        if (!(a instanceof Set && b instanceof Set) || a.size !== b.size) return false;
+        for (const v of a) if (!b.has(v)) return false;
+      }
+      return true;
+    };
+    try { return eq(current, pristineClone); } catch { return false; }
+  };
   const stableUnfingerprintableRevisionOk = (rev: string | undefined): boolean =>
-    !unfingerprintableStableHasRevision || (rev !== undefined && rev === unfingerprintableStableRevision);
+    unfingerprintableMatchesPristine() && (!unfingerprintableStableHasRevision || (rev !== undefined && rev === unfingerprintableStableRevision));
   const noteUnfingerprintableStability = () => {
     if (!isUnfingerprintableFp(currentFingerprint)) {
       unfingerprintableStableInit = false; unfingerprintableStableKey = null; unfingerprintableStableRevision = undefined; unfingerprintableStableHasRevision = false; return;
