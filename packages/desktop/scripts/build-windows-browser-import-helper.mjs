@@ -18,6 +18,11 @@ const workspaceRoot = resolve(desktopRoot, "../..");
 const sourceRoot = resolve(desktopRoot, "native/windows-browser-import-helper");
 const targetArch = (process.env.KANBANOS_TARGET_ARCH ?? arch()).toLowerCase();
 const targetKey = `win32-${targetArch}`;
+// F-13: validate the target arch before the non-win32 skip below, so an
+// unsupported arch fails loud on every host instead of exiting 0 silently.
+if (targetArch !== "x64" && targetArch !== "arm64") {
+  throw new Error(`Unsupported Windows browser import helper architecture: ${targetArch}`);
+}
 const outputDir = resolve(desktopRoot, `bundled-tools/${targetKey}/browser-import`);
 const outputPath = resolve(outputDir, "kanbanos-browser-import-helper.exe");
 const generatedAssemblyInfoPath = resolve(outputDir, "BrowserImportAssemblyInfo.g.cs");
@@ -90,9 +95,6 @@ const cscCandidates = trustedWindowsRoot
       .filter(Boolean)
   : [];
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
-if (targetArch !== "x64" && targetArch !== "arm64") {
-  throw new Error(`Unsupported Windows browser import helper architecture: ${targetArch}`);
-}
 if (targetArch === "arm64" && !process.env.KANBANOS_CSC_PATH) {
   throw new Error(
     "Windows arm64 browser import helper requires KANBANOS_CSC_PATH pointing to an arm64-capable Roslyn csc.exe",
@@ -109,6 +111,8 @@ if (!cscPath) {
 // F-14 (review round-2): pin csc.exe content at vet time; the pre-spawn
 // re-check compares hashes, so a same-path in-place content swap between
 // vetting and re-check is also refused (path equality alone cannot see it).
+// F-13: the !cscPath guard above precedes this read, so a stripped-env win32
+// run (null root, no candidates) fails closed there, never reaching cscHash.
 const cscHash = createHash("sha256").update(readFileSync(cscPath)).digest("hex");
 mkdirSync(outputDir, { recursive: true });
 rmSync(outputPath, { force: true });
