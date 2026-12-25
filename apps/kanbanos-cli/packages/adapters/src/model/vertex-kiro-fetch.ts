@@ -739,7 +739,9 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
         for (const [key, v] of Object.entries(value)) {
           // F-32: "result" is tool payload in any shape (string/object/array);
           // never walk it, or structured results replay blanked.
-          if (PAYLOAD_CONTAINER_KEYS.has(key) || key === "result") continue;
+          // F-33: args/arguments/fileData/file_data are likewise payload on a
+          // tool item in any shape (incl. string form, e.g. arguments:"{}").
+          if (KEEP_PAYLOAD_KEYS.has(key) || key === "result") continue;
           if (typeof v === "string") {
             if (!PRESERVE_TOOL_KEYS.has(key) && v !== "") { value[key] = ""; changed = true; b = true; }
             continue;
@@ -761,15 +763,10 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
       for (const [key, value] of Object.entries(node)) {
         // F-32: "result" is tool payload in any shape (string/object/array);
         // never walk it, or structured results replay blanked.
-        // F-34: a bare string under args/arguments/fileData/file_data directly
-        // on a tool-typed node is not inside a payload container (functionCall
-        // etc., handled by keptPayloadNodes) — blank it like other bare
-        // strings on ordinary model parts; structured (non-string) payload
-        // values under those keys stay kept.
-        if ((key === "args" || key === "arguments" || key === "fileData" || key === "file_data") && typeof value === "string") {
-          if (value !== "") { node[key] = ""; changed = true; blanked = true; }
-          continue;
-        }
+        // F-33: args/arguments/fileData/file_data directly on a tool-typed
+        // node are the locally produced tool payload in any shape — string
+        // form (e.g. Interactions arguments:"{}") must be kept like the
+        // structured form below via KEEP_PAYLOAD_KEYS, not blanked.
         if (KEEP_PAYLOAD_KEYS.has(key) || key === "result" || TEXT_KEYS.includes(key)) {
           // Text-channel arrays may hold objects ({content:[{text:POISON}]}).
           if (TEXT_KEYS.includes(key) && !KEEP_PAYLOAD_KEYS.has(key) && walkNonPayload(value)) blanked = true;

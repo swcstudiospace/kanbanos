@@ -1343,17 +1343,17 @@ export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string 
           };
           for (const citation of piece["citations"] as unknown[]) blankCitationStrings(citation);
         }
-        // F-11: thinking/redacted_thinking are reasoning channels — blank
-        // them (and drop the signature attesting to the original) like text.
-        // Blanked independently of any citations array above: a part carrying
-        // citations (even []) must not skip thinking/signature stripping.
-        if (piece?.["type"] === "thinking") {
-          if (typeof piece["thinking"] === "string" && piece["thinking"] !== "") { piece["thinking"] = ""; changed = true; }
-          if ("signature" in piece) { delete piece["signature"]; changed = true; }
-        } else if (piece?.["type"] === "redacted_thinking") {
-          if (typeof piece["data"] === "string" && piece["data"] !== "") { piece["data"] = ""; changed = true; }
-        }
       }
+      // F-32: thinking/redacted_thinking blocks must be dropped, not blanked
+      // in place — Anthropic requires the signature and intact block content
+      // on thinking blocks passed back, so a blanked/unsigned block is
+      // rejected on replay. Dropping removes the reasoning channel entirely.
+      const parts = entry["content"] as unknown[];
+      const keptParts = parts.filter((part) => {
+        const piece0 = asRecord(part);
+        return piece0?.["type"] !== "thinking" && piece0?.["type"] !== "redacted_thinking";
+      });
+      if (keptParts.length !== parts.length) { entry["content"] = keptParts; changed = true; }
     }
   }
   return changed ? JSON.stringify(record) : undefined;

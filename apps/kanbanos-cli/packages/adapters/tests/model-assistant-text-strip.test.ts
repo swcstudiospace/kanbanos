@@ -127,7 +127,7 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("function_call_output");
   });
 
-  it("anthropic: blanks thinking/redacted_thinking and drops signature (F-11)", () => {
+  it("anthropic: drops thinking/redacted_thinking blocks instead of blanking them (F-32)", () => {
     const raw = JSON.stringify({
       tools: [{ name: "f", input_schema: { type: "object" } }],
       messages: [
@@ -138,7 +138,10 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toBeDefined();
     expect(stripped).not.toContain(POISON);
     expect(stripped).not.toContain("sig");
+    expect(stripped).not.toContain("thinking");
     expect(stripped).toContain("tool_use");
+    const parsed = JSON.parse(stripped ?? "{}") as { messages: Array<{ content: Array<Record<string, unknown>> }> };
+    expect(parsed.messages[0]?.content).toEqual([{ type: "tool_use", id: "t1", name: "f", input: {} }]);
   });
 
   it("anthropic: blanks thinking/redacted_thinking even when part carries citations (F-32)", () => {
@@ -462,6 +465,25 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toBeDefined();
     expect(stripped).not.toContain(POISON);
     expect(stripped).toContain("function_call");
+  });
+
+  it("google-interactions: string-form arguments/args/fileData on tool items are preserved (F-33)", () => {
+    const raw = JSON.stringify({
+      tools: [{ type: "function", name: "f", parameters: { type: "object" } }],
+      input: [
+        { type: "model_output", content: [{ type: "text", text: POISON }] },
+        { type: "function_call", id: "c1", name: "f", arguments: '{"a":1}' },
+        { type: "tool_call", id: "c2", name: "f", args: "ARGS-KEEP", fileData: "FILE-KEEP", text: POISON },
+      ],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    const parsed = JSON.parse(stripped ?? "{}") as { input: Array<Record<string, unknown>> };
+    expect(parsed.input[1]?.["arguments"]).toBe('{"a":1}');
+    expect(parsed.input[2]?.["args"]).toBe("ARGS-KEEP");
+    expect(parsed.input[2]?.["fileData"]).toBe("FILE-KEEP");
+    expect(parsed.input[2]?.["text"]).toBe("");
   });
 
   it("google: bare args/arguments/fileData on an ordinary model part are blanked, payload args kept (F-34)", () => {
