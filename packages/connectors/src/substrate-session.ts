@@ -1116,23 +1116,7 @@ export class SubstrateSessionRegistry {
     // inherits another session's verified attach (fail closed).
     if (sessionId === undefined || sessionId === "") return false;
     const record = this.#sessions.get(sessionId);
-    return record !== undefined && this.#isFreshlyVerified(record);
-  }
-
-  /** F-74: proof is not sticky — it expires at the re-verify deadline, so a slow/failed
-   *  re-verification (or a squatter taking 7410 after the genuine Substrate died) fails
-   *  closed instead of trusting the last proof indefinitely. */
-  #isFreshlyVerified(record: SessionRecord): boolean {
-    if (this.#isStrictlyFreshlyVerified(record)) return true;
-    // F-1 (MCP-trust gate only): while a re-verification is in flight, retain
-    // trust for probe+register timeouts past the interval so a routine slow
-    // re-verify does not flap trust; beyond that grace it fails closed.
-    // Steering uses #isStrictlyFreshlyVerified (no retention) directly.
-    if (!record.reverifyInFlight || record.state !== "attached" || !record.registered || record.verifiedAt === undefined) return false;
-    const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
-    if (!(interval > 0)) return false;
-    const age = Date.now() - record.verifiedAt;
-    return age >= 0 && age < interval + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS;
+    return record !== undefined && this.#isStrictlyFreshlyVerified(record);
   }
 
   /** Strict freshness for BOTH gates (hasVerifiedAttach/MCP trust and

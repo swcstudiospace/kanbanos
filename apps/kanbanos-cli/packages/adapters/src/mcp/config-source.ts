@@ -100,6 +100,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           const snapshotKeys = new Set<PropertyKey>(Reflect.ownKeys(liveProto));
           for (let p: object | null = baseProto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Reflect.ownKeys(p)) snapshotKeys.add(k);
           const objectKeys = new Set<PropertyKey>(Reflect.ownKeys(Object.prototype));
+          for (const k of objectKeys) snapshotKeys.add(k); // enumeration must agree with has/get for Object.prototype members (toString etc.)
           // F-2: capture clone-time descriptors so ownKeys/getOwnPropertyDescriptor
           // cannot surface properties added to the live Base.prototype later.
           const snapshotDescriptors = new Map<PropertyKey, PropertyDescriptor>();
@@ -122,6 +123,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           }
           if (!snapshotKeys.has("constructor")) snapshotKeys.add("constructor"); // F-2: required by Proxy invariants (target's non-configurable own key)
           if (!snapshotDescriptors.has("constructor")) { const td = Object.getOwnPropertyDescriptor(baseProto, "constructor"); if (td !== undefined) snapshotDescriptors.set("constructor", { ...td, configurable: false }); }
+          for (const k of objectKeys) if (!snapshotDescriptors.has(k)) { const td = Object.getOwnPropertyDescriptor(Object.prototype, k); if (td !== undefined) snapshotDescriptors.set(k, { ...td }); }
           const sealedChain = new Proxy(baseProto, {
             get(t, k, r) { if (snapshotKeys.has(k)) return Reflect.get(t, k, r); if (objectKeys.has(k)) return Reflect.get(Object.prototype, k as string, r); return undefined; },
             has(_t, k) { return snapshotKeys.has(k) || objectKeys.has(k); },
@@ -177,8 +179,8 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
             wrapper["prototype"] = new Proxy(clonedProtoObj as object, {
               get(t, k, r) { if (snapKeys.has(k)) return Reflect.get(t, k, r); if (objectKeys.has(k)) return Reflect.get(Object.prototype, k as string, r); return undefined; },
               has(_t, k) { return snapKeys.has(k) || objectKeys.has(k); },
-              ownKeys(t) { return Reflect.ownKeys(t); }, // F-10: transparent enumeration
-              getOwnPropertyDescriptor(t, k) { return Reflect.getOwnPropertyDescriptor(t, k); }, // F-10
+              ownKeys(t) { const own = Reflect.ownKeys(t); return [...own, ...[...objectKeys].filter((k) => !own.includes(k))]; }, // enumeration agrees with has/get (Object.prototype members included)
+              getOwnPropertyDescriptor(t, k) { return Reflect.getOwnPropertyDescriptor(t, k) ?? (objectKeys.has(k) ? Object.getOwnPropertyDescriptor(Object.prototype, k) : undefined); },
               getPrototypeOf(_t) { return protoDesc.value as object; },
             });
           }

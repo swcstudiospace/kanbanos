@@ -100,6 +100,9 @@ it("F-2: post-clone Base.prototype addition is absent from sealed chain ownKeys/
     const sealed = Object.getPrototypeOf(Object.getPrototypeOf(cls)) as object;
     expect(Reflect.ownKeys(sealed)).not.toContain("addedLater");
     expect(Reflect.ownKeys(sealed)).toContain("constructor");
+    expect(Reflect.ownKeys(sealed)).toContain("toString"); // enumeration agrees with has/get for Object.prototype members
+    expect(Object.getOwnPropertyDescriptor(sealed, "toString")).toBeDefined();
+    expect("toString" in cls).toBe(true);
     expect(Object.getOwnPropertyDescriptor(sealed, "addedLater")).toBeUndefined();
     expect(Object.getOwnPropertyDescriptor(sealed, "constructor")).toBeDefined();
     expect(Object.getOwnPropertyDescriptor(sealed, "constructor")?.configurable).toBe(false);

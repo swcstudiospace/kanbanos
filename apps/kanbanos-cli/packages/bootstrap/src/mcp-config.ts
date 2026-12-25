@@ -705,9 +705,8 @@ export function resolveEffectiveMcpConfiguration(input: {
     // an explicit 7410 URL target, or a bearer-stripped URL-less remote
     // survivor evicts here.
     const bearerStrippedUrllessRemote = tokenStrippedNames.has(name) && strippedUrl === undefined && remote;
-    const urllessExplicitRemote = strippedUrl === undefined && remote; // F-4: canonical fail-closed — URL-less explicit-remote defaults to 7410 on EVERY path incl. substrateEnabled-undefined
     const has7410Url = stripped !== undefined && (typeof stripped === "string" ? [stripped as unknown as string] : entryUrls(stripped as Record<string, unknown>)).some((u) => urlTargets7410(u));
-    if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped) && (input.substrateEnabled !== undefined || has7410Url || bearerStrippedUrllessRemote || urllessExplicitRemote)) {
+    if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped) && (input.substrateEnabled !== undefined || has7410Url || bearerStrippedUrllessRemote)) {
       delete configured[name];
     } else if (stripped !== undefined && bearerStrippedUrllessRemote) {
       delete configured[name]; // F-3: bearer-stripped URL-less explicit-remote (even with spurious command) defaults to 7410

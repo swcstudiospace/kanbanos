@@ -256,15 +256,9 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, sc
   const reject = (): never => {
     throw new Error("phoenix binaryArgs must not contain bearer/header material; the bearer travels by env only");
   };
-  // F-16: compute sliding windows once per call (not per arg) at 24 chars so
-  // benign 16-char hash fragments cannot false-positive.
-  const lowerWindows: string[] = [];
-  if (bearer !== "") {
-    for (const source of [bearer, ...encoded]) {
-      const lower = source.toLowerCase();
-      for (let i = 0; i + 12 <= lower.length; i += 1) lowerWindows.push(lower.slice(i, i + 12)); // F-10: 12-char windows catch <24-char bearer fragments in argv/path
-    }
-  }
+  // No short sliding windows: a 12-char window of an encoded form matches
+  // benign long hex/base64 ids/hashes by chance and blocks launch. Full
+  // bearer/encoding and half-bearer fragments are checked below instead.
   for (const arg of args) {
     let decoded = arg;
     try {
@@ -317,17 +311,9 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, sc
     // F-11: at launch time also reject any 16-char window of the live bearer
     // (or its encodings) in this arg. 8 chars false-positived on benign long
     // hex/base64 args (hashes/ids) that construction-time checks passed.
-    if (bearer !== "") {
-      const haystacks = forms.map((f) => f.toLowerCase());
-      if (lowerWindows.some((w) => haystacks.some((h) => h.includes(w)))) reject();
-      // F-5: single-dash combined flags (-x<fragment>) hide bearer material below the 12-char window in the same argv token — screen those tokens with 8-char windows of the bearer/encoded forms (scoped to single-dash args so benign long hash args are unaffected).
-      if (/^\s*-[^-\s]/.test(decoded) && bearer.length >= 8) {
-        const flagHaystacks = [decoded.toLowerCase(), decoded.replace(/[^a-z0-9]/gi, "").toLowerCase()];
-        const pooller8: string[] = [];
-        for (const source of [bearer, ...encoded]) { const a = source.replace(/[^a-z0-9]/gi, "").toLowerCase(); for (let i = 0; i + 8 <= a.length; i += 1) pooller8.push(a.slice(i, i + 8)); }
-        if (pooller8.some((w) => flagHaystacks.some((h) => h.includes(w)))) reject();
-      }
-    }
+    // No short-window screening (12-char per-arg / 8-char single-dash):
+    // benign hashes/ids share such windows with encoded forms by chance.
+    // Full bearer, encodings and half fragments are rejected below.
     if (screenMarkers && /^[a-z0-9_-]*(bearer|token|authorization|secret|credential)[a-z0-9_-]*\s*=/i.test(decoded)) reject();
     for (const needle of [...fragments, ...encoded]) {
       if (needle !== "" && forms.some((form) => form.includes(needle) || form.toLowerCase().includes(needle.toLowerCase()))) {
@@ -348,8 +334,8 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, sc
     // still matches, including 16-char alnum windows.
     const alnum = (s: string) => s.replace(/[^a-z0-9]/gi, "").toLowerCase();
     const alnumNeedles = needles.map(alnum).filter((n) => n !== "");
-    const alnumWindows: string[] = [];
-    for (const source of alnumNeedles) for (let i = 0; i + 6 <= source.length; i += 1) alnumWindows.push(source.slice(i, i + 6)); // F-5: 6-char joined windows catch sub-12 chunks split across args
+    // No 6-char joined windows: any benign long alnum arg sharing a
+    // 6-char substring with the bearer/encodings would false-positive.
     // F-14: reject any >=12-char fragment (already-computed fragments and
     // 12-char windows of the bearer alnum form) in joined alnum form — a
     // 23-char visible fragment with separators must not slip past 24-windows.
@@ -359,7 +345,7 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, sc
     // base64/base64url/hex/reversed), not only the raw bearer — a 12–23-char
     // encoded fragment split across argv (separators stripped in
     // joinedAlnum) must not pass while the raw-bearer equivalent is rejected.
-    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedLower.includes(n.toLowerCase()))) || alnumNeedles.some((n) => joinedLower.includes(n)) || alnumWindows.some((w) => joinedLower.includes(w)) || alnumFragments.some((n) => joinedLower.includes(n))) reject(); // F-5: 6-char joined windows (code above) — comment matches code
+    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedLower.includes(n.toLowerCase()))) || alnumNeedles.some((n) => joinedLower.includes(n)) || alnumFragments.some((n) => joinedLower.includes(n))) reject();
   }
 }
 function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

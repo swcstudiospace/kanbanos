@@ -117,13 +117,13 @@ type SubstrateLiveEnv = Record<string, string | undefined>;
  * and process.env token values/aliases so a renamed entry bearing only
  * the process.env token (hostEnv supplied rotated/absent) still counts. */
 function substrateLiveTokenOpts(hostEnv?: SubstrateLiveEnv): { tokenValues: string[]; envVarValues: Record<string, string | undefined> } {
-  const merged: Record<string, string | undefined> = { ...process.env, ...(hostEnv ?? {}) };
-  const tokenValues = [...new Set([hostEnv?.["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
-  // Alias names must resolve from BOTH channels: envVarValues checks alias
-  // value ∈ tokenValues, so expose the union map (host wins on key clash,
-  // but a process-only alias holding the process token stays visible).
-  for (const [k, v] of Object.entries(process.env)) if (!(k in merged) || merged[k] === undefined) merged[k] = v;
-  return { tokenValues, envVarValues: merged };
+  // Authoritative channel only: a supplied hostEnv governs exclusively —
+  // never union ambient process.env, so a host rotation withdraws a
+  // rotated-out process token from the live check. process.env governs
+  // only when no hostEnv is supplied.
+  const env = hostEnv ?? process.env;
+  const tokenValues = [...new Set([env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
+  return { tokenValues, envVarValues: { ...env } };
 }
 
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown, hostEnv?: SubstrateLiveEnv): boolean {
@@ -237,13 +237,20 @@ function isProvablyLiveSubstrateEntry(entry: unknown, hostEnv?: SubstrateLiveEnv
   // no target (revocation-only clause).
   try {
     // F-1/F-2: trusted path counts any-host 7410 AND bearer-bearing entries (matching canonical provably-live/config eviction) — a distinct-URL bearer entry is disconnected here, not silently left live.
-    if (typeof entry === "string") { const s = entry.replace(/\u0000/g, ""); return urlTargets7410(s) || isSubstrateBearerEntry(s, substrateLiveTokenOpts(hostEnv)); }
+    if (typeof entry === "string") { const s = entry.replace(/\u0000/g, ""); return urlTargets7410(s) || (!/:\/\//.test(s) && isSubstrateBearerEntry(s, substrateLiveTokenOpts(hostEnv))); }
     // F-1: callable entries carry url/status like records (canonical predicates include them) — never skip before the URL/bearer check.
     if (entry === null || (typeof entry !== "object" && typeof entry !== "function")) return false;
     const rec = entry as Record<string, unknown>;
     const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
     if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-    return entryUrls(rec).some(urlTargets7410) || isSubstrateBearerEntry(rec, substrateLiveTokenOpts(hostEnv)); // F-1/F-2/F-3
+    const urls = entryUrls(rec);
+    if (urls.some(urlTargets7410)) return true;
+    // A distinct (non-7410) URL proves a distinct target: a bearer there
+    // is a legitimate user server (config scrub kept it) and must not be
+    // disconnected on the trusted path. Bearer evidence counts only
+    // URL-less, where no distinct target is proved.
+    if (urls.length > 0) return false;
+    return isSubstrateBearerEntry(rec, substrateLiveTokenOpts(hostEnv));
   } catch { return true; } // F-39: unreadable entry fail-closes to still-live
 }
 

@@ -108,8 +108,8 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     const hostEnv = { SUBSTRATE_TOKEN: "host-only-token-value", HOST_ALIAS: "host-only-token-value" };
     const literal = { renamed: { type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: "Bearer host-only-token-value" } } };
     expect(hasLiveSubstrateMcpEntry(literal, hostEnv)).toBe(true); // revocation is fail-closed on bearer evidence
-    expect(hasProvablyLiveSubstrateMcpEntry(literal, hostEnv)).toBe(true); // F-1/F-2: trusted path counts bearer-bearing distinct-URL entries (disconnected there)
-    expect(provablyLiveSubstrateMcpEntryNames(literal, hostEnv)).toEqual(["renamed"]);
+    expect(hasProvablyLiveSubstrateMcpEntry(literal, hostEnv)).toBe(false); // distinct URL proves distinct target — trusted path must not disconnect it
+    expect(provablyLiveSubstrateMcpEntryNames(literal, hostEnv)).toEqual([]);
     const aliased = { renamed: { type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: "Bearer ${HOST_ALIAS}" } } };
     expect(hasLiveSubstrateMcpEntry(aliased, hostEnv)).toBe(true);
   });
@@ -353,16 +353,16 @@ describe("refreshSessionMcpTrust trusted reload (F-1)", () => {
     await expect(trustedServer({ renamed: callable }).refreshSessionMcpTrust("s1")).rejects.toThrow(/still live after trusted reload/);
   });
 
-  it("F-4: distinct-URL entry bearing the substrate token is disconnected on the trusted path", async () => {
+  it("F-4: distinct-URL entry bearing the substrate token is NOT disconnected on the trusted path", async () => {
     const live: Record<string, unknown> = { mine: { type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: "Bearer ${SUBSTRATE_TOKEN}" } } };
-    expect(hasProvablyLiveSubstrateMcpEntry(live)).toBe(true);
+    expect(hasProvablyLiveSubstrateMcpEntry(live)).toBe(false);
     const disconnect = vi.fn(async (name: string) => { delete live[name]; });
     const server = new KanbanOSProtocolAgentServer({ createKanbanOSApp: vi.fn() });
     const context = (server as unknown as { context: KanbanOSProtocolAgentServerContext }).context;
     context.substrate = { attachStatus: () => [{ state: "attached" }], hasVerifiedAttach: () => true, isReverifyInFlight: () => false } as unknown as KanbanOSProtocolAgentServerContext["substrate"];
     context.sessions.set("s1", { app: { reloadWorkspaceMcpTrust: async () => undefined, listMcpServers: async () => live, disconnectMcpServer: disconnect } } as never);
     await expect(server.refreshSessionMcpTrust("s1")).resolves.toBeUndefined();
-    expect(disconnect).toHaveBeenCalledWith("mine");
+    expect(disconnect).not.toHaveBeenCalled();
   });
 
   it("F-2: failed fallback disconnect (no live names) is unproven — rejects instead of succeeding on the absent projection", async () => {

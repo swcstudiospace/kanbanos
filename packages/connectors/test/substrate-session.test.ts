@@ -727,10 +727,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     const t0 = Date.now();
     const now = vi.spyOn(Date, "now").mockReturnValue(t0 + 5_000);
     try {
-      // F-6: in-flight grace — past the 1s interval but within
-      // interval+probe+register (9s) a stalled re-verification retains trust;
-      // beyond the grace window it fails closed (next assertion).
-      expect(registry.hasVerifiedAttach("s1")).toBe(true);
+      // Strict expiry: past the 1s interval a stalled in-flight
+      // re-verification retains no trust (both gates strict).
+      expect(registry.hasVerifiedAttach("s1")).toBe(false);
       // Beyond interval+probe+3*register timeouts a hanging re-verify fails closed.
       now.mockReturnValue(t0 + 1_000 + 3_000 + 3 * 5_000 + 1);
       expect(registry.hasVerifiedAttach("s1")).toBe(false);
