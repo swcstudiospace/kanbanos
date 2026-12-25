@@ -33,19 +33,28 @@ const URL_FIELDS = ["url", "serverUrl", "endpoint", "urlPath", "href"] as const;
  *  that throws after disposal. Reads must never escape the predicates —
  *  a throw is reported so callers fail closed (drop / still-live) instead
  *  of throwing or treating the field as absent. */
-function readField(obj: Record<string, unknown>, key: PropertyKey): { threw: boolean; value: unknown } {
+function readField(
+  obj: Record<string, unknown>,
+  key: PropertyKey,
+): { threw: boolean; value: unknown } {
   try {
     return { threw: false, value: obj[key] };
   } catch {
     return { threw: true, value: undefined };
   }
 }
-function connectionRecord(entry: Record<string, unknown>): { rec: Record<string, unknown> | undefined; threw: boolean } {
+function connectionRecord(entry: Record<string, unknown>): {
+  rec: Record<string, unknown> | undefined;
+  threw: boolean;
+} {
   const r = readField(entry, "connection");
   if (r.threw) return { rec: undefined, threw: true };
   const conn = r.value;
   return {
-    rec: conn !== null && typeof conn === "object" && !Array.isArray(conn) ? (conn as Record<string, unknown>) : undefined,
+    rec:
+      conn !== null && typeof conn === "object" && !Array.isArray(conn)
+        ? (conn as Record<string, unknown>)
+        : undefined,
     threw: false,
   };
 }
@@ -54,7 +63,10 @@ function entryUrlsInternal(entry: Record<string, unknown>): { urls: string[]; th
   let threw = false;
   for (const field of URL_FIELDS) {
     const r = readField(entry, field);
-    if (r.threw) { threw = true; continue; }
+    if (r.threw) {
+      threw = true;
+      continue;
+    }
     if (typeof r.value === "string" && r.value.trim() !== "") urls.push(r.value.trim());
   }
   const connR = connectionRecord(entry);
@@ -63,7 +75,10 @@ function entryUrlsInternal(entry: Record<string, unknown>): { urls: string[]; th
   if (conn !== undefined) {
     for (const field of URL_FIELDS) {
       const r = readField(conn, field);
-      if (r.threw) { threw = true; continue; }
+      if (r.threw) {
+        threw = true;
+        continue;
+      }
       if (typeof r.value === "string" && r.value.trim() !== "") urls.push(r.value.trim());
     }
   }
@@ -72,17 +87,25 @@ function entryUrlsInternal(entry: Record<string, unknown>): { urls: string[]; th
 export function entryUrls(entry: Record<string, unknown>): string[] {
   return entryUrlsInternal(entry).urls;
 }
-function entryTransportInternal(entry: Record<string, unknown>): { transport: string | undefined; threw: boolean } {
+function entryTransportInternal(entry: Record<string, unknown>): {
+  transport: string | undefined;
+  threw: boolean;
+} {
   const connR = connectionRecord(entry);
   let threw = connR.threw;
   const candidates = [
     readField(entry, "type"),
     readField(entry, "transport"),
     connR.rec !== undefined ? readField(connR.rec, "type") : { threw: false, value: undefined },
-    connR.rec !== undefined ? readField(connR.rec, "transport") : { threw: false, value: undefined },
+    connR.rec !== undefined
+      ? readField(connR.rec, "transport")
+      : { threw: false, value: undefined },
   ];
   for (const c of candidates) {
-    if (c.threw) { threw = true; continue; }
+    if (c.threw) {
+      threw = true;
+      continue;
+    }
     if (typeof c.value === "string" && c.value.trim() !== "")
       return { transport: c.value.trim().toLowerCase(), threw };
   }
@@ -140,13 +163,15 @@ const CREDENTIAL_KEY_RE =
   /(?:bearer|auth|token|credential|secret|api[-_]?key|password|^env$|^headers$)/i;
 /** Canonical bearer check (exported for toolkit live-check, F-11): handles
  *  string/callable/record entries; literal token values count via opts. */
-export function isSubstrateBearerEntry(
-  value: unknown,
-  opts?: SubstrateTokenMatchOptions,
-): boolean {
-  if (typeof value === "string") return tokenValueMatches(value, opts) || /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(value);
+export function isSubstrateBearerEntry(value: unknown, opts?: SubstrateTokenMatchOptions): boolean {
+  if (typeof value === "string")
+    return tokenValueMatches(value, opts) || /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(value);
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
-  try { return isSubstrateBearer(value as Record<string, unknown>, opts); } catch { return true; } // F-39: throwing bearer accessor fail-closes
+  try {
+    return isSubstrateBearer(value as Record<string, unknown>, opts);
+  } catch {
+    return true;
+  } // F-39: throwing bearer accessor fail-closes
 }
 function isSubstrateBearer(
   entry: Record<string, unknown>,
@@ -306,7 +331,13 @@ export function isBuiltInSubstrateMcpEntry(
   const entry = value as Record<string, unknown>;
   // F-39: any throwing url/type/command/bearer accessor fail-closes to
   // built-in (drop) — never throw, never treat the unreadable field as absent.
-  const safeBearer = (): boolean => { try { return isSubstrateBearer(entry, opts); } catch { return true; } };
+  const safeBearer = (): boolean => {
+    try {
+      return isSubstrateBearer(entry, opts);
+    } catch {
+      return true;
+    }
+  };
   const transportR = entryTransportInternal(entry);
   const urlsR = entryUrlsInternal(entry);
   const commandR = hasCommandInternal(entry);
@@ -343,11 +374,16 @@ export function isProvablyLiveSubstrateMcpEntry(
   const entry = value as Record<string, unknown>;
   // F-39: throwing status/url/type/command/bearer accessors fail closed to
   // still-live (never throw out of the revocation proof).
-  const safeBearer = (): boolean => { try { return isSubstrateBearer(entry, opts); } catch { return true; } };
+  const safeBearer = (): boolean => {
+    try {
+      return isSubstrateBearer(entry, opts);
+    } catch {
+      return true;
+    }
+  };
   const statusR = readField(entry, "status");
   if (statusR.threw) return true;
-  const status =
-    typeof statusR.value === "string" ? statusR.value.trim().toLowerCase() : undefined;
+  const status = typeof statusR.value === "string" ? statusR.value.trim().toLowerCase() : undefined;
   const transportR = entryTransportInternal(entry);
   const urlsR = entryUrlsInternal(entry);
   const commandR = hasCommandInternal(entry);

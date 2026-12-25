@@ -14,7 +14,9 @@ describe("F-12 substrate MCP entry URL sources", () => {
   });
   it("F-12: userinfo 7410 entry is built-in", () => {
     expect(isBuiltInSubstrateMcpEntry({ type: "http", url: "user@127.0.0.1:7410" })).toBe(true);
-    expect(isBuiltInSubstrateMcpEntry({ type: "http", url: "http://user@127.0.0.1:7410/" })).toBe(true);
+    expect(isBuiltInSubstrateMcpEntry({ type: "http", url: "http://user@127.0.0.1:7410/" })).toBe(
+      true,
+    );
   });
   it("href 7410 entry is built-in", () => {
     expect(isBuiltInSubstrateMcpEntry({ type: "http", href: "http://127.0.0.1:7410/" })).toBe(true);
