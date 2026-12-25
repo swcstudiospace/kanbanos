@@ -531,6 +531,10 @@ export function resolveEffectiveMcpConfiguration(input: {
       return { keep: true, value: changed ? out : value, changed, lost };
     } finally { seen.delete(value); }
   };
+  const substrateSurvivorNames = new Set<string>();
+  for (const name of Object.keys(configured)) {
+    try { if (name === "substrate" || containsTokenReference(configured[name], new Set())) substrateSurvivorNames.add(name); } catch { substrateSurvivorNames.add(name); }
+  }
   for (const name of Object.keys(configured)) {
     // F-2: scrub EVERY entry — a distinct-port entry still must not receive
     // the long-lived SUBSTRATE_TOKEN in any field/header/env/arg shape.
@@ -569,10 +573,10 @@ export function resolveEffectiveMcpConfiguration(input: {
     // takes precedence over a spurious `command` on http-shaped entries
     // (canonical predicate), so {type:'http', command:'x', bearer…} must
     // evict here too, not survive as a bearer-less {type:'http'} → 7410.
-    if (stripped !== undefined && strippedUrl === undefined && remote) {
+    if (stripped !== undefined && strippedUrl === undefined && remote && substrateSurvivorNames.has(name)) {
       delete configured[name];
     }
-    } catch { delete configured[name]; } // F-7 fail-closed on throwing getters
+    } catch { if (substrateSurvivorNames.has(name)) delete configured[name]; } // F-7 fail-closed on throwing getters (substrate survivors only)
   }
   const trusted = resolveTrustedOfficialCuaServerNames(configured, pluginServers ?? {});
   const bridgeNames = new Set(trusted);

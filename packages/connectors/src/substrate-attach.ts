@@ -34,14 +34,15 @@ export interface SubstrateMcpEntry {
   readonly bearerTokenEnvVar?: string;
 }
 
-/** Loopback-only guard: Substrate is attached on 127.0.0.1 (specs), never a remote host by default. */
+/** Loopback-only guard: Substrate is attached on loopback (specs), never a remote host by default. */
 export function buildSubstrateMcpEntry(url: string, bearerTokenEnvVar?: string): SubstrateMcpEntry {
   const parsed = new URL(url);
-  // F-1: only the normative literal 127.0.0.1 endpoint (assertLoopbackHttpUrl
-  // parity) — localhost/*.localhost/[::1] are rejected, never normalized, so
-  // a config naming an alias fails closed instead of silently widening the
-  // trusted endpoint surface / attestation model.
-  if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1") {
+  // Loopback aliases (127.0.0.1 / localhost / [::1]) are valid 7410 targets
+  // throughout substrate code (evicted as built-in elsewhere); only
+  // non-loopback hosts reject.
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  if (parsed.protocol !== "http:" || !loopback) {
     throw new Error("substrate MCP entry must be an http loopback URL");
   }
   if (bearerTokenEnvVar !== undefined && !/^[A-Z][A-Z0-9_]*$/.test(bearerTokenEnvVar)) throw new Error("bearerTokenEnvVar must be an environment variable name");

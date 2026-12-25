@@ -200,13 +200,6 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         }
         const ctor = (proto as { constructor?: unknown } | null)?.constructor;
         if (typeof ctor === "function" && /\[native code\]/.test(Function.prototype.toString.call(ctor))) return true;
-        for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
-          for (const k of Reflect.ownKeys(p)) {
-            if (k === "constructor") continue;
-            const d = Object.getOwnPropertyDescriptor(p, k);
-            if (d !== undefined && (!("value" in d) || typeof d.value === "function")) return true;
-          }
-        }
         return false;
       } catch { return true; }
     })();

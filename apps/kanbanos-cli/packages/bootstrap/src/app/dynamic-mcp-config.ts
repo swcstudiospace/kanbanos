@@ -357,8 +357,8 @@ export async function createAppMcpConfigurationSource(input: {
       // in-place mutation under the same references still invalidates, F-5).
       // Caller-owned mutable inputs (explicit/builtInMcpServers) keep full
       // content keys (F-5).
-      const serversKey = identityMemoKey(serversInput, servers) ?? safeKey(serversInput);
-      const pluginServersKey = identityMemoKey(pluginServersInput, pluginServers) ?? safeKey(pluginServersInput);
+      const serversKey = identityMemoKey(serversInput, servers) ?? (serversSnap.nonPlain ? null : safeKey(serversInput));
+      const pluginServersKey = identityMemoKey(pluginServersInput, pluginServers) ?? (pluginServersSnap.nonPlain ? null : safeKey(pluginServersInput));
       const explicitKey = safeKey(explicitInput);
       const builtInKey = safeKey(builtInInput);
       const memoBypass = hasNonPlainInput || serversKey === null || pluginServersKey === null || explicitKey === null || builtInKey === null;
@@ -423,6 +423,7 @@ export async function createAppMcpConfigurationSource(input: {
         // containsNonPlain + identityMemoKey on every read.
         const memo = identityMemoKey(v);
         if (memo !== null) return memo;
+        if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${Date.now()}|${Math.random()}|${Math.random()}`).digest("hex");
         let key = "";
         // F-16: unkeyable must fail to a UNIQUE revision (never stable
         // "unkeyable"/"nonplain"), else the fast path serves stale forever.

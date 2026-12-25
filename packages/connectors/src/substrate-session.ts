@@ -241,13 +241,20 @@ function isSubstrateResponder(response: Response): boolean {
 
 function assertLoopbackHttpUrl(url: string): URL {
   const parsed = new URL(url);
-  // F-3: only the normative literal loopback host; localhost/[::1] can be
-  // redirected via hosts/DNS and would bind attestation to a non-normative endpoint.
-  const loopback = parsed.hostname === "127.0.0.1";
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
   if (parsed.protocol !== "http:" || !loopback) {
     throw new SubstrateUnverifiedResponderError();
   }
   return parsed;
+}
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+function isEd25519PublicKey(key: KeyObject): boolean {
+  try {
+    if (key.type !== "public" || key.asymmetricKeyType !== "ed25519") return false;
+    const spki = key.export({ format: "der", type: "spki" }) as Buffer;
+    return spki.length === 44 && spki.subarray(0, 12).equals(ED25519_SPKI_PREFIX);
+  } catch { return false; }
 }
 
 /** F-2/F-4: the normative pin channel is named ..._FINGERPRINT, so a bare
@@ -258,11 +265,13 @@ function assertLoopbackHttpUrl(url: string): URL {
 function presentedKeyFromHeader(material: string): KeyObject | null {
   const m = material.trim(); if (m === "") return null;
   try {
-    if (m.includes("BEGIN")) return createPublicKey(m);
+    if (m.includes("BEGIN")) { const k = createPublicKey(m); return isEd25519PublicKey(k) ? k : null; }
     const body = m.includes(":") ? m.slice(m.indexOf(":") + 1) : m;
     const bytes = /^[0-9a-fA-F]+$/.test(body) && body.length % 2 === 0 ? Buffer.from(body, "hex") : Buffer.from(body, "base64url");
-    if (bytes.length === 32) return createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), bytes]), format: "der", type: "spki" });
-    return createPublicKey({ key: bytes, format: "der", type: "spki" });
+    if (bytes.length === 32) { const k = createPublicKey({ key: Buffer.concat([ED25519_SPKI_PREFIX, bytes]), format: "der", type: "spki" }); return isEd25519PublicKey(k) ? k : null; }
+    if (bytes.length !== 44 || !bytes.subarray(0, 12).equals(ED25519_SPKI_PREFIX)) return null;
+    const k = createPublicKey({ key: bytes, format: "der", type: "spki" });
+    return isEd25519PublicKey(k) ? k : null;
   } catch { return null; }
 }
 function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
@@ -290,9 +299,10 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
   } catch { return null; }
 }
 function expectedEndpointOf(parsed: URL): string {
-  // Spec §7: the expected endpoint is the literal dialled endpoint
-  // (127.0.0.1:7410 for the default URL) — no localhost/::1/wildcard
-  // normalization. A signer reporting getsockname() binds exactly this.
+  // Loopback aliases dial the normative 127.0.0.1 listener, whose
+  // getsockname() reports 127.0.0.1; normalize aliases to it.
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host === "::1") return `127.0.0.1:${parsed.port}`;
   return `${parsed.hostname}:${parsed.port}`;
 }
 function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, expectedEndpoint: string, fingerprint: string | undefined): boolean {
@@ -315,7 +325,7 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
         const raw = presented.export({ format: "der", type: "spki" });
         const rawKey = raw.subarray(raw.length - 32);
         const digests = [createHash("sha256").update(raw).digest("hex"), createHash("sha256").update(rawKey).digest("hex")];
-        if (digests.some((d) => d.toLowerCase() === hashPin.toLowerCase()) && !keys.includes(presented)) keys.push(presented);
+        if (isEd25519PublicKey(presented) && digests.some((d) => d.toLowerCase() === hashPin.toLowerCase()) && !keys.includes(presented)) keys.push(presented);
       } catch { /* fall through: pinned-only keys may still verify */ }
     }
   }

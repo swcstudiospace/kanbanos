@@ -418,6 +418,11 @@ it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is 
   });
   expect(urllessUndefined.configuredServers["substrate"]).toBeUndefined(); // F-6: evicted on every path (client would default it to 7410)
   expect(urllessUndefined.mcp.servers["substrate"]).toBeUndefined();
+  const customUrlless = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { custom: { type: "http" as const, headers: { "x-keep": "1" } } as never },
+  });
+  expect(customUrlless.configuredServers["custom"]).toEqual({ type: "http", headers: { "x-keep": "1" } });
   // F-45: spurious `command` must not exempt an explicit-remote entry whose
   // bearer was scrubbed on the substrateEnabled-undefined path.
   const urllessCommand = resolveEffectiveMcpConfiguration({

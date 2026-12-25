@@ -363,7 +363,7 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       if (!worldWritable && value !== undefined && /(^|[\\/])\.([\\/]|$)/.test(value)) worldWritable = true;
       // F-63: system directories are not a home — a child trusting HOME=/etc
       // (or /usr, /proc, C:\Windows) reads planted system config, not user config.
-      if (!worldWritable && value !== undefined && (/^\/(?:etc|proc|sys|dev|boot|bin|sbin|usr|lib|lib64)(?:\/|$)/.test(value) || /^[a-z]:\\(?:windows|program files)(?:\\|$)/i.test(value) || /^\/var\/(?!root(?:\/|$))/.test(value))) worldWritable = true;
+      if (!worldWritable && value !== undefined && (/^\/(?:etc|proc|sys|dev|boot|bin|sbin|usr|lib|lib64)(?:\/|$)/.test(value) || /^[a-z]:\\(?:windows|program files)(?:\\|$)/i.test(value))) worldWritable = true;
       // F-7: no strict home-shape allowlist — /var/root, /workspace,
       // container-managed homes etc. are legitimate; the world-writable
       // check above plus absolute/control-char/`..` checks cover the threat.
