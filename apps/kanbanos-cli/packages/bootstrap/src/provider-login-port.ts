@@ -423,7 +423,11 @@ async function credentialEntryFlow(
     if (values[name] !== undefined && !idPattern.test(values[name].trim())) {
       throw new ProtocolRequestError(
         -32602,
-        `${name} may only contain letters, digits, '-' and '_'`,
+        // Stable pre-existing contract for Cloudflare providers; per-field
+        // wording only for non-Cloudflare id fields (e.g. bedrock-mantle region).
+        providerId.startsWith("cloudflare-")
+          ? "Cloudflare account id and gateway id may only contain letters, digits, '-' and '_'"
+          : `${name} may only contain letters, digits, '-' and '_'`,
       );
     }
   }

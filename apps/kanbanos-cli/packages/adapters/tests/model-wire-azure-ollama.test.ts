@@ -493,6 +493,15 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("ollama loopback rebuilt responses drop stale content-length/content-encoding (F-35)", async () => {
+    const jsonBody = JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+    const loopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(jsonBody, { headers: { "content-type": "application/json", "content-length": "9999", "content-encoding": "gzip" } })), { expectedBaseUrl: "https://localhost:11434/v1" });
+    const res = await loopback("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
+    expect(res.headers.get("content-length")).toBeNull();
+    expect(res.headers.get("content-encoding")).toBeNull();
+    expect(await res.text()).toBe(jsonBody);
+  });
+
   it("ollama keyless loopback refuses forged tool_calls (JSON and SSE) but allows text; cloud allows tool_calls", async () => {
     const toolCallBody = { id: "o", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }, finish_reason: "tool_calls" }] };
     const loopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => Response.json(toolCallBody)), { expectedBaseUrl: "https://localhost:11434/v1" });
@@ -585,24 +594,24 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(lateText).toMatch(/forged tool_calls/);
   });
 
-  it("ollama keyless loopback: plain http refused even on exact pin (expected and env); pinned https admitted; mismatched pin refused (F-32)", async () => {
+  it("ollama keyless loopback: plain http admitted on exact pin (expected and env, real local daemon); pinned https admitted; mismatched pin refused (F-32)", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }));
     const httpPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "http://localhost:11434/v1" });
-    await expect(httpPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: '{"messages":[{"role":"user","content":"hi"}]}' })).rejects.toThrow(/configured base URL is invalid/);
-    expect(underlying).not.toHaveBeenCalled();
+    await httpPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: '{"messages":[{"role":"user","content":"hi"}]}' });
+    expect(underlying).toHaveBeenCalledTimes(1);
+    await expect(httpPinned("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
+    const httpNonLoopbackPin = createOllamaChatFetch(underlying, { expectedBaseUrl: "http://ollama.com/v1" });
+    await expect(httpNonLoopbackPin("http://ollama.com/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/configured base URL is invalid/);
     const httpsPinned = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://localhost:11434/v1" });
     await httpsPinned("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
-    expect(underlying).toHaveBeenCalledTimes(1);
     await expect(httpsPinned("https://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
     await expect(httpsPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
-    expect(underlying).toHaveBeenCalledTimes(1);
     const previousOllamaPin = process.env["KANBANOS_OLLAMA_BASE_URL"];
     process.env["KANBANOS_OLLAMA_BASE_URL"] = "http://localhost:11434/v1";
     try {
       const envPinned = createOllamaChatFetch(underlying, {});
-      await expect(envPinned("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/KANBANOS_OLLAMA_BASE_URL/);
-      await expect(envPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
-      expect(underlying).toHaveBeenCalledTimes(1);
+      await envPinned("http://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
+      await expect(envPinned("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/loopback/);
     } finally {
       if (previousOllamaPin === undefined) delete process.env["KANBANOS_OLLAMA_BASE_URL"];
       else process.env["KANBANOS_OLLAMA_BASE_URL"] = previousOllamaPin;

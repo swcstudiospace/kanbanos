@@ -569,12 +569,13 @@ function envOllamaBaseUrlPinOrigin(): string | undefined {
   } catch {
     throw new Error("Ollama pinned base URL (KANBANOS_OLLAMA_BASE_URL) is invalid; refusing to send the request");
   }
-  // Https only, even for loopback: plain http is refused even on an exact
-  // pin — with no TLS/process peer authentication a co-resident process
-  // bound to the pinned origin before real Ollama would receive the full
-  // prompt/history.
+  // Https, or plain http only for an exact-pinned loopback host: a real
+  // local Ollama daemon listens on http://localhost:11434 with no TLS, so
+  // an https pin there can never handshake. Http is refused for any
+  // non-loopback host. Exact-origin pin + tools refusal/response guard
+  // below bound the residual co-resident-process risk.
   if (
-    parsed.protocol !== "https:" ||
+    (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isOllamaLoopbackHost(parsed.hostname))) ||
     parsed.username !== "" ||
     parsed.password !== "" ||
     parsed.search !== "" ||
@@ -682,7 +683,12 @@ async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promi
   const bytes = new Uint8Array(total);
   let off = 0;
   for (const c of chunks) { bytes.set(c, off); off += c.length; }
-  const rebuilt = (): Response => new Response(bytes, { headers: response.headers, status: response.status, statusText: response.statusText });
+  const rebuilt = (): Response => {
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    return new Response(bytes, { headers, status: response.status, statusText: response.statusText });
+  };
   const text = new TextDecoder().decode(bytes).trim();
   if (!text) return rebuilt();
   let parsed: unknown;
@@ -1387,6 +1393,7 @@ function wrapOllamaLoopbackSse(response: Response): Response {
   const body = response.body!;
   const headers = new Headers(response.headers);
   headers.delete("content-length");
+  headers.delete("content-encoding");
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let pending = "";
@@ -1492,7 +1499,7 @@ export function createOllamaChatFetch(
     if (options.expectedBaseUrl !== undefined) {
       let expectedParsed: URL;
       try { expectedParsed = new URL(options.expectedBaseUrl); } catch { throw new Error("Ollama configured base URL is invalid; refusing to send the request"); }
-      if (expectedParsed.protocol !== "https:") throw new Error("Ollama configured base URL is invalid; refusing to send the request");
+      if (expectedParsed.protocol !== "https:" && !(expectedParsed.protocol === "http:" && isOllamaLoopbackHost(expectedParsed.hostname))) throw new Error("Ollama configured base URL is invalid; refusing to send the request");
       expectedOrigin = normalizedOllamaOrigin(expectedParsed);
     }
     const isLoopbackHost = isOllamaLoopbackHost(parsed.hostname);
@@ -1509,7 +1516,7 @@ export function createOllamaChatFetch(
     // body. An imported config pinned to https://ollama.com likewise must
     // not silently send the prompt to a rogue loopback server.
     const isKeylessLoopbackCandidate =
-      !options.apiKey && isLoopbackHost && parsed.port === "11434" && parsed.protocol === "https:" && parsed.username === "" && parsed.password === "";
+      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.username === "" && parsed.password === "";
     // F-34: resolve the env pin for keyless loopback candidates even when a
     // trusted expectedBaseUrl is present (envOllamaBaseUrlPinOrigin throws
     // on a set-but-invalid pin). F-35: the env pin is EXCLUSIVE, same

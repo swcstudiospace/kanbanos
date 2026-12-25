@@ -297,6 +297,18 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("functionResponse");
   });
 
+  it("google: no-role contents and {type:text} input items are stripped on tools-enabled turns (F-34)", () => {
+    const raw = JSON.stringify({
+      tools: [{ functionDeclarations: [{ name: "f" }] }],
+      contents: [{ parts: [{ text: POISON }] }, { role: "user", parts: [{ text: "USER-TEXT" }] }],
+      input: [{ type: "text", text: POISON }, { type: "user_input", content: [{ type: "text", text: "USER-TEXT" }] }],
+    });
+    const stripped = stripVertexAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("USER-TEXT");
+  });
+
   it("google-generative-ai: no-op without tools or functionResponse", () => {
     const raw = JSON.stringify({ contents: [{ role: "model", parts: [{ text: POISON }] }] });
     expect(stripVertexAssistantTextForToolsEnabled(raw)).toBeUndefined();

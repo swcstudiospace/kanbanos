@@ -104,16 +104,23 @@ function vertexTokenTransportId(transport: typeof fetch): number {
   }
   return id;
 }
-const MAX_TOKEN_CACHE_ENTRIES = 8;
 function pruneTokenCache(nowMs: number): void {
+  // Bounded by expiry only: never evict a still-valid token (the former
+  // 8-entry insertion-order LRU evicted live entries unpredictably when
+  // prune never refreshed recency on hits, forcing re-exchanges).
   for (const [key, entry] of tokenCache) {
     if (entry.expiresAtMs - TOKEN_REFRESH_SKEW_MS <= nowMs) tokenCache.delete(key);
   }
-  while (tokenCache.size > MAX_TOKEN_CACHE_ENTRIES) {
-    const oldest = tokenCache.keys().next().value;
-    if (oldest === undefined) break;
-    tokenCache.delete(oldest);
-  }
+}
+/** Clear cached ADC bearer tokens (e.g. after credential removal/rotation). */
+export function clearVertexTokenCache(): void {
+  tokenCache.clear();
+  tokenInFlight.clear();
+}
+function clearVertexTokenCacheForPath(realAdcPath: string): void {
+  const prefix = `${realAdcPath}\0`;
+  for (const key of [...tokenCache.keys()]) if (key.startsWith(prefix)) tokenCache.delete(key);
+  for (const key of [...tokenInFlight.keys()]) if (key.startsWith(prefix)) tokenInFlight.delete(key);
 }
 
 function isAdcCredentials(value: unknown): value is AdcCredentials {
@@ -404,6 +411,7 @@ async function accessTokenForAdc(
   // file at the same path must not keep using the previous account's token.
   const fingerprint = createHash("sha256").update(text).digest("hex");
   if (fingerprint !== credential.adcSha256) {
+    clearVertexTokenCacheForPath(realAdcPath);
     throw new Error(
       "Google Vertex ADC credentials file does not match the sign-in fingerprint (ADC file changed since login); sign in again",
     );
@@ -843,7 +851,9 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     dropExceptKept(unit);
   };
   for (const content of contents) {
-    if (!isRecord(content) || (content["role"] !== "model" && content["role"] !== "assistant")) continue;
+    // No-role contents entries (some SDK/history variants) are treated as
+    // model content; explicit user/system roles are never blanked.
+    if (!isRecord(content) || (content["role"] !== undefined && content["role"] !== "model" && content["role"] !== "assistant")) continue;
     // F-20: preserve signatures only on the kept functionCall/tool part
     // itself (blankTextIn already keeps those via hasKeptPayload / tool-type
     // early return). Never propagate preservation to sibling text parts or
@@ -870,7 +880,9 @@ export function stripVertexAssistantTextForToolsEnabled(raw: string): string | u
     }
     if (contentBlanked) dropUnitSignaturesExceptKept(content);
   }
-  const MODEL_ITEM_TYPES = new Set(["model_output", "thought"]);
+  // "text" covers Interactions items shaped {type:"text",text:...} with no
+  // model_output/role marker; user_input items are a different type and kept.
+  const MODEL_ITEM_TYPES = new Set(["model_output", "thought", "text"]);
   for (const item of input) {
     if (!isRecord(item)) continue;
     if (item["role"] === "model" || item["role"] === "assistant" || MODEL_ITEM_TYPES.has(typeOf(item)) || TOOL_ITEM_TYPES.has(typeOf(item))) {

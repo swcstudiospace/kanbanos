@@ -479,11 +479,11 @@ export function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
 ): Promise<CredentialEntryResult> {
-  if (flow.providerId === "google-vertex") {
-    return credentialEntryResultAsync(flow, nowMs);
-  }
-  const result = credentialEntryResultSync(flow, nowMs);
-  return Object.assign(Promise.resolve(result), result);
+  // Uniform async contract: always a rejected Promise on validation
+  // failure and never synchronous credential/apiKey fields, so non-awaiting
+  // callers cannot silently read undefined (google-vertex) or miss a sync
+  // throw. Synchronous callers must use credentialEntryResultSync.
+  return credentialEntryResultAsync(flow, nowMs);
 }
 
 /** Engine session record for a credential-entry login (structural SessionBase fields + flow). */
