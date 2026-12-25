@@ -463,6 +463,7 @@ export class PhoenixSupervisor {
   #startPromise: Promise<void> | null = null;
   #drainPromise: Promise<void> | null = null; // F-47: lets start() await an in-progress drain instead of losing the request
   #stopRequested = false;
+  #probeAbortController: AbortController | null = null; // F-1: aborted on child exit / stop so a hanging readiness probe settles promptly instead of at the ready deadline
   /** F-1: bumped by start/drain/stop; a crash-relaunch captured under an older generation must not spawn after drain/stop settled. */
   #lifecycleGeneration = 0;
 
@@ -669,6 +670,7 @@ export class PhoenixSupervisor {
     if (this.#phase === "absent" || this.#phase === "stopped" || this.#phase === "failed") {
       this.#lifecycleGeneration += 1; // F-10: invalidate any scheduled/captured relaunch even on the early-return path
       this.#stopRequested = true;
+      this.#probeAbortController?.abort(); // F-1: cancel any in-flight readiness probe so drain settles promptly
       this.#bearer.revoke();
       // F-4: toggle-off must clear a terminal failure so toggle-on (start)
       // can retry; otherwise a failed phase refuses non-retryable starts forever.
@@ -680,6 +682,7 @@ export class PhoenixSupervisor {
       return;
     }
     this.#stopRequested = true;
+    this.#probeAbortController?.abort(); // F-1: cancel any in-flight readiness probe so drain settles promptly
     this.#lifecycleGeneration += 1; // F-1: invalidate any crash-relaunch captured before drain
     this.#phase = "draining";
     if (this.#inFlight > 0) {
@@ -711,6 +714,7 @@ export class PhoenixSupervisor {
   /** Immediate stop (app quit after drain, cleanup): terminate only the tracked child, revoke the bearer. */
   async stop(): Promise<void> {
     this.#stopRequested = true;
+    this.#probeAbortController?.abort(); // F-1: cancel any in-flight readiness probe so stop settles promptly
     this.#lifecycleGeneration += 1; // F-1: invalidate any crash-relaunch captured before stop
     // F-4: same own-promise guard as drain() — never lose a relaunch loop's reference.
     while (this.#startPromise !== null) {
@@ -1003,6 +1007,11 @@ export class PhoenixSupervisor {
     // liveness plus the obligation-(4) proof/pid headers on the pinned socket.
     const childStillOurs = () =>
       this.#child === expectedChild && !isExited() && expectedChild.exitCode === null && expectedChild.signalCode === null;
+    const probeAbort = new AbortController(); // F-1: child exit / stop aborts the in-flight probe (see probeOnce signal) instead of waiting out the ready budget
+    this.#probeAbortController = probeAbort;
+    const abortProbe = () => probeAbort.abort();
+    expectedChild.once("exit", abortProbe);
+    if (isExited() || this.#stopRequested) probeAbort.abort();
     const deadline = Date.now() + this.#readyTimeoutMs;
     // F-8: one pinned keep-alive agent for the WHOLE readiness sequence (all
     // polls), destroyed only when the sequence settles — a socket proved
@@ -1119,18 +1128,18 @@ export class PhoenixSupervisor {
         // flags alone pass zombies/just-exited children whose exit event
         // libuv has not processed, reopening the fresh-dial harvest race.
         // F-5: procStatUncached/childStartTime/pidAlive/childSendable are pinned once above, outside the poll loop.
-        const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent);
+        const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent, undefined, undefined, probeAbort.signal); // F-1: cancelled on child exit/stop
         const reusePinned = unauthenticated.socket !== undefined && !unauthenticated.socket.destroyed && !this.#forbidsReuse(unauthenticated.headers);
         if (unauthenticated.status === 401 && header !== null && token !== null && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
           if (!childStillOurs()) return { kind: "exited" };
           const authNonce = randomBytes(32).toString("hex");
           let authenticated: { status: number; headers: Record<string, string | string[] | undefined>; socket: Socket | undefined } | undefined;
           if (reusePinned) {
-            authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, unauthenticated.socket); // F-7: pinned socket already proof+pid bound — do not gate it on childSendable
+            authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, unauthenticated.socket, undefined, probeAbort.signal); // F-7: pinned socket already proof+pid bound — do not gate it on childSendable
           } else {
             // Fresh dial: authenticate the new recipient before any bearer.
             const freshNonce = randomBytes(32).toString("hex");
-            const freshUnauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: freshNonce }, agent);
+            const freshUnauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: freshNonce }, agent, undefined, undefined, probeAbort.signal); // F-1: cancelled on child exit/stop
             if (
               freshUnauthenticated.status === 401 &&
               this.#isBoundResponder(freshUnauthenticated.headers, freshNonce, token, expectedChild) &&
@@ -1148,8 +1157,8 @@ export class PhoenixSupervisor {
               // on a fresh dial gated by childSendable() at send time
               // (beforeSend), after the fresh unauthenticated proof+pid above.
               authenticated = freshReusable
-                ? await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshUnauthenticated.socket) // F-7: pinned socket already proof+pid bound — no childSendable gate
-                : await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, undefined, childSendable);
+                ? await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshUnauthenticated.socket, undefined, probeAbort.signal) // F-7: pinned socket already proof+pid bound — no childSendable gate
+                : await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, undefined, childSendable, probeAbort.signal); // F-1: cancelled on child exit/stop
             }
           }
           if (authenticated !== undefined && authenticated.status === 401) {
@@ -1167,6 +1176,9 @@ export class PhoenixSupervisor {
     }
     return { kind: "timeout" };
     } finally {
+      if (this.#probeAbortController === probeAbort) this.#probeAbortController = null;
+      try { expectedChild.removeListener("exit", abortProbe); } catch { /* child already gone */ }
+      probeAbort.abort(); // F-1: any still-running probe was cancelled above; destroying the agent settles its socket
       agent.destroy();
     }
   }
@@ -1205,21 +1217,25 @@ export class PhoenixSupervisor {
     agent?: Agent,
     expectedSocket?: Socket,
     beforeSend?: () => boolean,
+    signal?: AbortSignal, // F-1: abort on child exit / stop so a hanging squatter cannot hold the probe to the ready deadline
   ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; socket: Socket | undefined }> {
     return new Promise((resolve, reject) => {
       let settled = false;
       let socket: Socket | undefined;
       let sent = false;
+      let onAbort: (() => void) | undefined;
       const fail = (error: unknown) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (signal !== undefined && onAbort !== undefined) signal.removeEventListener("abort", onAbort);
         reject(error);
       };
       const succeed = (value: { status: number; headers: Record<string, string | string[] | undefined>; socket: Socket | undefined }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (signal !== undefined && onAbort !== undefined) signal.removeEventListener("abort", onAbort);
         resolve(value);
       };
       const timer = setTimeout(() => {
@@ -1251,6 +1267,11 @@ export class PhoenixSupervisor {
           response.on("error", fail);
         },
       );
+      if (signal !== undefined) {
+        onAbort = () => { fail(new Error("phoenix readiness probe cancelled")); request.destroy(); }; // F-1: child exit/stop cancels a hanging probe immediately
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }
       request.once("error", fail);
       // F-4: end the request only once the assigned socket is proven identical
       // to the pinned one, so no Authorization header leaves this process on a

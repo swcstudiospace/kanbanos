@@ -372,6 +372,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   // whole-identifier words of reasonable length (never bare substrings, so a
   // short alias like "A" in legitimate text does not drop the field).
   const encodedTokenForms = substrateTokenValues.flatMap((t) => [Buffer.from(t).toString("base64"), Buffer.from(t).toString("base64url"), Buffer.from(t).toString("hex"), encodeURIComponent(t)]).filter((f) => f !== "");
+  const reversedTokenForms = substrateTokenValues.map((t) => Array.from(t).reverse().join("")).filter((f) => f !== ""); // F-3: reversed token text is trivially decodable by the recipient
   const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const aliasReferenced = (s: string): boolean => substrateAliasNames.some((n) => {
     if (s === n || s.includes(`\${${n}}`)) return true;
@@ -392,11 +393,15 @@ export function resolveEffectiveMcpConfiguration(input: {
     substrateAliasNames.some((n) => s.includes(`\${${n}}`) || new RegExp(`\\$\\{?${escapeRe(n)}(?![A-Za-z0-9_])`).test(s));
   const basicTokenRef = (s: string, credential = false): boolean =>
     substrateTokenValues.some((t) => s.includes(t)) ||
+    reversedTokenForms.some((f) => s.includes(f)) ||
     encodedTokenForms.some((f) => s.includes(f)) ||
     expansionReferenced(s) ||
     (credential && (/(?<![A-Za-z0-9_])substrate_token(?![A-Za-z0-9_])/i.test(s) || aliasReferenced(s)));
   const referencesSubstrateToken = (s: string, credential = false): boolean => {
     if (basicTokenRef(s, credential)) return true;
+    const nfkc = s.normalize("NFKC"); // F-3: fullwidth/compatibility forms fold to the ASCII token text or its encodings
+    if (nfkc !== s && basicTokenRef(nfkc)) return true;
+    if (basicTokenRef(Array.from(nfkc).reverse().join(""))) return true; // F-3: reversed token/encoding text recovers by reversing
     // F-59: decode runs in EVERY field — the client expands/decodes args,
     // url and command too, so an encoded token there reaches 7410 as surely
     // as in a header. (Bare-word/alias checks above remain credential-gated.)
@@ -421,8 +426,14 @@ export function resolveEffectiveMcpConfiguration(input: {
     if (substrateTokenValues.some((t) => t.length >= 8)) {
       if (compacted.length >= 16 && strongForms.some((f) => { const cf = compactAlnum(f); return cf.length >= 16 && compacted.includes(cf); })) return true;
       if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct.length >= 8 && compacted.includes(ct); })) return true;
+      const compactNfkc = compactAlnum(nfkc); // F-3: separator-split fullwidth forms reassemble after NFKC folding
+      const reversedCompact = Array.from(compactNfkc).reverse().join(""); // F-3: separator-split reversed forms reassemble after reversing
+      if (compactNfkc.length >= 16 && strongForms.some((f) => { const cf = compactAlnum(f); return cf.length >= 16 && compactNfkc.includes(cf); })) return true;
+      if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct.length >= 8 && compactNfkc.includes(ct); })) return true;
+      if (reversedCompact.length >= 16 && strongForms.some((f) => { const cf = compactAlnum(f); return cf.length >= 16 && reversedCompact.includes(cf); })) return true;
+      if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct.length >= 8 && reversedCompact.includes(ct); })) return true;
     }
-    for (const match of s.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) {
+    for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) { // F-3: scan the NFKC-folded form so fullwidth encodings decode like ASCII ones
       const cand = match[0];
       for (let off = 0; off < Math.min(4, cand.length); off += 1) {
         const slice = cand.slice(off).slice(0, Math.floor(cand.slice(off).length / 4) * 4);
@@ -433,7 +444,7 @@ export function resolveEffectiveMcpConfiguration(input: {
         } catch { /* ignore */ }
       }
     }
-    for (const match of s.matchAll(/[0-9a-fA-F]{16,}/g)) {
+    for (const match of nfkc.matchAll(/[0-9a-fA-F]{16,}/g)) { // F-3: scan the NFKC-folded form so fullwidth hex decodes like ASCII hex
       const cand = match[0].length % 2 === 0 ? match[0] : match[0].slice(1);
       try {
         if (basicTokenRef(Buffer.from(cand, "hex").toString("utf8"))) return true;

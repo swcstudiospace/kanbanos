@@ -824,7 +824,8 @@ export class SubstrateSessionRegistry {
     // revoked at Substrate cannot ride a stalled re-verification window.
     if (!this.#isStrictlyFreshlyVerified(record)) return dropped("detached");
     if (record.steeringPaused) return dropped("paused");
-    const ownAgentId = record.agentId ?? this.#deps.ownAgentId?.(record.sessionId);
+    let ownAgentId: string | undefined;
+    try { ownAgentId = record.agentId ?? this.#deps.ownAgentId?.(record.sessionId); } catch { return dropped("unauthenticated"); } // F-2: a throwing ownAgentId fails closed as unauthenticated, never thrown out of intake
     if (ownAgentId !== undefined && request.fromAgentId === ownAgentId) return dropped("self");
     // F-13: identifiers must be single-line safe tokens (no newline-forged attribution),
     // message must be non-empty without control chars, and a configured per-agent
@@ -874,12 +875,13 @@ export class SubstrateSessionRegistry {
     // configured); a sender with no local record (external/Substrate-relayed)
     // lives or dies by the verifier alone — production wires that verifier
     // fail-closed for unknown senders (see steering-auth.ts).
+    const verifySafely = (req: SteeringRequest): boolean => { try { return verifier !== undefined && verifier(req); } catch { return false; } }; // F-2: a throwing verifier fails closed as unauthenticated, never thrown out of intake
     const authenticated =
       !ambiguousSender &&
       !staleLocalSender &&
       (senderRecord !== undefined
-        ? tokenOk && (verifier === undefined || verifier(request))
-        : verifier !== undefined && verifier(request));
+        ? tokenOk && (verifier === undefined || verifySafely(request))
+        : verifySafely(request));
     if (!authenticated) return dropped("unauthenticated");
     if (record.seenRequestIds.has(request.requestId)) return dropped("duplicate");
     // F-6: never wedge at the cap — evict the oldest half (Set insertion
@@ -935,7 +937,8 @@ export class SubstrateSessionRegistry {
     // Verifier-only senders (no local record) must still pass the verifier.
     const stillAuthenticated = pending.filter((request) => {
       if (request.targetSessionId !== record.sessionId) return false; // F-17: target identity re-checked at drain
-      const drainOwnAgentId = record.agentId ?? this.#deps.ownAgentId?.(record.sessionId);
+      let drainOwnAgentId: string | undefined;
+      try { drainOwnAgentId = record.agentId ?? this.#deps.ownAgentId?.(record.sessionId); } catch { return false; } // F-2: a throwing ownAgentId fails closed (not applied), never thrown out of drain
       if (drainOwnAgentId !== undefined && request.fromAgentId === drainOwnAgentId) return false; // F-17: self-check re-applied at drain
       if (!isValidSteeringContent(request)) return false; // F-33: re-validate content/ids at drain, not only at intake
       const senders = [...this.#sessions.values()].filter(
@@ -959,7 +962,9 @@ export class SubstrateSessionRegistry {
         const queued = request as SteeringRequest & { senderGeneration?: number; targetGeneration?: number };
         if (queued.targetGeneration !== undefined && queued.targetGeneration !== record.generation) return false; // F-8: target reused since intake
         if (queued.senderGeneration !== undefined && queued.senderGeneration !== sender.generation) return false; // F-8: sender reused since intake — token match alone must not authenticate a new incarnation
-        return tokenOk && (verifier === undefined || verifier(request));
+        let drainVerified = false;
+        try { drainVerified = verifier === undefined || verifier(request); } catch { return false; } // F-2: a throwing verifier fails closed (not applied) at drain
+        return tokenOk && drainVerified;
       }
       const staleLocalSender = [...this.#sessions.values()].some(
         (other) =>
@@ -972,7 +977,8 @@ export class SubstrateSessionRegistry {
       // verifier that admitted them at intake (production verifier rejects
       // unknown senders, so this stays fail-closed there). A stale local
       // sender must not re-enter via this branch, matching intake.
-      return !staleLocalSender && verifier !== undefined && verifier(request);
+      if (staleLocalSender || verifier === undefined) return false;
+      try { return verifier(request); } catch { return false; } // F-2: a throwing verifier fails closed (not applied) at drain
     });
     releaseUnapplied(pending.filter((r) => !stillAuthenticated.includes(r))); // F-14
     return stillAuthenticated.map((request) => ({

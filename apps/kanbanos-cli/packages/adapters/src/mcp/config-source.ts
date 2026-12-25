@@ -321,7 +321,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
     }
     return detached;
   }
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> = Object.create(proto) as Record<string, unknown>; // F-4: preserve a null prototype — a plain {} would restore inherited members the original never had
   seen.set(value, out);
   for (const k of Reflect.ownKeys(value)) {
     // F-13: per-key try/catch like the detached branch — a throwing getter
@@ -358,7 +358,7 @@ function stableSnapshotClone<T>(value: T): T {
       if (ArrayBuffer.isView(v)) ownVals.push(v.buffer);
       const p = Object.getPrototypeOf(v);
       const isBuiltin = v instanceof Date || v instanceof RegExp || v instanceof Map || v instanceof Set || v instanceof ArrayBuffer || ArrayBuffer.isView(v) || v instanceof URL || v instanceof URLSearchParams;
-      if (!Array.isArray(v) && p !== Object.prototype && p !== null && !isBuiltin) return true;
+      if (!Array.isArray(v) && p !== Object.prototype && !isBuiltin) return true; // F-4: null-prototype nodes route to the fallback (structuredClone degrades them to plain {})
       return ownVals.some((o) => needsFallback(o, seen));
     } finally { seen.delete(v); }
   };
