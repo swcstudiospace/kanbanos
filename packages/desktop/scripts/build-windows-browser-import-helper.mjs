@@ -7,6 +7,7 @@ import { arch, platform } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  fallbackWindowsCscPath,
   isTrustedWindowsCscCandidate,
   resolveTrustedWindowsSystemRoot,
   runCommand,
@@ -70,6 +71,13 @@ const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, process.env
 // canonical-shaped tree on a writable C: (or an env-named one) whenever
 // SystemRoot/SystemDrive were absent/stripped, contradicting the
 // corroborated-drive invariant in isTrustedWindowsCscCandidate. Removed.
+// F-18 (review round-4): no corroborated root no longer means no
+// candidate — fallbackWindowsCscPath re-vets the canonical Framework
+// csc.exe at fixed well-known drives (canonical execPath drive, else C:)
+// with the full isTrustedWindowsCscCandidate checks, restoring stripped-
+// env CI builders (SystemDrive unset / %SystemRoot% form) that previously
+// built via the existsSync C: fallback.
+const fallbackCsc = trustedWindowsRoot ? null : fallbackWindowsCscPath(process.env, realpathSync);
 const cscCandidates = trustedWindowsRoot
   ? [
       process.env.KANBANOS_CSC_PATH,
@@ -78,7 +86,9 @@ const cscCandidates = trustedWindowsRoot
     ]
       .map((candidate) => isTrustedCscCandidate(candidate))
       .filter(Boolean)
-  : [];
+  : fallbackCsc
+    ? [fallbackCsc]
+    : [];
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
 if (targetArch !== "x64" && targetArch !== "arm64") {
   throw new Error(`Unsupported Windows browser import helper architecture: ${targetArch}`);
@@ -91,7 +101,7 @@ if (targetArch === "arm64" && !process.env.KANBANOS_CSC_PATH) {
 if (!cscPath) {
   throw new Error(
     trustedWindowsRoot === null
-      ? "Windows C# compiler not found and no corroborated SystemRoot is available; no candidate is trusted without corroboration (no C: fallback); prerequisite: set SystemRoot (or windir) AND SystemDrive to the canonical system root/drive"
+      ? "Windows C# compiler not found and no corroborated SystemRoot is available and no canonical Framework csc.exe passed fallback vetting at the well-known location; prerequisite: set SystemRoot (or windir) AND SystemDrive to the canonical system root/drive, or install .NET Framework csc.exe"
       : "Windows C# compiler not found; set KANBANOS_CSC_PATH to a trusted csc.exe under the corroborated system root",
   );
 }

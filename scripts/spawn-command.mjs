@@ -105,7 +105,7 @@ const hasWindowsShellExpansion = (value) => {
   // the second % (preceded by %) still introduces a batch modifier
   // expansion, so match %~... anywhere; %<digit>/%* keep the guard so
   // "100%%5" stays literal.
-  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
+  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -143,7 +143,11 @@ const hasWindowsShellExpansion = (value) => {
       // F-11 (review): digit-start paired inners with a letter (%12foo%)
       // are %1-style positional expansions, not benign literals; only the
       // %20 URL-escape carve-out (inner starting "20") still passes.
-      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner))
+      // F-15 (review round-4): %20 URL-escape carve-out promised above but
+      // never implemented — a%20b%20c (inner "20b") is two legitimate %20
+      // escapes, not a %1 positional. Inners starting "20" pass this rule
+      // (all-digit inners like %200% still reject above; %12foo% rejects).
+      if (inner !== "" && !inner.startsWith("20") && /^[0-9]+[A-Za-z_]/.test(inner))
         return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
@@ -568,6 +572,35 @@ export function fallbackWindowsWhereExePath(env = process.env, resolveRealPath =
 
 export function fallbackWindowsComSpecPath(env = process.env, resolveRealPath = realpathSync, execPath = process.execPath) {
   return fallbackWindowsSystemToolPath(env, resolveRealPath, "cmd.exe", execPath);
+}
+
+// F-18 (review round-4): stripped-env rescue for csc.exe (mirrors the
+// ComSpec fallback above) — when no corroborated root exists (SystemDrive
+// unset, SystemRoot in %SystemRoot% expansion form, case/slash disagreement
+// in a minimal CI env), the canonical Framework csc.exe at the well-known
+// location is still vetted with the FULL isTrustedWindowsCscCandidate
+// checks (realpath equality, no temp, no symlink component) anchored to
+// fixed drives only: the execPath drive when node itself sits at a
+// canonical Program Files/hostedtoolcache/Windows location, else C:.
+// Env-named drives are never anchors (that was the spoofed-root bypass).
+export function fallbackWindowsCscPath(env = process.env, resolveRealPath = realpathSync, execPath = process.execPath) {
+  if (!resolveRealPath) return null;
+  void env;
+  const drives = [];
+  const ep = typeof execPath === "string" ? execPath.replace(/\//g, "\\") : "";
+  const epDrive = /^([a-zA-Z]:)\\/.test(ep) ? ep.slice(0, 2).toLowerCase() : null;
+  const epSegs = epDrive ? ep.slice(3).toLowerCase().split("\\") : [];
+  if (epDrive && (epSegs[0] === "program files" || epSegs[0] === "program files (x86)" || epSegs[0] === "hostedtoolcache" || epSegs[0] === "windows"))
+    drives.push(epDrive);
+  if (!drives.includes("c:")) drives.push("c:");
+  for (const drive of drives) {
+    const synthetic = { SystemRoot: `${drive}\\Windows`, windir: `${drive}\\Windows`, SystemDrive: `${drive.slice(0, 2)}` };
+    for (const dir of ["Framework64", "Framework"]) {
+      const hit = isTrustedWindowsCscCandidate(`${drive}\\Windows\\Microsoft.NET\\${dir}\\v4.0.30319\\csc.exe`, synthetic, resolveRealPath);
+      if (hit) return hit;
+    }
+  }
+  return null;
 }
 
 // F-11 (round-2): a where-resolved pnpm.cmd/pnpm.exe must prove provenance, not
@@ -1067,7 +1100,11 @@ export function spawnFailureExitCode(result) {
 // resolved through the trusted where.exe and likewise trust-checked.
 export function resolveWindowsShellSpawn(command, options = {}) {
   const env = options.env ?? process.env;
-  const resolveReal = (p) => realpathSync(p);
+  // F-14 (review round-4): resolver injectable (default fs.realpathSync,
+  // explicit null fails closed like the trust helpers) so trusted
+  // junction/short-name resolution is unit-testable off-win32.
+  const resolveReal =
+    "resolveRealPath" in options ? options.resolveRealPath : (p) => realpathSync(p);
   let effective = command;
   // F-13 (review): paired %VAR% expansion rejects on EVERY branch,
   // including direct-.exe — a caller-named .exe path carrying a paired
@@ -1135,12 +1172,16 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     const matchesNormalized =
       resolvedTarget.replace(/\//g, "\\").toLowerCase() ===
       normalizedCommand.replace(/\//g, "\\").toLowerCase();
-    // F-18 (review round-3): unlike the plain spelling (where a trusted
-    // junction/where resolution is the trust proof), a trailing-dot/space
-    // spelling must string-equal its normalized form — accepting any
-    // direct/shell junction target here let `pnpm.exe.` spawn a target
-    // the caller never literally named, widening the fail-closed intent.
-    if (!matchesNormalized)
+    // F-14 (review round-4): a GATED result (direct trusted-root
+    // realpath resolution, or pinned-ComSpec shell spawn of a trusted
+    // resolution, with allowCallerNamedPath stripped) is the trust
+    // proof — accept its junction/where/short-name realpath target
+    // (e.g. C:\PROGRA~1\nodejs\pnpm.exe. -> C:\Program Files\nodejs\
+    // pnpm.exe) exactly as the plain spelling does via directExe.
+    // Only a non-gated fallthrough (no direct marker, no pinned shell)
+    // must string-equal the normalized spelling.
+    const gated = resolved.direct === true || (typeof resolved.shell === "string" && !!resolved.shell);
+    if (!gated && !matchesNormalized)
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );

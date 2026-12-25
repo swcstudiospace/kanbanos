@@ -153,7 +153,8 @@ async function settleStartupCheck(predicate) {
   // F-18 (review): include request/wire/token counts — a lazy resolver
   // call landing between settles with no response/state change must reset
   // the stability clock, or tokenCalls===0 can pass vacuously.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0);
+  // F-17 (round-4): serverInFlight in signature (change resets clock) but not in `held` — a deliberately held manifest (early-click) has a constant in-flight count and must settle, not deadline-spin.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + serverInFlight + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0);
   let last = null;
   const deadline = Date.now() + 15000;
   // F-17 (this round): evaluate signature/predicate ONCE per iteration and
@@ -169,7 +170,7 @@ async function settleStartupCheck(predicate) {
   for (;;) {
     const now = Date.now();
     const current = signature();
-    const held = ((!predicate || predicate()) && serverInFlight === 0);
+    const held = (!predicate || predicate());
     lastHeld = held; lastInFlight = serverInFlight;
     // F-14 (review): ONE clock — a signature change OR a held drop resets
     // it, and a full window must also pass since the last response
@@ -273,6 +274,8 @@ async function clickInstall() {
       // 启动检查还在途（manifest 响应被服务端扣住）时用户就点「安装」。
       // 此时状态还是恢复出的伪 ready，点击走「确认恢复出的 pending」分支，而不是其后的普通安装分支。
       await waitForState(() => requests.some((url) => url.includes('/manifest')));
+      // F-17 (round-4): settle while the manifest is still held (constant in-flight signature) — proves the click-during-check race instead of deadlocking on serverInFlight>0.
+      await settleStartupCheck(() => requests.some((url) => url.includes('/manifest')));
       beforeInstall = getAutoUpdaterState();
       await clickInstall();
       // 点击已发生在检查在途期间；放行被扣住的 manifest，让在途检查的裁决落地。

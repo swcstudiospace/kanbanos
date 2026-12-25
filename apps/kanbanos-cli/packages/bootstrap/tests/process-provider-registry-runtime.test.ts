@@ -188,7 +188,11 @@ describe("process provider registry runtime", () => {
         // away — a non-canonical 'kanbanos-builtin:000123:...' spelling must
         // not satisfy the exact String(expectedRevision) comparison.
         const m = /^kanbanos-builtin:(\d+):([A-Za-z0-9._-]+)$/.exec(value);
-        return m && !/^0\d/.test(m[1]) ? m[1] : null;
+        // F-19 (review round-4): bound digit length/value — an oversized
+        // tampered revision is a shape failure here, not a confusing
+        // exact-string mismatch against String(expected).
+        if (!m || /^0\d/.test(m[1]) || m[1].length > 16 || BigInt(m[1]) > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+        return m[1];
       };
       const assertObservedExact = (expectedRevision: number) => {
         const next = runtime.runtime.registryService.getSnapshot();
@@ -212,6 +216,10 @@ describe("process provider registry runtime", () => {
         polledFatalKind = null;
         attempts += 1;
         const issuedRevision = initialRevision + attempts;
+        // F-19 (review round-4): recheck EVERY issued revision, not only
+        // the initial one — initial=MAX_SAFE-1 passes once, attempt 2
+        // reaches MAX_SAFE and the catch-up write would overflow to 2^53.
+        expect(Number.isSafeInteger(issuedRevision), `issued revision must be a safe integer, got ${issuedRevision}`).toBe(true);
         builtin.revision = issuedRevision;
         lastIssuedRevision = issuedRevision;
         await writeAtomically();
@@ -305,6 +313,7 @@ describe("process provider registry runtime", () => {
           observed = true;
         } else {
           const freshRevision = lastIssuedRevision + 1;
+          expect(Number.isSafeInteger(freshRevision), `catch-up issued revision must be a safe integer, got ${freshRevision}`).toBe(true);
           builtin.revision = freshRevision;
           lastIssuedRevision = freshRevision;
           await writeAtomically();

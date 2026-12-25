@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   assertNoJoinedWindowsShellExpansion,
   fallbackWindowsComSpecPath,
+  fallbackWindowsCscPath,
   fallbackWindowsWhereExePath,
   isTrustedWindowsCscCandidate,
   isTrustedWindowsPnpmPath as isTrustedWindowsPnpmPathRaw,
@@ -98,10 +99,11 @@ describe("Windows shell command quoting", () => {
     for (const ok of ["%20", "https://x/%20y"]) {
       expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
-    // F-13/F-14: paired %20 forms reject like any paired %-form (no carve-out).
-    for (const bad of ["a%20b%20c", "https://x/%20a%20b%20c", "%20a%", "%200%"]) {
-      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
+    // F-15 (round-4): two %20 URL escapes in one arg PASS (inner "20b" starts with the %20 escape, not a %1 positional); all-digit %200% still rejects.
+    for (const ok of ["a%20b%20c", "https://x/%20a%20b%20c", "%20a%"]) {
+      expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
+    expect(() => quoteArgsForWindowsShell(["%200%"])).toThrow();
     // F-12: ONE contract (see hasWindowsShellExpansion) — digit-start joined
     // inner "12 " is a benign literal like %20 escapes and passes; the
     // all-digit paired form %12% itself still rejects below.
@@ -198,9 +200,9 @@ describe("Windows shell command quoting", () => {
     // SystemRoot) does not corroborate a system root — fail closed.
     expect(trustedWindowsComSpecPath({ windir: "C:\\Windows" }, (p: string) => p)).toBeNull();
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
-    // F-13/F-14: each lone %20 passes per-arg; two on the joined line pair and reject.
+    // F-15 (round-4): each lone %20 passes per-arg and on the joined line (one contract; inner starts "20").
     expect(quoteArgsForWindowsShell(["https://x/%20a"])).toEqual(["https://x/%20a"]);
-    expect(() => quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toThrow();
+    expect(quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toEqual(["https://x/%20a", "https://x/%20b"]);
     // F-13 (review): %0 batch script-name positional forms reject.
     for (const bad of ["%0", "%0foo%", "%0%"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
@@ -1351,6 +1353,24 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\tsc.exe.", { env: {} })).toThrow(
       /refusing/,
     );
+    // F-14 (round-4): gated junction/short-name resolution is accepted for a trailing-dot spelling exactly as for the plain spelling (directExe) — PROGRA~1 realpath -> Program Files must not fail string-equality.
+    {
+      const shortExpand = (p: string) =>
+        p.toLowerCase().startsWith("c:\\progra~1\\") ? p.replace(/progra~1/i, "Program Files") : p;
+      const pfEnv = { SystemRoot: "C:\\Windows", SystemDrive: "C:", ProgramFiles: "C:\\Program Files" };
+      const plain = resolveWindowsShellSpawn("C:\\PROGRA~1\\nodejs\\pnpm.exe", { env: pfEnv, resolveRealPath: shortExpand } as never);
+      const dotted = resolveWindowsShellSpawn("C:\\PROGRA~1\\nodejs\\pnpm.exe.", { env: pfEnv, resolveRealPath: shortExpand } as never);
+      expect(plain.command).toBe(dotted.command);
+      expect(dotted.command.toLowerCase()).toContain("program files");
+    }
+    // F-18 (round-4): stripped-env csc fallback vets the well-known canonical location (C:, or canonical execPath drive) with full checks; env-named drives never anchor.
+    expect(fallbackWindowsCscPath({}, (p: string) => p, "C:\\portable\\node.exe")).toBe(
+      "c:\\windows\\microsoft.net\\framework64\\v4.0.30319\\csc.exe",
+    );
+    expect(fallbackWindowsCscPath({ SystemDrive: "D:" }, (p: string) => p, "C:\\portable\\node.exe")).toBe(
+      "c:\\windows\\microsoft.net\\framework64\\v4.0.30319\\csc.exe",
+    );
+    expect(fallbackWindowsCscPath({}, null as never, "C:\\portable\\node.exe")).toBeNull();
     // F-13/F-14 (review round): bare generic trailing-dot resolves like its normalized bare spelling.
     // F-13 (round-2): trailing-dot bare .exe now throws without a trusted candidate.
     expect(() => resolveWindowsShellSpawn("git.exe.", { env: {} })).toThrow(/refusing/);

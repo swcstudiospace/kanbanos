@@ -31,12 +31,10 @@ import { _electron } from "playwright-core";
 // AppImage on Linux, NSIS on win32.
 // Other platforms have no AppImage/NSIS packaging and fail loud (exit 1,
 // no platform evidence); standalone --appimage/--nsis stay fail-loud.
-// F-21 (review round-3): --platform-leg-if-capable is the headline leg
-// (package.json test:auto-update-source-security-smoke): it runs the
-// AppImage/NSIS leg where the host supports one and SKIPs (exit 0, no
-// platform evidence claimed) elsewhere, so existing macOS CI invoking
-// the headline command keeps passing via :generic-equivalent evidence
-// instead of breaking. Standalone --platform-leg stays fail-loud (exit 1).
+// F-21 (review round-4): --platform-leg-if-capable is retained only as a
+// legacy SKIP-off-platform flag; the headline command now chains the
+// fail-loud --platform-leg (exit 1 off-platform, no PASS without
+// platform evidence). macOS gate is the :generic script.
 if (process.argv.includes("--platform-leg-if-capable")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
@@ -249,7 +247,8 @@ async function settle(predicate) {
   // F-18 (review): include tokenCalls/wire/logs in the signature — a
   // resolver call that produces no finished response in the window (lazy
   // retry, swallowed throw) must still reset the stability clock.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + wire.length + '|' + tokenCalls + '|' + (globalThis.__smokeLogs?.length ?? 0);
+  // F-17 (round-4): serverInFlight IS in the signature (its change resets the clock like a finish does) but no longer gates `held` — a held/slow response with a constant in-flight count must not spin to the deadline when state is already final.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + serverInFlight + '|' + wire.length + '|' + tokenCalls + '|' + (globalThis.__smokeLogs?.length ?? 0);
   let last = null;
   // F-14/F-15: 10s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
@@ -268,7 +267,7 @@ async function settle(predicate) {
   for (;;) {
     const now = Date.now();
     const cur = signature();
-    const held = ((!predicate || predicate()) && serverInFlight === 0);
+    const held = (!predicate || predicate());
     // F-18 (review): ONE clock — a signature change OR a held drop resets
     // it, and a full window must also pass since the last response
     // finished. Independent clocks let a late signature change exit with
@@ -498,6 +497,8 @@ try {
   ghExecutor.request = (options) => new Promise((resolveReq, rejectReq) => {
     const rawUrl = String(options?.href ?? options?.url ?? ((options?.host ?? '') + (options?.path ?? '')) ?? '');
     ghRequests.push({ url: rawUrl, headers: { ...(options?.headers ?? {}) } });
+    // F-13 (round-4): never forward a credential to the loopback fixture — recorded above, reject loud so the leg fails instead of leaking it onward.
+    if (Object.keys(options?.headers ?? {}).some((k) => k.toLowerCase() === 'authorization')) { rejectReq(new Error('credential header rejected at packaged GitHub wire executor (request leg)')); return; }
     // F-13: route to the distinct-version (3.19.9) endpoints so this leg
     // cannot reuse the 3.19.1 package cached by earlier legs.
     const localPath = ghLocalPath(rawUrl);
@@ -509,12 +510,17 @@ try {
     req.on('error', rejectReq);
   });
   if (typeof ghOrigExecutor?.download === 'function') {
-    ghExecutor.download = (url, destination, downloadOptions) => {
+    ghExecutor.download = async (url, destination, downloadOptions) => {
       const rawUrl = String(url?.href ?? url ?? '');
-      ghRequests.push({ url: rawUrl, headers: { ...(ghOrigExecutor.requestHeaders ?? {}), ...(downloadOptions?.headers ?? downloadOptions?.requestHeaders ?? {}) } });
+      // F-13 (round-4): snapshot headers AT CALL TIME from every live source (executor defaults may have been mutated after fixture creation, and headers added inside the original executor's own download() are captured by routing its internal request() through the recording ghExecutor.request below) — never a creation-time snapshot alone.
+      const liveHeaders = { ...(autoUpdater.requestHeaders ?? {}), ...(ghOrigExecutor.requestHeaders ?? {}), ...(downloadOptions?.headers ?? downloadOptions?.requestHeaders ?? {}) };
+      ghRequests.push({ url: rawUrl, headers: { ...liveHeaders } });
+      if (Object.keys(liveHeaders).some((k) => k.toLowerCase() === 'authorization')) throw new Error('credential header rejected at packaged GitHub wire executor (download leg)');
       const localPath = ghLocalPath(rawUrl);
       if (!localPath) throw new Error(`unexpected packaged GitHub wire URL: ${rawUrl}`);
-      return ghOrigExecutor.download(new URL(feedUrl.replace(/\/$/, '') + localPath), destination, downloadOptions);
+      const prevRequest = ghOrigExecutor.request;
+      try { ghOrigExecutor.request = ghExecutor.request; return await ghOrigExecutor.download(new URL(feedUrl.replace(/\/$/, '') + localPath), destination, downloadOptions); }
+      finally { try { ghOrigExecutor.request = prevRequest; } catch {} }
     };
   }
   autoUpdater.httpExecutor = ghExecutor;
@@ -945,6 +951,8 @@ assert.ok(ghReqUrls.length >= 2 && ghReqUrls.some((u) => u.includes("github.com"
 const ghDownloadReqUrls = ghReqUrls.filter((u) => u.includes("/KanbanOS-3.19.9.AppImage"));
 assert.ok(ghDownloadReqUrls.length >= 1 && ghDownloadReqUrls.some((u) => u.includes("github.com")), `packaged-github-wire: a download-asset request must be recorded through the intercepted executor (urls=${ghReqUrls.join(",")})`);
 assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.requests ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential on the GitHub wire");
+// F-13 (round-4): also assert the headers the loopback fixture ACTUALLY received on the download leg (wire) — an injection inside the original executor's download() that the recorded ghRequests missed still appears there.
+assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.wire ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential on the actual fixture wire (download leg)");
 assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.logs ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential in logs");
 assert.doesNotMatch(JSON.stringify([result.packagedGitHubWireExecution?.initRequestHeaders ?? null, result.packagedGitHubWireExecution?.initHttpExecutorRequestHeaders ?? null]), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential in init-constructed requestHeaders/httpExecutor headers (F-17)");
 assert.equal(result.packagedGitHubFeed?.provider, "github", `packaged: GitHub provider must be selected (feed=${JSON.stringify(result.packagedGitHubFeed)})`);

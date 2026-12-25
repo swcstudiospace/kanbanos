@@ -182,6 +182,9 @@ assert.equal(
 );
 assert.doesNotMatch(source, /resolveKanbanOSJwtToken\s*:/, "resolver must not be destructured under an alias");
 assert.doesNotMatch(source, /\[\s*["']resolveKanbanOSJwtToken["']\s*\]/, "resolver must not be accessed via a bracket/string key");
+// F-16 (round-4): split-string / computed-key / reflective spellings add ZERO literal occurrences of the name ('resolve'+'KanbanOSJwtToken', Reflect.get(options,...)) and evaded the count above. Forbid the fragments and reflective access outright (none exist legitimately in autoUpdater.ts); the behavioral packaged GitHub wire leg (tokenCalls + recorded headers) remains the runtime catch for any alias that survives.
+assert.doesNotMatch(source, /Reflect\s*\.\s*(get|apply|construct)/, "resolver must not be reached via Reflect access");
+assert.doesNotMatch(source, /['"]\s*resolve['"]|['"]KanbanOSJwtToken['"]|['"]JwtToken['"]|resolve['"]\s*\+/, "resolver name must not be assembled from string fragments");
 const resolverCalls = [...source.matchAll(/resolveKanbanOSJwtToken\?\.\(|resolveKanbanOSJwtToken\(/g)];
 assert.equal(resolverCalls.length, 0, "resolveKanbanOSJwtToken must never be called");
 
