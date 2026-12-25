@@ -1462,7 +1462,7 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     // path (never a different path).
     {
       const fallback = fallbackWindowsCscPath(
-        { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
+        { SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:" },
         (p: string) => p,
         "C:\\portable\\node.exe",
       );
@@ -1747,18 +1747,26 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // D:\winnt prefixes do not exist on a normal host, so only the
     // win32 branch distinguishes wrapped from identity here.
     const platformDesc = Object.getOwnPropertyDescriptor(process, "platform");
+    let mockedWin32 = false;
+    let wrappedResult: string | null | undefined;
     try {
       Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-      if (process.platform === "win32") {
-        const wrapped = (p: string) => id(p);
-        expect(isTrustedWindowsCscCandidate(cscWinnt, envWinnt, wrapped)).toBeNull();
+      mockedWin32 = process.platform === "win32";
+      if (mockedWin32) {
+        // Wrapped resolver resolving to a different canonical tree than
+        // the candidate spelling (Framework for a Framework64 candidate):
+        // resolved !== candidate, so the win32 lstat-ENOENT pass-through
+        // for resolved===candidate (F-14) must not bless it. The expect
+        // is outside this try/catch so it cannot be swallowed (F-18).
+        const wrapped = (_p: string) => cscWinnt.replace("Framework64", "Framework");
+        wrappedResult = isTrustedWindowsCscCandidate(cscWinnt, envWinnt, wrapped);
       }
     } catch {
-      // Platform not mockable on this host; win32 runners exercise the
-      // wrapped branch natively through the off-win32 guards above.
+      mockedWin32 = false;
     } finally {
       if (platformDesc) Object.defineProperty(process, "platform", platformDesc);
     }
+    if (mockedWin32) expect(wrappedResult).toBeNull();
     // F-15 (review): identity-resolver fake canonical paths are trusted
     // deterministically on every host (incl. win32 runners without the
     // .NET csc.exe installed) — asserted above via id; generic-tool

@@ -475,16 +475,16 @@ for (const scenario of scenarios) {
     // can pass vacuously. The file is written on every call; absent
     // means zero calls this phase.
     for (const phaseName of ["A", "B"]) {
-      const audit = await readFile(resolve(root, `token-calls-${phaseName}.txt`), "utf8").catch(() => null);
+      const audit = await readAuditErr(resolve(root, `token-calls-${phaseName}.txt`)); // F-17 (review): only ENOENT reads as absent — EACCES/EISDIR fail loud via readAuditErr
       assert.ok(
         audit === null || audit.trim() === "0",
         `${scenario.name}: phase ${phaseName} token-calls audit must be absent/0 (audit=${audit})`,
       );
     }
     // F-26: admitted-path result-B.json patch can race app.exit — cross-check B.tokenCalls against the synchronously-written audit file; a lost patch (stale 0 vs audit>0) fails loud, never vacuous-pass.
-    const auditB = await readFile(resolve(root, "token-calls-B.txt"), "utf8").catch(() => null);
+    const auditB = await readAuditErr(resolve(root, "token-calls-B.txt"));
     assert.equal(B.tokenCalls, auditB === null ? 0 : Number(auditB.trim()), `${scenario.name}: phase B tokenCalls must match audit file (patch race)`);
-    const auditA = await readFile(resolve(root, "token-calls-A.txt"), "utf8").catch(() => null); // F-21 (review): phase A result must also match its audit file — a late lazy call after the phase-A snapshot/window cannot pass vacuously
+    const auditA = await readAuditErr(resolve(root, "token-calls-A.txt")); // F-21 (review): phase A result must also match its audit file — a late lazy call after the phase-A snapshot/window cannot pass vacuously
     assert.equal(A.tokenCalls, auditA === null ? 0 : Number(auditA.trim()), `${scenario.name}: phase A tokenCalls must match audit file (patch race)`);
     assert.equal(
       B.tokenCalls,

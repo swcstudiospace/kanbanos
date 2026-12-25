@@ -1629,7 +1629,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
             if (!pinned) continue;
             const pn = pinned.replace(/\//g, "\\").toLowerCase();
             if (cwdReal && (pn === cwdReal || pn.startsWith(`${cwdReal}\\`))) continue;
-            return directExe(pinned);
+            // F-14 (review): opt-in bare .exe still requires trusted-root
+            // containment — a writable earlier-PATH candidate must not shadow
+            // a later trusted install (skip it and keep scanning).
+            const trustedBareExe = resolveTrustedWindowsPnpmPath(pinned, env, process.execPath, resolveReal, [(pinned.split(/[\\/]/).pop() ?? "").toLowerCase()]);
+            if (!trustedBareExe) continue;
+            return directExe(trustedBareExe);
           }
           throw new Error(`refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
         }
@@ -1724,7 +1729,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         if (!pinned) continue;
         const pn = pinned.replace(/\//g, "\\").toLowerCase();
         if (cwdReal && (pn === cwdReal || pn.startsWith(`${cwdReal}\\`))) continue;
-        return directExe(pinned);
+        // F-14 (review): bare extensionless opt-in likewise requires
+        // trusted-root containment; skip writable earlier-PATH candidates.
+        const trustedBare = resolveTrustedWindowsPnpmPath(pinned, env, process.execPath, resolveReal, [(pinned.split(/[\\/]/).pop() ?? "").toLowerCase()]);
+        if (!trustedBare) continue;
+        return directExe(trustedBare);
       }
       throw new Error(`refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
     }
@@ -2075,7 +2084,7 @@ export function runCommand(command, args, options = {}) {
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
     if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
-    if (resolved.shell) assertNoJoinedWindowsShellExpansion(spawnArgs); // F-17 (this round): command token checked separately (quoteWindowsShellCommand/directExe); cross command-arg % pairing over-rejected benign % in command paths
+    if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]); // F-15 (review): joined cmd line includes the command token — a solitary % there can pair with one in an arg
     // F-17 (review): re-vet the vetted csc immediately before spawnSync
     // (resolver already re-hashed; this narrows the remaining window —
     // no handle pinning is available for a path-string spawn).
@@ -2163,7 +2172,7 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
     if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
-    if (resolved.shell) assertNoJoinedWindowsShellExpansion(spawnArgs); // F-17 (this round): command token checked separately; see runCommand
+    if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]); // F-15 (review): include command token in joined-line check; see runCommand
     // F-13 (review): mirror runCommand's post-resolver vetted-csc re-vet —
     // the resolver fallback can resurrect a clean absolute non-tool .exe
     // as a direct spawn after rejecting a forged/hash-mismatched token,
