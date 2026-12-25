@@ -802,6 +802,29 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     }
   });
 
+  it("destination pin: bare-origin configured baseUrl admits SDK path at canonical/env-pinned origin (F-32)", async () => {
+    let calls = 0;
+    const underlying = async () => { calls += 1; return Response.json({ ok: true }); };
+    const previous = process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+    const bare = createDestinationPinnedFetch(underlying as typeof fetch, () => undefined, {
+      label: "Anthropic Messages",
+      envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+      canonicalOrigins: ["https://api.anthropic.com"],
+      expectedBaseUrl: "https://api.anthropic.com",
+    });
+    try {
+      delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+      await bare("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" });
+      await expect(bare("https://evil.example.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://gateway.example.test";
+      await bare("https://gateway.example.test/v1/messages", { method: "POST", body: "{}" });
+      expect(calls).toBe(2);
+    } finally {
+      if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+      else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;
+    }
+  });
+
   it("strip fetch: FormData/binary bodies fail closed instead of forwarding unstripped (F-34)", async () => {
     let calls = 0;
     const underlying = async () => { calls += 1; return Response.json({}); };

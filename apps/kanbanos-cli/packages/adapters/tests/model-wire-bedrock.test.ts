@@ -346,6 +346,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     await expect(shim(url, { method: "POST", body: "{not json" })).rejects.toThrow(/not valid JSON/);
     await expect(shim(url, { method: "POST", body: JSON.stringify({ model: "a/../b", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/dot-segment/);
     await expect(shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages: "hi" }) })).rejects.toThrow(/Malformed Amazon Bedrock request/);
+    await expect(shim(url, { method: "POST", body: JSON.stringify({ model: "%E0%A4%A", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/model id is invalid/);
     expect(stsFetch).toHaveBeenCalledTimes(2);
     expect(underlying).toHaveBeenCalledTimes(2);
   });

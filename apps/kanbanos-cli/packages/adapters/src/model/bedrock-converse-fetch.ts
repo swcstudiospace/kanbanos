@@ -1277,11 +1277,11 @@ export function createBedrockConverseFetch(
     const model = openAiBody.model;
     // F-36: reject dot-segment model ids before any credential-bearing
     // network call (STS below) or signing.
-    let decodedModel = model;
+    let decodedModel: string;
     try {
       decodedModel = decodeURIComponent(model);
     } catch {
-      decodedModel = model;
+      throw new Error("Amazon Bedrock model id is invalid; refusing to sign the request");
     }
     if (decodedModel.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) {
       throw new Error(`Amazon Bedrock model id is invalid: refusing dot-segment model id ${JSON.stringify(model)}`);

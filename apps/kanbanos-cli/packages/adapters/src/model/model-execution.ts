@@ -1115,13 +1115,14 @@ export function createDestinationPinnedFetch(
       throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`);
     }
     const canonicalExpectedPath = canonicalPath(expectedPath);
-    // F-32: a configured root-only path ("/") canonicalizes to "" but is an
-    // explicit configured path, not a bare-origin absence: it must not widen
-    // to underPrefix("") admitting arbitrary paths on a canonical origin.
-    // Only a genuinely non-empty canonical prefix (or no configured path at
-    // all, handled by expectedOrigin===undefined) restricts/admits here.
+    // F-32: a bare-origin configured baseUrl (e.g. https://api.anthropic.com,
+    // whose pathname "/" strips to "") canonicalizes to "" and must admit
+    // the SDK-appended path at that exact origin: origin equality (canonical
+    // branch) or the env pin (env-pin branch, where this only restricts)
+    // still bounds the destination. Only an undefined canonical path fails
+    // closed; a non-empty prefix requires the request under it.
     const expectedPathAdmissible =
-      canonicalExpectedPath !== undefined && canonicalExpectedPath !== "" && expectedPath !== "";
+      canonicalExpectedPath !== undefined && (canonicalExpectedPath !== "" || expectedOrigin !== undefined);
     const envPinPathAdmissible =
       canonicalEnvPinPath !== undefined && (canonicalEnvPinPath !== "" || envPinPath === "" || envPinPath === "/");
     const underPrefix = (prefix: string): boolean =>
