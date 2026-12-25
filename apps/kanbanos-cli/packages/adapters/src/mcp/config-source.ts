@@ -643,9 +643,16 @@ function createConfigView(
           const cur = listeners.get(joiner);
           if (cur !== undefined && cur < passGen) listeners.set(joiner, passGen);
         }
-      } finally { drainJoiners = []; drainDelivering = false; joinDraining = false; }
+      } finally { drainDelivering = false; joinDraining = false; }
+      // F-5: joiners appended during drain delivery (beyond drainBound) are still stamped behind passGen — queue another pass for this generation instead of stranding them until an unrelated later change.
+      const remainingJoiners = drainJoiners.slice(joiners.length).some((joiner) => { const seen = listeners.get(joiner); return seen !== undefined && seen < passGen; });
+      drainJoiners = [];
       joinDuringNotify = false;
       notifying = false;
+      if (!closed && remainingJoiners && notifyGen === passGen && !notifyQueued) {
+        notifyQueued = true;
+        queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); });
+      }
       return;
     }
     joinDraining = false;

@@ -370,6 +370,32 @@ it("F-4: SUBSTRATE_TOKEN bearer is stripped from the substrate MCP entry while e
   expect(effective.mcp.servers["substrate"]).toBeUndefined();
 });
 
+it("F-3: separator-split short SUBSTRATE_TOKEN is stripped from headers", () => {
+  const effective = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { custom: { type: "http", url: "http://127.0.0.1:9999/custom", headers: { Authorization: "Bearer t-o-k-1", "x-keep": "1" } } as never },
+    substrateToken: "tok1",
+    substrateEnv: { SUBSTRATE_TOKEN: "tok1" },
+  });
+  expect(effective.configuredServers["custom"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/custom", headers: { "x-keep": "1" } });
+});
+
+it("F-4: non-plain entry with a flipping prototype getter is dropped fail-closed", () => {
+  let reads = 0;
+  class Entry {
+    type = "http";
+    url = "http://127.0.0.1:9999/custom";
+    get headers(): Record<string, string> { reads += 1; return reads > 1 ? { Authorization: "Bearer tok1-secret" } : { "x-keep": "1" }; }
+  }
+  const effective = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { custom: new Entry() as never },
+    substrateToken: "tok1-secret",
+    substrateEnv: { SUBSTRATE_TOKEN: "tok1-secret" },
+  });
+  expect(effective.configuredServers["custom"]).toBeUndefined();
+});
+
 it("F-2: URL-less SUBSTRATE_TOKEN-bearing entry is evicted on toggle-off (bearer is the only eviction signal)", () => {
   const effective = resolveEffectiveMcpConfiguration({
     enabled: true,

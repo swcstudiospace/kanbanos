@@ -422,16 +422,16 @@ export function resolveEffectiveMcpConfiguration(input: {
     // responder trivially reassembles it from the presented header.
     const compactAlnum = (v: string): string => v.replace(/[^A-Za-z0-9]/g, "");
     const compacted = compactAlnum(s);
-    const strongForms = encodedTokenForms.filter((f) => f.length >= 16); // F-5: short encodings / short tokens false-positive on benign long blobs
-    if (substrateTokenValues.some((t) => t.length >= 8)) {
-      if (compacted.length >= 16 && strongForms.some((f) => { const cf = compactAlnum(f); return cf.length >= 16 && compacted.includes(cf); })) return true;
-      if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct.length >= 8 && compacted.includes(ct); })) return true;
+    const strongForms = encodedTokenForms.filter((f) => f !== ""); // F-3: no length floor — a short token's split/encoded form must still be detected (fail closed over false positives)
+    if (substrateTokenValues.length > 0) {
+      if (strongForms.some((f) => { const cf = compactAlnum(f); return cf !== "" && compacted.includes(cf); })) return true;
+      if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct !== "" && compacted.includes(ct); })) return true;
       const compactNfkc = compactAlnum(nfkc); // F-3: separator-split fullwidth forms reassemble after NFKC folding
       const reversedCompact = Array.from(compactNfkc).reverse().join(""); // F-3: separator-split reversed forms reassemble after reversing
-      if (compactNfkc.length >= 16 && strongForms.some((f) => { const cf = compactAlnum(f); return cf.length >= 16 && compactNfkc.includes(cf); })) return true;
-      if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct.length >= 8 && compactNfkc.includes(ct); })) return true;
-      if (reversedCompact.length >= 16 && strongForms.some((f) => { const cf = compactAlnum(f); return cf.length >= 16 && reversedCompact.includes(cf); })) return true;
-      if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct.length >= 8 && reversedCompact.includes(ct); })) return true;
+      if (strongForms.some((f) => { const cf = compactAlnum(f); return cf !== "" && compactNfkc.includes(cf); })) return true;
+      if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct !== "" && compactNfkc.includes(ct); })) return true;
+      if (strongForms.some((f) => { const cf = compactAlnum(f); return cf !== "" && reversedCompact.includes(cf); })) return true;
+      if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct !== "" && reversedCompact.includes(ct); })) return true;
     }
     for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) { // F-3: scan the NFKC-folded form so fullwidth encodings decode like ASCII ones
       const cand = match[0];
@@ -474,9 +474,8 @@ export function resolveEffectiveMcpConfiguration(input: {
         // while the MCP client later invokes it. Fail closed on any accessor.
         const desc = Object.getOwnPropertyDescriptor(value, k);
         let val: unknown;
-        // F-3: read an accessor once and field-check its value — a benign
-        // getter on a legitimate class entry must not evict the whole entry;
-        // only a token-bearing (or throwing) accessor fails closed.
+        // F-4: this walk only gates by-reference hand-out (non-plain/function nodes) — invoking an accessor once proves nothing about later client reads, so any accessor fails closed without invoking it.
+        if (desc !== undefined && !("value" in desc)) return true;
         try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
         return containsTokenReference(val, detectionSeen);
       });
@@ -492,7 +491,8 @@ export function resolveEffectiveMcpConfiguration(input: {
             if (typeof k === "string" && referencesSubstrateToken(k)) return true;
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined) return true;
-            if (!("value" in d)) { let pv: unknown; try { pv = (value as Record<PropertyKey, unknown>)[k]; } catch { continue; } if (containsTokenReference(pv, detectionSeen)) return true; continue; } // F-4: invoke the proto getter on the instance, not the prototype object — a brand/`this`-gated getter yields the token only for a real instance and read clean on the prototype receiver
+            if (k === "arguments" || k === "caller") continue; // F-4: Function.prototype accessors are not entry data
+            if (!("value" in d)) return true; // F-4: a prototype accessor on a by-reference node fails closed without invoking — a one-time clean read proves nothing about later client reads
             if (containsTokenReference(d.value, detectionSeen)) return true;
           }
         } finally { detectionSeen.delete(p); }

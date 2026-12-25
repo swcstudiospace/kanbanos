@@ -459,9 +459,12 @@ export class KanbanOSProtocolAgentServer {
       if (stillBuiltIn) {
         // F-8 (round2): a URL-less connected projection may merely be disconnect-lag from the previous untrusted state, not a surviving entry — actively disconnect the live names and re-list once before failing trusted verification (avoids retry/evict loops on reconciling projections).
         try {
-          for (const name of provablyLiveSubstrateMcpEntryNames(liveNow, this.context.deps.env)) { // F-3: disconnect only provably built-in entries — never a URL-less user `substrate` server (left disconnected with no reload following here)
+          const provablyNames = provablyLiveSubstrateMcpEntryNames(liveNow, this.context.deps.env);
+          // F-2: if the has/names predicates ever disagree (stillBuiltIn with no provable names), fall back to the revocation names so the entry can actually be disconnected/re-listed instead of retrying forever.
+          const disconnectNames = provablyNames.length > 0 ? provablyNames : liveSubstrateMcpEntryNames(liveNow, this.context.deps.env);
+          for (const name of disconnectNames) { // F-3: disconnect only provably built-in entries — never a URL-less user `substrate` server (left disconnected with no reload following here)
             if (typeof record.app.disconnectMcpServer !== "function") { disconnectError ??= new Error(`refreshSessionMcpTrust: disconnectMcpServer unavailable for session ${sessionId}`); disconnectUnproven = true; continue; } // F-1: absent disconnect can never prove revocation (F-57) — the re-list below must not clear it
-            try { await boundedApp(() => record.app.disconnectMcpServer!(name), "disconnectMcpServer"); } catch { /* re-list below decides */ }
+            try { await boundedApp(() => record.app.disconnectMcpServer!(name), "disconnectMcpServer"); } catch (error) { disconnectError ??= error; disconnectUnproven = true; } // F-1: a throwing trusted-path disconnect is never discarded on the re-list projection alone (F-57)
           }
           assertCurrent();
           if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);

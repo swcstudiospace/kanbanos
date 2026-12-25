@@ -256,7 +256,10 @@ export function hasLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveE
  * 7410/bearer evidence. */
 export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveEnv): boolean {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return false;
+  // F-2: delegate to the same per-entry predicate as provablyLiveSubstrateMcpEntryNames so the has/names verdicts agree by construction for every shape (incl. URL-less projections, which both exclude).
   return Object.entries(live as Record<string, unknown>).some(([name, entry]) => {
+    void name;
+    if (isProvablyLiveSubstrateEntry(entry, hostEnv)) return true;
     if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
     // F-3: no `substrate`-key URL-less clause on the trusted path — a legitimate user-defined `substrate` server at a distinct URL has exactly that URL-less projection, so counting it would retry trusted refresh forever or disconnect the user's server. Only provable 7410/bearer evidence counts here (revocation via liveSubstrateMcpEntryNames keeps the substrate-key clause).
     // F-2: any-host 7410 (e.g. attacker.example:7410) is built-in for the

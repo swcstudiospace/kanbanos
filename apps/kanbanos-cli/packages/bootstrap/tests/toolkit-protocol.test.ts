@@ -88,6 +88,7 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(hasLiveSubstrateMcpEntry(unrelated)).toBe(false); // F-1: URL-less connected projection under an unrelated key proves no target (real projections omit URL/bearer for all servers)
     expect(hasLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true); // F-1: URL-less projection under `substrate` still counts for revocation (fail-closed)
     expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // F-3: trusted path requires provable 7410/bearer evidence — a user-defined `substrate` server at a distinct URL has exactly this URL-less projection
+    expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(provablyLiveSubstrateMcpEntryNames({ substrate: { status: "connected", transport: "http", toolCount: 3 } }).length > 0); // F-2: has/names predicates agree on the URL-less shape
     const mixed = { other: { status: "connected", transport: "http", toolCount: 1 }, substrate: { status: "connected", transport: "http", toolCount: 3 }, renamed: { type: "http", url: "http://127.0.0.1:7410/" } };
     expect(liveSubstrateMcpEntryNames(mixed)).toEqual(["substrate", "renamed"]); // F-1
     expect(provablyLiveSubstrateMcpEntryNames(mixed)).toEqual(["renamed"]); // F-3: URL-less `substrate` excluded from provably-live names
