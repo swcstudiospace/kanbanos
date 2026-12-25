@@ -1230,14 +1230,15 @@ export class SubstrateSessionRegistry {
 
   #hasCredential(record: SessionRecord): boolean {
     if (record.credentialRejected) return false;
-    // Presence authority is the hasCredential dep alone (see the deps
-    // contract: "Presence only; the value is read separately via credential
-    // at register time"). The register-time guard in #attachOnce still fails
-    // closed when the value itself is empty/absent, so a present-but-empty
-    // value cannot strand a session either. (Repair: a review-round change
-    // let a present credential() value override an explicit
-    // hasCredential() === false, inverting the documented precedence and
-    // breaking spec scenario 11.)
+    // 在场判定只以 hasCredential 依赖为准（见 deps 契约："Presence only; the
+    // value is read separately via credential at register time"）。
+    // F-3（review）：此前 F-44 让 credential() 有值时覆盖 hasCredential() === false，
+    // 颠倒了契约优先级并破坏 spec 场景 11（无凭据 → needs-credentials）。
+    // F-44 担心的"可用凭据被困在 needs-credentials"不会因此复现：生产接线
+    // （kanbanos-protocol-entrypoint，F-43）从同一 env 通道同时派生两者，不会分叉；
+    // needs-credentials 期间的重试轮询会重新读取在场判定；在场但值为空时，
+    // #attachOnce 的注册时守卫仍失败关闭并重试。回归见 substrate-session.test.ts
+    // 的 "F-3 (review)" 用例。
     if (this.#deps.hasCredential !== undefined) return this.#deps.hasCredential();
     const token = this.#credentialToken();
     return token !== undefined && token !== "";

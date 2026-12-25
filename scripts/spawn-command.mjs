@@ -992,21 +992,10 @@ export function resolveTrustedWindowsPnpmPath(
     // SystemRoot to pin the drive, a paired spoof (SystemDrive=D:,
     // ProgramFiles=D:\Program Files) must not make D:\Program Files trusted.
     const wr = resolveTrustedWindowsSystemRoot(env);
-    if (wr) return wr.slice(0, 2);
-    // F-57: for Program Files root purposes the drive is also pinned when
-    // SystemDrive and a canonical SystemRoot agree on it — a stale windir
-    // still naming the previous system drive (common in migrated/CI envs)
-    // does not veto the PF pin. The strict root above (System32, ComSpec,
-    // csc) still requires SystemRoot AND windir to agree (F-19); a
-    // SystemRoot on any other drive pins nothing here (paired-spoof case).
-    const sd = typeof env.SystemDrive === "string" ? env.SystemDrive.trim().toLowerCase() : "";
-    if (!/^[a-z]:$/.test(sd)) return null;
-    const rootN = normalizeWindowsAbsolutePath(env.SystemRoot);
-    if (!rootN || rootN.slice(0, 2) !== sd) return null;
-    const rootSegs = rootN.slice(3).split("\\").filter(Boolean);
-    return rootSegs.length === 1 && (rootSegs[0] === "windows" || rootSegs[0] === "winnt")
-      ? sd
-      : null;
+    // F-2（review）：Program Files 盘符与 System32/ComSpec/csc 使用同一严格佐证
+    // （F-19：SystemRoot 与 windir 一致，存在 SystemDrive 时还须同盘）。
+    // SystemDrive+SystemRoot 而 windir 不一致时仍只是调用方可控的一对变量，不固定盘符。
+    return wr ? wr.slice(0, 2) : null;
   })();
   if (systemDriveLetter) {
     addRoot(`${systemDriveLetter}\\Program Files`, 2, programFilesMaxExtra);

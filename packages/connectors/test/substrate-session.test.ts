@@ -184,6 +184,27 @@ describe("Substrate SessionStart hook (specs/phoenix-supervision.md U3b)", () =>
     expect(registry.getStatus("s1")?.state).toBe("attached");
   });
 
+  it("F-3 (review): explicit hasCredential() === false wins over a present credential() value; poll attaches once presence flips", async () => {
+    let present = false;
+    const probe = vi.fn(async () => true);
+    const register = vi.fn(async ({ sessionId }: { sessionId: string }) => ({ agentId: `agent:${sessionId}` }));
+    const { registry, scheduler } = setup({ hasCredential: () => present, credential: () => "test-token", probe, register });
+
+    expect(registry.handleSessionStart("s1").state).toBe("needs-credentials");
+    scheduler.flushNext(); // credential poll: presence still false, value ignored
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("needs-credentials");
+    expect(probe).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+    expect(scheduler.pendingDelays()).toHaveLength(1); // re-armed, not stranded
+
+    present = true; // presence flips with no notify: the poll alone attaches
+    scheduler.flushNext();
+    await settle();
+    expect(registry.getStatus("s1")?.state).toBe("attached");
+    expect(register).toHaveBeenCalledTimes(1);
+  });
+
   it("F-2: notifyCredentialAvailable with still no credential re-arms the retry poll", async () => {
     let credential = false;
     const { registry, scheduler } = setup({ hasCredential: () => credential, credential: () => (credential ? "test-token" : undefined) });

@@ -437,13 +437,27 @@ describe("trusted Windows pnpm path (F-11)", () => {
       ),
     ).toBe(false);
     // F-8/F-18 (round-2): Program Files on the actual (non-C) system drive
-    // is trusted only when a canonical SystemRoot pins that drive.
-    // SystemDrive+ProgramFiles agreeing alone (no SystemRoot) is a paired
-    // spoof and must not trust D:\Program Files.
+    // is trusted only when the corroborated root (SystemRoot AND windir
+    // agreeing, F-19) pins that drive. SystemDrive+ProgramFiles agreeing
+    // alone (no SystemRoot) is a paired spoof and must not trust D:\Program Files.
     expect(
       isTrustedWindowsPnpmPath(
         "D:\\Program Files\\nodejs\\pnpm.cmd",
         { ...env, SystemDrive: "D:", ProgramFiles: "D:\\Program Files" },
+        "C:\\Program Files\\nodejs\\node.exe",
+      ),
+    ).toBe(false);
+    // F-2 (review): SystemDrive + SystemRoot with a disagreeing windir is still
+    // an uncorroborated caller-controlled pair — it pins no Program Files drive.
+    expect(
+      isTrustedWindowsPnpmPath(
+        "D:\\Program Files\\nodejs\\pnpm.cmd",
+        {
+          ...env,
+          SystemDrive: "D:",
+          ProgramFiles: "D:\\Program Files",
+          SystemRoot: "D:\\Windows",
+        },
         "C:\\Program Files\\nodejs\\node.exe",
       ),
     ).toBe(false);
@@ -455,6 +469,7 @@ describe("trusted Windows pnpm path (F-11)", () => {
           SystemDrive: "D:",
           ProgramFiles: "D:\\Program Files",
           SystemRoot: "D:\\Windows",
+          windir: "D:\\Windows",
         },
         "C:\\Program Files\\nodejs\\node.exe",
       ),
