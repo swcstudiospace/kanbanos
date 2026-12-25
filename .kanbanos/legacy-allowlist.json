@@ -16,6 +16,7 @@
         "apps/kanbanos-cli/docs/design/v2/model/provider-endpoint-routing.md",
         "apps/kanbanos-cli/docs/plan/trajectory/mcs-dynamic-capability-projection-plan.md",
         "apps/kanbanos-cli/packages/adapters/src/auth/cli-oauth.ts",
+        "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts",
         "apps/kanbanos-cli/packages/adapters/src/plugins/marketplace.ts",
         "apps/kanbanos-cli/packages/adapters/tests/builtin-mcs-search-wire.test.ts",
         "apps/kanbanos-cli/packages/adapters/tests/marketplace-listing.test.ts",
@@ -163,7 +164,9 @@
       "reason": "Upstream attribution: this codebase derives from ZCode (Z.AI); notice required to be preserved.",
       "owner": "legal",
       "pattern": "^ZCode$",
-      "paths": ["LICENSE"]
+      "paths": [
+        "LICENSE"
+      ]
     },
     {
       "id": "realm-upstream-host-id",
@@ -171,7 +174,9 @@
       "reason": "docs/realm-upstream-requests.md UR-6 quotes agent-realm's HOST_IDS enum verbatim: zcode is an upstream host id in agent-realm src/core/policy.schema.json, not this product's brand. The upstream request (register a kanbanos host id) is meaningless without naming the existing enum value.",
       "owner": "Lane E: Realm client",
       "pattern": "^zcode$",
-      "paths": ["docs/realm-upstream-requests.md"]
+      "paths": [
+        "docs/realm-upstream-requests.md"
+      ]
     }
   ]
 }

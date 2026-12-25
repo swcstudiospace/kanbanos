@@ -191,9 +191,9 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
       credentialEntryResult(vertexFlow({ adcPath, project: "bad/project" }), NOW_MS),
     ).rejects.toThrow(/project is invalid/);
     for (const project of ["proj.", "proj-", "proj.:x", "proj:x-", "proj..x"]) {
-      await expect(
-        credentialEntryResult(vertexFlow({ adcPath, project }), NOW_MS),
-      ).rejects.toThrow(/project is invalid/);
+      await expect(credentialEntryResult(vertexFlow({ adcPath, project }), NOW_MS)).rejects.toThrow(
+        /project is invalid/,
+      );
     }
     await expect(
       credentialEntryResult(vertexFlow({ adcPath, location: "bad/location" }), NOW_MS),
@@ -236,28 +236,51 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
 
   it("rejects an unknown (syntactically valid) AWS region, including non-region mex-central-1", async () => {
     for (const region of ["xx-moon-1", "mex-central-1", "us east 1"]) {
-      expect(() => credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS)).toThrow(/region is invalid/);
+      expect(() => credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS)).toThrow(
+        /region is invalid/,
+      );
     }
   });
 
   it("F-28: rejects a malformed AWS accountId", async () => {
     for (const accountId of ["12345", "12345678901a", " 123456789012", "123456789012 "]) {
-      expect(() => credentialEntryResult(bedrockFlow({ ...validFields, accountId }), NOW_MS)).toThrow(/accountId is invalid/);
+      expect(() =>
+        credentialEntryResult(bedrockFlow({ ...validFields, accountId }), NOW_MS),
+      ).toThrow(/accountId is invalid/);
     }
   });
 
   it("rejects embedded whitespace in key material", async () => {
-    expect(() => credentialEntryResult(bedrockFlow({ ...validFields, accessKeyId: "AKIA EXAMPLE" }), NOW_MS)).toThrow(/accessKeyId is invalid/);
-    expect(() => credentialEntryResult(bedrockFlow({ ...validFields, secretAccessKey: "sec ret" }), NOW_MS)).toThrow(/secretAccessKey is invalid/);
-    expect(() => credentialEntryResult(bedrockFlow({ ...validFields, secretAccessKey: "sec\nret" }), NOW_MS)).toThrow(/secretAccessKey is invalid/);
-    expect(() => credentialEntryResult(bedrockFlow({ ...validFields, sessionToken: "tok en" }), NOW_MS)).toThrow(/sessionToken is invalid/);
+    expect(() =>
+      credentialEntryResult(bedrockFlow({ ...validFields, accessKeyId: "AKIA EXAMPLE" }), NOW_MS),
+    ).toThrow(/accessKeyId is invalid/);
+    expect(() =>
+      credentialEntryResult(bedrockFlow({ ...validFields, secretAccessKey: "sec ret" }), NOW_MS),
+    ).toThrow(/secretAccessKey is invalid/);
+    expect(() =>
+      credentialEntryResult(bedrockFlow({ ...validFields, secretAccessKey: "sec\nret" }), NOW_MS),
+    ).toThrow(/secretAccessKey is invalid/);
+    expect(() =>
+      credentialEntryResult(bedrockFlow({ ...validFields, sessionToken: "tok en" }), NOW_MS),
+    ).toThrow(/sessionToken is invalid/);
     for (const sessionToken of ["   ", "\t\n"]) {
-      expect(() => credentialEntryResult(bedrockFlow({ ...validFields, sessionToken }), NOW_MS)).toThrow(/sessionToken is invalid/);
+      expect(() =>
+        credentialEntryResult(bedrockFlow({ ...validFields, sessionToken }), NOW_MS),
+      ).toThrow(/sessionToken is invalid/);
     }
-    expect(() => credentialEntryResult(bedrockFlow({ ...validFields, accessKeyId: " AKIAEXAMPLE" }), NOW_MS)).toThrow(/accessKeyId is invalid/);
-    expect(() => credentialEntryResult(bedrockFlow({ ...validFields, secretAccessKey: "secretExample123 " }), NOW_MS)).toThrow(/secretAccessKey is invalid/);
+    expect(() =>
+      credentialEntryResult(bedrockFlow({ ...validFields, accessKeyId: " AKIAEXAMPLE" }), NOW_MS),
+    ).toThrow(/accessKeyId is invalid/);
+    expect(() =>
+      credentialEntryResult(
+        bedrockFlow({ ...validFields, secretAccessKey: "secretExample123 " }),
+        NOW_MS,
+      ),
+    ).toThrow(/secretAccessKey is invalid/);
     for (const region of [" us-east-1", "us-east-1 "]) {
-      expect(() => credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS)).toThrow(/region is invalid/);
+      expect(() => credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS)).toThrow(
+        /region is invalid/,
+      );
     }
   });
 });
@@ -284,10 +307,17 @@ describe("credentialEntryResult — sync back-compat (F-35)", () => {
     // F-35: invalid non-vertex input throws synchronously (pre-PR
     // contract) instead of returning a rejected Promise sync callers
     // never await; valid input is readable synchronously off the result.
-    expect(() => credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS)).toThrow(/region is invalid/);
-    expect(() => credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS)).toThrow(/region is invalid/);
     expect(() =>
-      credentialEntryResult(azureFlow({ apiKey: "bad key", tenantHost: "my-resource.openai.azure.com" }), NOW_MS),
+      credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS),
+    ).toThrow(/region is invalid/);
+    expect(() =>
+      credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS),
+    ).toThrow(/region is invalid/);
+    expect(() =>
+      credentialEntryResult(
+        azureFlow({ apiKey: "bad key", tenantHost: "my-resource.openai.azure.com" }),
+        NOW_MS,
+      ),
     ).toThrow(/apiKey is invalid/);
     const vertexAdcPath = await writeAdc(roots.tmp, "adc-hybrid.json", VALID_ADC);
     const vertexPending = credentialEntryResult(vertexFlow({ adcPath: vertexAdcPath }), NOW_MS);
@@ -350,21 +380,50 @@ describe("credentialEntryResult — azure validation", () => {
   });
 
   it("rejects the your-resource placeholder tenant host", async () => {
-    for (const tenantHost of ["your-resource.openai.azure.com", "your-resource.cognitiveservices.azure.cn", "https://your-resource.openai.azure.com"]) {
-      expect(() => credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS)).toThrow(/tenantHost must be a \*\.openai\.azure\.com resource host/);
+    for (const tenantHost of [
+      "your-resource.openai.azure.com",
+      "your-resource.cognitiveservices.azure.cn",
+      "https://your-resource.openai.azure.com",
+    ]) {
+      expect(() =>
+        credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS),
+      ).toThrow(/tenantHost must be a \*\.openai\.azure\.com resource host/);
     }
   });
 
   it("rejects non-Azure, APIM and non-https tenant hosts", async () => {
-    for (const tenantHost of ["evil.example.com", "my-resource.example.com", "my-apim.azure-api.net", "http://my-resource.openai.azure.com", "openai.azure.com", "my_resource.openai.azure.com", "-my-resource.openai.azure.com"]) {
-      expect(() => credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS)).toThrow(/tenantHost must be a \*\.openai\.azure\.com resource host/);
+    for (const tenantHost of [
+      "evil.example.com",
+      "my-resource.example.com",
+      "my-apim.azure-api.net",
+      "http://my-resource.openai.azure.com",
+      "openai.azure.com",
+      "my_resource.openai.azure.com",
+      "-my-resource.openai.azure.com",
+    ]) {
+      expect(() =>
+        credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS),
+      ).toThrow(/tenantHost must be a \*\.openai\.azure\.com resource host/);
     }
   });
 
   it("rejects whitespace in the apiKey", async () => {
-    for (const apiKey of ["azure key", "azure\nkey", "azure\tkey", " azure-key-123", "azure-key-123\r\n", "azure-key-\u00e9", "azure\u0080key", "azure\u007fkey"]) {
-      expect(() => credentialEntryResult(azureFlow({ ...validFields, apiKey }), NOW_MS)).toThrow(/apiKey is invalid/);
+    for (const apiKey of [
+      "azure key",
+      "azure\nkey",
+      "azure\tkey",
+      " azure-key-123",
+      "azure-key-123\r\n",
+      "azure-key-\u00e9",
+      "azure\u0080key",
+      "azure\u007fkey",
+    ]) {
+      expect(() => credentialEntryResult(azureFlow({ ...validFields, apiKey }), NOW_MS)).toThrow(
+        /apiKey is invalid/,
+      );
     }
-    expect(() => credentialEntryResult(azureFlow({ ...validFields, apiKey: "   " }), NOW_MS)).toThrow(/apiKey is required/);
+    expect(() =>
+      credentialEntryResult(azureFlow({ ...validFields, apiKey: "   " }), NOW_MS),
+    ).toThrow(/apiKey is required/);
   });
 });

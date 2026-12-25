@@ -242,7 +242,13 @@ export function credentialEntryResultSync(
     // invalid" only after ADC passes), defeating invalidAdc()'s purpose.
     const vertexProject = (flow.fields["project"] ?? "").trim();
     const vertexLocation = (flow.fields["location"] ?? "").trim();
-    if (vertexProject.length > 0 && (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:[.:][A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/.test(vertexProject) || vertexProject.includes(".."))) {
+    if (
+      vertexProject.length > 0 &&
+      (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:[.:][A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/.test(
+        vertexProject,
+      ) ||
+        vertexProject.includes(".."))
+    ) {
       throw new AuthError("invalid_credential", "project is invalid");
     }
     if (vertexLocation.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(vertexLocation)) {
@@ -438,7 +444,13 @@ export async function credentialEntryResultAsync(
   if ((flow.fields["adcPath"] ?? "") !== adcPath) invalidAdc();
   const vertexProject = (flow.fields["project"] ?? "").trim();
   const vertexLocation = (flow.fields["location"] ?? "").trim();
-  if (vertexProject.length > 0 && (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:[.:][A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/.test(vertexProject) || vertexProject.includes("..")))
+  if (
+    vertexProject.length > 0 &&
+    (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:[.:][A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/.test(
+      vertexProject,
+    ) ||
+      vertexProject.includes(".."))
+  )
     throw new AuthError("invalid_credential", "project is invalid");
   if (vertexLocation.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(vertexLocation))
     throw new AuthError("invalid_credential", "location is invalid");
