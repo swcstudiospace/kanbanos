@@ -1345,11 +1345,15 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // (like the real app lacking them), so `in` capability checks cannot
   // pass on a stub's mere existence; a direct `app.setModel?.()` still
   // reaches the cached stub and records on call.
-  const stubCache = new Map<string, () => undefined>();
+  const stubCache = new Map<string, () => Promise<undefined>>();
   const recordingStub = (prop: string) => {
     let stub = stubCache.get(prop);
     if (!stub) {
-      stub = () => { recordAccess(prop); return undefined; };
+      // F-16 (review round-3): async setters (setModel etc.) return a
+      // Promise on the real app — a stub returning bare undefined makes
+      // caller `.then(...)` throw an unrecorded TypeError instead of the
+      // recorded access. Return a resolved Promise (await-compatible).
+      stub = async () => { recordAccess(prop); };
       stubCache.set(prop, stub);
     }
     return stub;

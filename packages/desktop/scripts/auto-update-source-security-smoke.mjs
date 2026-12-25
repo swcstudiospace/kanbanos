@@ -102,7 +102,14 @@ const bodyOf = (name) => {
     if (
       ch === "/" &&
       (bodyStart >= 0 || parenDepth > 0) &&
-      (!/[A-Za-z0-9_$\])}]/.test(prevSignificant) || REGEX_KEYWORDS.has(wordBefore))
+      // F-20 (review round-3): `}` is excluded from the division class —
+      // a regex literal starting an expression statement after a block
+      // close (} /…/) was misread as division, and braces inside it then
+      // truncated the extracted body, letting doesNotMatch checks pass
+      // vacuously for the remainder. Division after a block-close `}` is
+      // not a valid operand position in the extracted functions (object
+      // literals there are parenthesised/member-accessed, prev is `)`/`.`).
+      (!/[A-Za-z0-9_$\])]/.test(prevSignificant) || REGEX_KEYWORDS.has(wordBefore))
     ) {
       mode = "regex";
       inClass = false;

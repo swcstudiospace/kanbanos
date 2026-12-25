@@ -134,7 +134,12 @@ try {
   // race between this re-check and exec inside runCommand remains (no
   // handle pinning without admin-protected tree); it narrows, not closes.
   const recheckedCsc = isTrustedCscCandidate(cscPath);
-  if (!recheckedCsc || recheckedCsc !== cscPath) {
+  // F-13 (review round-3): compare canonical spellings case-/slash-
+  // insensitively — isTrustedWindowsCscCandidate returns a lowercased
+  // realpath, so a mixed-case env-named candidate must not spuriously
+  // fail (or pass via a different 8.3/junction spelling) on spelling alone.
+  const canonicalSpelling = (p) => p.replace(/\//g, "\\").toLowerCase();
+  if (!recheckedCsc || canonicalSpelling(recheckedCsc) !== canonicalSpelling(cscPath)) {
     throw new Error(`browser-import helper: csc candidate ${cscPath} failed pre-spawn re-vet by isTrustedWindowsCscCandidate (possible TOCTOU path swap); refusing to spawn`);
   }
   if (createHash("sha256").update(readFileSync(recheckedCsc)).digest("hex") !== cscHash) {
@@ -164,6 +169,13 @@ try {
   // F-17: only runCommand's "failed with code N" is a compilation failure;
   // a coded raw spawn error (ENOENT etc. from a re-vet/spawn refusal) must
   // fall through to the trust diagnostic below, not read as compilation.
+  // F-14 (review round-3): a coded raw spawn error (runCommand rethrows
+  // result.error verbatim, e.g. ENOENT when csc.exe vanished) is a genuine
+  // spawn/build failure, not a trust refusal — classify by error.code
+  // before the message regexes so it is not masked as a re-check refusal.
+  if (typeof error?.code === "string" && error.code) {
+    throw new Error(`browser-import helper: csc compilation failed to spawn (${error.code}: ${msg})`, { cause: error });
+  }
   if (/failed with code \d+/.test(msg)) {
     throw new Error(`browser-import helper: csc compilation failed (${msg})`, { cause: error });
   }

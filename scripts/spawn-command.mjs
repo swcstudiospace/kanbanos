@@ -85,7 +85,10 @@ const windowsShellUnsafePattern = /[\u0000-\u0008\u000a-\u001f\u007f"`]/;
 // pairing `%PATH`+`x%`), and %% (for-loop). Benign pairs whose inner
 // text starts with a space/digit — `100% ... 50%`, two `%20` escapes —
 // are not variable expansions and pass.
-const hasWindowsShellExpansion = (value, joinedLine = false) => {
+// F-17 (review round-3): the former joinedLine parameter was dead (both
+// branches applied one rule) — removed; per-arg and joined-line checks
+// share this single contract.
+const hasWindowsShellExpansion = (value) => {
   // F-13: batched positional modifiers (%~dp0, %~f1, %~n0...) — ~ then
   // optional modifier letters then digit/* — expand batch-style on the
   // joined cmd line just like %1..%9, so reject them too.
@@ -98,7 +101,11 @@ const hasWindowsShellExpansion = (value, joinedLine = false) => {
   // not a digit); %20-style percent-escapes (%<digit><digit>...) are the
   // documented URL-escape carve-out and pass this check (paired forms are
   // still scanned below under the general all-digit/digit+letter rules).
-  if (/(?<!%)%(?:[0-9](?![0-9])|\*|~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
+  // F-17 (review round-3): the ~ forms keep no (?<!%) guard — in %%~dp0
+  // the second % (preceded by %) still introduces a batch modifier
+  // expansion, so match %~... anywhere; %<digit>/%* keep the guard so
+  // "100%%5" stays literal.
+  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*])/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -203,7 +210,7 @@ export function quoteArgsForWindowsShell(args, options = {}) {
   // cmd.exe expands %...% inside quotes too, so `%foo "a % b" bar%`
   // pairs across the quoted segment on a real cmd.exe line. Stripping
   // quoted fragments under-detected exactly that cross-arg pairing.
-  if (hasWindowsShellExpansion(quotedArgs.join(" "), true)) {
+  if (hasWindowsShellExpansion(quotedArgs.join(" "))) {
     throw new Error(
       `refusing to quote arguments forming a paired %VAR% cmd expansion on the joined command line for cmd.exe: ${JSON.stringify(quotedArgs)}`,
     );
@@ -1084,7 +1091,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     const matchesNormalized =
       resolvedTarget.replace(/\//g, "\\").toLowerCase() ===
       normalizedCommand.replace(/\//g, "\\").toLowerCase();
-    if (!matchesNormalized && !resolved.shell && !resolved.direct)
+    // F-18 (review round-3): unlike the plain spelling (where a trusted
+    // junction/where resolution is the trust proof), a trailing-dot/space
+    // spelling must string-equal its normalized form — accepting any
+    // direct/shell junction target here let `pnpm.exe.` spawn a target
+    // the caller never literally named, widening the fail-closed intent.
+    if (!matchesNormalized)
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
@@ -1593,7 +1605,7 @@ function resolveWindowsSpawnForRunCommand(command, options) {
 // and substitute the executable. Per-token checks cannot see that pairing;
 // re-check the whole joined line on every shell spawn.
 export function assertNoJoinedWindowsShellExpansion(tokens) {
-  if (hasWindowsShellExpansion(tokens.join(" "), true)) {
+  if (hasWindowsShellExpansion(tokens.join(" "))) {
     throw new Error(
       `refusing Windows shell spawn forming a paired %VAR% cmd expansion across command+args on the joined line: ${JSON.stringify(tokens)}`,
     );

@@ -150,6 +150,13 @@ describe("process provider registry runtime", () => {
       // 收尾再有界轮询等快照追平最后一次落盘写入后才做 getProvider 断言——
       // “>= 任一新 revision”会放行快照尚未反映盘上最新写入的过期快照。
       const initialRevision = builtin.revision as number;
+      // F-15 (review round-3): the retry guarantee "incrementing revision
+      // ensures new content" only holds for safe integers — at/above 2^53
+      // `+1` is lost (2^53+1===2^53), the rewrite is byte-identical and the
+      // watcher may legitimately coalesce it, and String(number) would not
+      // round-trip the snapshot's digit string. Fail loudly here instead
+      // of silently defeating the retry (and the exact-string comparisons).
+      expect(Number.isSafeInteger(initialRevision), `initial revision must be a safe integer, got ${initialRevision}`).toBe(true);
       let observed = false;
       let attempts = 0;
       // F-19 (review): count writes actually issued — `attempts` diverges

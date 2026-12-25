@@ -31,6 +31,22 @@ import { _electron } from "playwright-core";
 // AppImage on Linux, NSIS on win32.
 // Other platforms have no AppImage/NSIS packaging and fail loud (exit 1,
 // no platform evidence); standalone --appimage/--nsis stay fail-loud.
+// F-21 (review round-3): --platform-leg-if-capable is the headline leg
+// (package.json test:auto-update-source-security-smoke): it runs the
+// AppImage/NSIS leg where the host supports one and SKIPs (exit 0, no
+// platform evidence claimed) elsewhere, so existing macOS CI invoking
+// the headline command keeps passing via :generic-equivalent evidence
+// instead of breaking. Standalone --platform-leg stays fail-loud (exit 1).
+if (process.argv.includes("--platform-leg-if-capable")) {
+  if (process.platform === "linux") process.argv.push("--appimage");
+  else if (process.platform === "win32") process.argv.push("--nsis");
+  else {
+    console.log(
+      `SKIP auto-update-source-security-behavioral-smoke (platform-leg-if-capable): no AppImage/NSIS leg on ${process.platform} — no platform evidence on this host; use the :generic script on this host and a linux/win32 runner (or standalone :appimage/:nsis) for platform evidence`,
+    );
+    process.exit(0);
+  }
+}
 if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
@@ -466,21 +482,30 @@ try {
   // download() to the original executor with the URL rewritten to the
   // local fixture (recording the request first), keeping the real
   // transport/hash handling of the original executor.
+  // F-19 (review round-3): only recognised GitHub wire shapes route to a
+  // fixture endpoint; anything else (e.g. a missing-asset download URL)
+  // is rejected instead of being masked as 200 + latest-gh.yml body.
+  const ghLocalPath = (u) => u.includes('api.github.com') ? '/__api__-gh' : u.includes('.AppImage') ? '/KanbanOS-3.19.9.AppImage' : /\/latest[^/]*\.yml$/.test(u) ? '/latest-gh.yml' : null;
   const ghExecutor = Object.create(ghOrigExecutor ?? {});
   ghExecutor.request = (options) => new Promise((resolveReq, rejectReq) => {
     const rawUrl = String(options?.href ?? options?.url ?? ((options?.host ?? '') + (options?.path ?? '')) ?? '');
     ghRequests.push({ url: rawUrl, headers: { ...(options?.headers ?? {}) } });
     // F-13: route to the distinct-version (3.19.9) endpoints so this leg
     // cannot reuse the 3.19.1 package cached by earlier legs.
-    const localPath = rawUrl.includes('api.github.com') ? '/__api__-gh' : rawUrl.includes('.AppImage') ? '/KanbanOS-3.19.9.AppImage' : '/latest-gh.yml';
-    const req = httpGet(feedUrl.replace(/\/$/, '') + localPath, { headers: options?.headers ?? {} }, (resp) => { resp.statusCode = 200; resolveReq(resp); });
+    const localPath = ghLocalPath(rawUrl);
+    if (!localPath) { rejectReq(new Error(`unexpected packaged GitHub wire URL: ${rawUrl}`)); return; }
+    // F-19 (review round-3): preserve the fixture status — a >=400 local
+    // response rejects instead of being forced to 200, which masked
+    // download/hash mismatches when a real GitHub asset was missing.
+    const req = httpGet(feedUrl.replace(/\/$/, '') + localPath, { headers: options?.headers ?? {} }, (resp) => { const sc = resp.statusCode ?? 0; if (sc >= 400) { resp.resume(); rejectReq(new Error(`fixture ${localPath} responded ${sc} for ${rawUrl}`)); return; } resolveReq(resp); });
     req.on('error', rejectReq);
   });
   if (typeof ghOrigExecutor?.download === 'function') {
     ghExecutor.download = (url, destination, downloadOptions) => {
       const rawUrl = String(url?.href ?? url ?? '');
       ghRequests.push({ url: rawUrl, headers: { ...(ghOrigExecutor.requestHeaders ?? {}), ...(downloadOptions?.headers ?? downloadOptions?.requestHeaders ?? {}) } });
-      const localPath = rawUrl.includes('api.github.com') ? '/__api__-gh' : rawUrl.includes('.AppImage') ? '/KanbanOS-3.19.9.AppImage' : '/latest-gh.yml';
+      const localPath = ghLocalPath(rawUrl);
+      if (!localPath) throw new Error(`unexpected packaged GitHub wire URL: ${rawUrl}`);
       return ghOrigExecutor.download(new URL(feedUrl.replace(/\/$/, '') + localPath), destination, downloadOptions);
     };
   }

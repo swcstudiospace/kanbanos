@@ -116,7 +116,7 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteArgsForWindowsShell(["%20%PATH%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%a/b%"])).toThrow();
     // F-15: batch positionals reject even as the sole % on the line.
-    for (const bad of ["%1", "%9", "%*", "x%2y", "%~1", "%~dp0", "%~f1", "%~n0", "x%~dp0y"]) {
+    for (const bad of ["%1", "%9", "%*", "x%2y", "%~1", "%~dp0", "%~f1", "%~n0", "x%~dp0y", "%%~dp0"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     for (const bad of [
