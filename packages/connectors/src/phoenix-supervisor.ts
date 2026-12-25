@@ -74,9 +74,9 @@ export class BearerHandle {
     return new BearerHandle(null);
   }
 
-  /** Whether a token is currently held. */
+  /** Whether a usable token is currently held. Redacted snapshots never report present: they hold no authorizing material, so present() must agree with authorizationHeader() (F-6). */
   present(): boolean {
-    return this.#token !== null;
+    return !this.#redacted && this.#token !== null && this.#token !== "";
   }
 
   /** `Authorization` header value for the supervisor's own loopback calls, or null when revoked. */
@@ -320,6 +320,13 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, sc
     if (bearer !== "") {
       const haystacks = forms.map((f) => f.toLowerCase());
       if (lowerWindows.some((w) => haystacks.some((h) => h.includes(w)))) reject();
+      // F-5: single-dash combined flags (-x<fragment>) hide bearer material below the 12-char window in the same argv token — screen those tokens with 8-char windows of the bearer/encoded forms (scoped to single-dash args so benign long hash args are unaffected).
+      if (/^\s*-[^-\s]/.test(decoded) && bearer.length >= 8) {
+        const flagHaystacks = [decoded.toLowerCase(), decoded.replace(/[^a-z0-9]/gi, "").toLowerCase()];
+        const pooller8: string[] = [];
+        for (const source of [bearer, ...encoded]) { const a = source.replace(/[^a-z0-9]/gi, "").toLowerCase(); for (let i = 0; i + 8 <= a.length; i += 1) pooller8.push(a.slice(i, i + 8)); }
+        if (pooller8.some((w) => flagHaystacks.some((h) => h.includes(w)))) reject();
+      }
     }
     if (screenMarkers && /^[a-z0-9_-]*(bearer|token|authorization|secret|credential)[a-z0-9_-]*\s*=/i.test(decoded)) reject();
     for (const needle of [...fragments, ...encoded]) {

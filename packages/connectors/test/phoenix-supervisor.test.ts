@@ -199,7 +199,7 @@ describe("PhoenixSupervisor", () => {
       expect(launch).toMatchObject({ port: preferred, tokenLength: 43 });
       expect(JSON.stringify(health)).not.toContain(launch!.tokenHash);
       expect(JSON.stringify(supervisor.status())).not.toContain(launch!.tokenHash);
-      expect(supervisor.record().bearer.present()).toBe(true);
+      expect(supervisor.record().bearer.present()).toBe(false); // F-6: record() hands out a redacted snapshot — present() must agree with authorizationHeader() (null), never report a usable bearer
       expect(supervisor.toolState()).toEqual({ state: "ready" });
     } finally {
       await supervisor.stop();

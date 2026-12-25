@@ -28,11 +28,12 @@ export interface SteeringSenderRegistry {
 
 /** Fixed-length digest compare: leaks neither token length nor content via timing. */
 function tokenMatches(actual: string | undefined, expected: string | undefined): boolean {
-  if (actual === undefined || actual === "" || expected === undefined || expected === "") return false;
-  return timingSafeEqual(
-    createHash("sha256").update(actual).digest(),
-    createHash("sha256").update(expected).digest(),
+  // F-8: always hash and compare both sides (empty/missing coerced to "") so emptiness is not leaked by an early return skipping the hashing work; the non-empty requirement is applied to the compare result.
+  const matched = timingSafeEqual(
+    createHash("sha256").update(actual ?? "").digest(),
+    createHash("sha256").update(expected ?? "").digest(),
   );
+  return matched && actual !== undefined && actual !== "" && expected !== undefined && expected !== "";
 }
 
 /**

@@ -85,13 +85,13 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
   });
   it("F-4: URL-less connected projection under an unrelated key is not a live substrate entry; under 'substrate' it is", () => {
     const unrelated = { other: { status: "connected", transport: "http", toolCount: 3 } };
-    expect(hasLiveSubstrateMcpEntry(unrelated)).toBe(false); // F-1: URL-less connected projection under an unrelated key proves no target (real projections omit URL/bearer for all servers)
+    expect(hasLiveSubstrateMcpEntry(unrelated)).toBe(true); // F-7: URL-less connected projection under any key fails revocation proof fail-closed (a renamed pooled entry is indistinguishable from an unrelated server in this projection)
     expect(hasLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true); // F-1: URL-less projection under `substrate` still counts for revocation (fail-closed)
-    expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // F-3: trusted path requires provable 7410/bearer evidence — a user-defined `substrate` server at a distinct URL has exactly this URL-less projection
+    expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true); // F-2: trusted path aligns with revocation — URL-less connected projection under `substrate` counts live
     expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(provablyLiveSubstrateMcpEntryNames({ substrate: { status: "connected", transport: "http", toolCount: 3 } }).length > 0); // F-2: has/names predicates agree on the URL-less shape
     const mixed = { other: { status: "connected", transport: "http", toolCount: 1 }, substrate: { status: "connected", transport: "http", toolCount: 3 }, renamed: { type: "http", url: "http://127.0.0.1:7410/" } };
-    expect(liveSubstrateMcpEntryNames(mixed)).toEqual(["substrate", "renamed"]); // F-1
-    expect(provablyLiveSubstrateMcpEntryNames(mixed)).toEqual(["renamed"]); // F-3: URL-less `substrate` excluded from provably-live names
+    expect(liveSubstrateMcpEntryNames(mixed)).toEqual(["other", "substrate", "renamed"]); // F-7: any-key URL-less connected counts for revocation discovery
+    expect(provablyLiveSubstrateMcpEntryNames(mixed)).toEqual(["substrate", "renamed"]); // F-2: URL-less `substrate` now included in provably-live names (so verifyTrustedLive disconnects/re-lists it)
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // URL-less projection under any other key proves no target
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/" } })).toBe(true); // F-4: trusted path counts any-host 7410 as substrate-live (config-level removal treats any host as built-in; the host may resolve to loopback)
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/", status: "disconnected" } })).toBe(false); // F-2: terminal status proves unreachable
@@ -346,7 +346,7 @@ describe("refreshSessionMcpTrust trusted reload (F-1)", () => {
   });
 
   it("F-3/F-8: URL-less connected projection under `substrate` (the real pooled projection) fails the trusted reload until absent; a callable 7410 entry still retries; a renamed URL-less unrelated server does not fail", async () => {
-    await expect(trustedServer({ substrate: { status: "connected", transport: "http", toolCount: 3 } }).refreshSessionMcpTrust("s1")).resolves.toBeUndefined(); // F-3: URL-less user `substrate` server (distinct URL) must not fail trusted refresh or be disconnected
+    await expect(trustedServer({ substrate: { status: "connected", transport: "http", toolCount: 3 } }).refreshSessionMcpTrust("s1")).resolves.toBeUndefined(); // F-2: URL-less `substrate` counts live on trusted path, so verifyTrustedLive disconnects it and re-lists absent (trustedServer fake disconnect removes it) before succeeding
     await expect(trustedServer({ renamed: { status: "connected", transport: "http", toolCount: 3 } }).refreshSessionMcpTrust("s1")).resolves.toBeUndefined();
     const callable = Object.assign(() => undefined, { type: "http", url: "http://127.0.0.1:7410/" });
     await expect(trustedServer({ renamed: callable }).refreshSessionMcpTrust("s1")).rejects.toThrow(/still live after trusted reload/);

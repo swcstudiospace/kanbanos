@@ -440,7 +440,7 @@ export function resolveEffectiveMcpConfiguration(input: {
         if (slice.length < 8) continue;
         try {
           const dec = Buffer.from(slice, "base64url").toString("utf8");
-          if ((substrateTokenValues.some((t) => t.length >= 8 && dec.includes(t)) || encodedTokenForms.some((f) => f.length >= 16 && dec.includes(f)) || expansionReferenced(dec))) return true; // F-5: decoded short-token substring alone is a false positive
+          if ((substrateTokenValues.some((t) => t !== "" && dec.includes(t)) || encodedTokenForms.some((f) => f !== "" && dec.includes(f)) || expansionReferenced(dec))) return true; // F-3: no length floor — a short token base64-wrapped with a 1-2 byte prefix decodes to text containing the token and must fail closed, not be skipped for being short
         } catch { /* ignore */ }
       }
     }
@@ -562,7 +562,7 @@ export function resolveEffectiveMcpConfiguration(input: {
           if (key === "length" || (typeof key === "string" && /^(0|[1-9]\d*)$/.test(key))) continue;
           if (typeof key === "string" && referencesSubstrateToken(key, inCredentialMap || /(?:bearer|auth|token|credential|secret|^env$|^headers$)/i.test(key))) { changed = true; lost = true; continue; }
           const desc = Object.getOwnPropertyDescriptor(value, key);
-          if (desc !== undefined && !("value" in desc)) changed = true;
+          if (desc !== undefined && !("value" in desc)) { changed = true; lost = true; continue; } // F-4: accessor extra keys fail closed without invoking, matching the plain-object branch
           let val: unknown;
           try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
           const r = scrubValue(val, seen, inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(key)));
@@ -610,7 +610,7 @@ export function resolveEffectiveMcpConfiguration(input: {
         // scrubbed copy (the copy carries a data prop, so a later token-
         // yielding getter on the source is never invoked by the client);
         // a throwing getter still drops fail-closed in the read below.
-        if (desc !== undefined && !("value" in desc)) changed = true; // F-5: materialize the accessor via the single read below into the scrubbed copy (never dropped wholesale, never re-invoked by the client)
+        if (desc !== undefined && !("value" in desc)) { changed = true; lost = true; continue; } // F-4: fail closed on accessors exactly like containsTokenReference for non-plain nodes — never invoke-and-materialize a one-time clean getter read (TOCTOU: the same getter can yield the token on a later client read)
         let val: unknown;
         try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
         const childInCredential = inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(key));

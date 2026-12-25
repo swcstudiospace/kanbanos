@@ -645,7 +645,7 @@ function createConfigView(
         }
       } finally { drainDelivering = false; joinDraining = false; }
       // F-5: joiners appended during drain delivery (beyond drainBound) are still stamped behind passGen — queue another pass for this generation instead of stranding them until an unrelated later change.
-      const remainingJoiners = drainJoiners.slice(joiners.length).some((joiner) => { const seen = listeners.get(joiner); return seen !== undefined && seen < passGen; });
+      const remainingJoiners = drainJoiners.slice(drainBound).some((joiner) => { const seen = listeners.get(joiner); return seen !== undefined && seen < passGen; }); // F-1: joiners alias drainJoiners, so slice at drainBound (not joiners.length) or joiners appended during delivery are always missed and discarded below
       drainJoiners = [];
       joinDuringNotify = false;
       notifying = false;

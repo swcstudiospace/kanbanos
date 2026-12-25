@@ -259,8 +259,9 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
         // F-2: invoke a getter exactly once and materialize its value;
         // a throwing getter is caught below and preserved as a throwing
         // accessor on the copy so downstream fails closed to last-good.
-        const rawValue = "value" in desc ? desc.value : (value as unknown as Record<PropertyKey, unknown>)[k];
-        if (!("value" in desc)) { nonPlain = true; entry.nonPlain = true; }
+        // F-4: never invoke/materialize an accessor into a clean-looking data property — preserve it as an accessor (flagged nonPlain) so downstream scrub fails closed on it exactly like containsTokenReference does for non-plain nodes, instead of trusting a one-time clean getter read that masks a later token-yielding flip from the memo fingerprint.
+        if (!("value" in desc)) { nonPlain = true; entry.nonPlain = true; Object.defineProperty(out, k, { get: desc.get, set: desc.set, enumerable: desc.enumerable ?? true, configurable: true }); continue; }
+        const rawValue = desc.value;
         const r = snapshotCallerInput(rawValue, seen);
         Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
         nonPlain ||= r.nonPlain;
