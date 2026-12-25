@@ -197,7 +197,9 @@ function has7410OrSubstrateBearer(entry: unknown, hostEnv?: SubstrateLiveEnv, se
         const cred = credential || (typeof k === "string" && CRED_KEY_RE.test(k));
         if (cred && typeof k === "string" && /substrate_token/i.test(k)) return true;
         let val: unknown;
-        try { val = (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
+        const fd = Object.getOwnPropertyDescriptor(value, k);
+        if (fd !== undefined && !("value" in fd)) return true; // F-9: accessor — fail closed without invoking
+        try { val = fd !== undefined && "value" in fd ? fd.value : (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
         return visit(val, cred, visited);
       });
     } finally { visited.delete(value); }
@@ -262,12 +264,12 @@ export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: Substr
     // nothing); terminal statuses prove unreachable, as in
     // isProvablyLiveSubstrateMcpEntry.
     try {
-      if (typeof entry === "string") return urlTargetsLoopback7410(entry.replace(/\u0000/g, "")); // F-8 (round2): trusted path counts only loopback-7410 as substrate-live; a distinct any-host 7410 user entry must not fail trusted verification forever
+      if (typeof entry === "string") return urlTargets7410(entry.replace(/\u0000/g, "")); // F-8 (round2): trusted path counts only loopback-7410 as substrate-live; a distinct any-host 7410 user entry must not fail trusted verification forever
       if (entry === null || typeof entry !== "object") return false;
       const rec = entry as Record<string, unknown>;
       const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
       if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-      return entryUrls(rec).some(urlTargetsLoopback7410); // F-8 (round2): loopback-only for trusted verification (config-level removal stays any-host fail-closed)
+      return entryUrls(rec).some(urlTargets7410); // F-4: any-host 7410 counts on the trusted path, matching config-level removal
     } catch { return true; } // F-39: unreadable entry fail-closes to still-live
   });
 }

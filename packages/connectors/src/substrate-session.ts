@@ -284,7 +284,7 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
   const fp = fingerprint?.trim() ?? "";
   if (fp === "") return null;
   try {
-    if (fp.includes("BEGIN")) return createPublicKey(fp);
+    if (fp.includes("BEGIN")) { const k = createPublicKey(fp); return isEd25519PublicKey(k) ? k : null; } // F-2: PEM pins must be Ed25519 keys too
     const prefix = /^(raw|spki|sha256):/i.exec(fp)?.[1]?.toLowerCase();
     if (prefix === "sha256") return null; // hash-only pin: handled via presented key in verifyAttestation
     if (prefix === undefined) {
@@ -301,7 +301,7 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
       return createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
     }
     const der = /^[0-9a-fA-F]+$/.test(body) && body.length % 2 === 0 ? Buffer.from(body, "hex") : Buffer.from(body, "base64url");
-    return createPublicKey({ key: der, format: "der", type: "spki" });
+    const k = createPublicKey({ key: der, format: "der", type: "spki" }); return isEd25519PublicKey(k) ? k : null; // F-2: SPKI pins must be Ed25519 too
   } catch { return null; }
 }
 function expectedEndpointOf(parsed: URL): string {
@@ -324,12 +324,11 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // only when its SHA-256 (raw/SPKI both tried) equals the pin, then verify
   // the signature with that bound key.
   const fpTrim = fingerprint?.trim() ?? "";
-  // F-5: a bare 64-hex pin is ambiguous (raw key vs SPKI SHA-256 hex) —
-  // pinnedEd25519Key already tries the raw interpretation; also try the
-  // hash interpretation so an operator provisioning the natural bare-hex
-  // SPKI fingerprint (no `sha256:` prefix) does not fail every attestation.
-  // Trust still requires the presented key's SPKI digest to equal the pin.
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1] ?? (/^[0-9a-fA-F]{64}$/.test(fpTrim) ? fpTrim : undefined); // F-2: bare 64-hex is also tried as an SPKI SHA-256 hash pin (see F-5 comment above)
+  // F-2: a bare 64-hex pin is a raw Ed25519 key ONLY (pinnedEd25519Key
+  // above) — never also an SPKI SHA-256 hash pin. The hash form requires
+  // the explicit `sha256:` prefix, the single normative fingerprint form;
+  // dual interpretation would accept a key under an unintended meaning.
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
@@ -1390,6 +1389,7 @@ export class SubstrateSessionRegistry {
     // decoupled hasCredential/credential deps) fails closed instead of tokenless register.
     // F-2: the token also feeds the probe's HMAC responder proof (never the bearer itself).
     const registerToken = this.#credentialToken();
+    const serverKeyFingerprint = this.#deps.serverKeyFingerprint?.(); // F-8: single read — probe and register attest with the same pin/token (a flipping getter must not desync them)
     // F-44: empty/absent token at register time is needs-credentials regardless
     // of the injected probe (the default probe also returns false for it,
     // which previously misclassified this as offline).
@@ -1405,7 +1405,7 @@ export class SubstrateSessionRegistry {
     }
     let reachable: boolean;
     try {
-      reachable = await this.#probe(url, SUBSTRATE_PROBE_TIMEOUT_MS, registerToken, this.#deps.serverKeyFingerprint?.());
+      reachable = await this.#probe(url, SUBSTRATE_PROBE_TIMEOUT_MS, registerToken, serverKeyFingerprint);
     } catch {
       reachable = false;
     }
@@ -1460,7 +1460,7 @@ export class SubstrateSessionRegistry {
         token: registerToken,
         timeoutMs: SUBSTRATE_REGISTER_TIMEOUT_MS,
         ...(steeringTokenToSend === undefined ? {} : { steeringToken: steeringTokenToSend }),
-        ...(this.#deps.serverKeyFingerprint?.() === undefined ? {} : { serverKeyFingerprint: this.#deps.serverKeyFingerprint() }),
+        ...(serverKeyFingerprint === undefined ? {} : { serverKeyFingerprint }), // F-8: same single read as the probe above
       });
       if (stale()) { this.#handleStaleReverify(record, generation); return; }
       // F-85: an identical re-registration keeps the existing steering token and

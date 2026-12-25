@@ -625,10 +625,9 @@ function createConfigView(
       // F-3: deliver synchronously to listeners that joined during the drain
       // pass so they are not stranded behind passGen with no pass queued.
       const joiners = drainJoiners;
-      drainJoiners = [];
       drainDelivering = true;
       try {
-        for (const joiner of joiners) {
+        for (let ji = 0; ji < joiners.length; ji += 1) { const joiner = joiners[ji]!; // F-6: index loop over the live array — joiners appended during delivery are delivered in this generation too
           if (closed || notifyGen !== passGen) break; // a newer queued pass covers remaining joiners
           const seen = listeners.get(joiner);
           if (seen === undefined || seen >= passGen) continue;
@@ -636,7 +635,7 @@ function createConfigView(
           const cur = listeners.get(joiner);
           if (cur !== undefined && cur < passGen) listeners.set(joiner, passGen);
         }
-      } finally { drainDelivering = false; joinDraining = false; }
+      } finally { drainJoiners = []; drainDelivering = false; joinDraining = false; }
       joinDuringNotify = false;
       notifying = false;
       return;
@@ -959,8 +958,7 @@ function createConfigView(
       if (closed) return () => {};
       // F-8: stamp with notifyGen-1 when a notification is already queued, so a listener subscribing between the change and the queued microtask is still notified of that pending change instead of being permanently skipped.
       if (notifying) joinDuringNotify = true;
-      if (joinDraining && drainDelivering) listeners.set(listener, notifyGen); // F-3: terminal bound exhausted — stamp seen, no further pass
-      else if (joinDraining) { listeners.set(listener, notifyGen - 1); drainJoiners.push(listener); } // F-3: collected for synchronous drain delivery after the terminal pass
+      if (joinDraining) { listeners.set(listener, notifyGen - 1); drainJoiners.push(listener); } // F-6: joiners during drain delivery too — stamped behind and delivered by the drain loop, never stamped seen
       else listeners.set(listener, notifyQueued || notifying ? notifyGen - 1 : notifyGen); // F-5: subscribing during notification must not be stamped at the in-flight generation
       return () => {
         listeners.delete(listener);

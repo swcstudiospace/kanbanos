@@ -38,7 +38,17 @@ function readField(
   key: PropertyKey,
 ): { threw: boolean; value: unknown } {
   try {
-    return { threw: false, value: obj[key] };
+    // F-9: never invoke accessors — a flipping getter (clean now, token
+    // later on the by-reference entry) must fail closed here, since the
+    // entry may be handed out by reference after a clean verdict.
+    for (let o: object | null = obj; o !== null; o = Object.getPrototypeOf(o)) {
+      const d = Object.getOwnPropertyDescriptor(o, key);
+      if (d !== undefined) {
+        if (!("value" in d)) return { threw: true, value: undefined };
+        return { threw: false, value: d.value };
+      }
+    }
+    return { threw: false, value: undefined };
   } catch {
     return { threw: true, value: undefined };
   }
@@ -237,8 +247,10 @@ function isSubstrateBearer(
           )
             return true;
           let val: unknown;
+          const fd = Object.getOwnPropertyDescriptor(value, k);
+          if (fd !== undefined && !("value" in fd)) return true; // F-9: accessor — fail closed without invoking (flipping getter TOCTOU)
           try {
-            val = (value as unknown as Record<PropertyKey, unknown>)[k];
+            val = fd !== undefined && "value" in fd ? fd.value : (value as unknown as Record<PropertyKey, unknown>)[k];
           } catch {
             return true;
           }
@@ -257,8 +269,10 @@ function isSubstrateBearer(
         )
           return true;
         let val: unknown;
+        const fd = Object.getOwnPropertyDescriptor(value, key);
+        if (fd !== undefined && !("value" in fd)) return true; // F-9: accessor — fail closed without invoking (flipping getter TOCTOU)
         try {
-          val = (value as Record<PropertyKey, unknown>)[key];
+          val = fd !== undefined && "value" in fd ? fd.value : (value as Record<PropertyKey, unknown>)[key];
         } catch {
           return true;
         }

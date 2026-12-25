@@ -455,8 +455,9 @@ export function resolveEffectiveMcpConfiguration(input: {
         // while the MCP client later invokes it. Fail closed on any accessor.
         const desc = Object.getOwnPropertyDescriptor(value, k);
         let val: unknown;
-        // F-5: never invoke caller getters — an accessor is TOCTOU-unsafe (clean now, token later on the by-reference instance), so fail closed without calling it.
-        if (desc !== undefined && !("value" in desc)) return true;
+        // F-3: read an accessor once and field-check its value — a benign
+        // getter on a legitimate class entry must not evict the whole entry;
+        // only a token-bearing (or throwing) accessor fails closed.
         try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
         return containsTokenReference(val, detectionSeen);
       });
@@ -471,7 +472,8 @@ export function resolveEffectiveMcpConfiguration(input: {
             if (k === "constructor") continue;
             if (typeof k === "string" && referencesSubstrateToken(k)) return true;
             const d = Object.getOwnPropertyDescriptor(p, k);
-            if (d === undefined || !("value" in d)) return true;
+            if (d === undefined) return true;
+            if (!("value" in d)) { let pv: unknown; try { pv = (p as Record<PropertyKey, unknown>)[k]; } catch { continue; } if (containsTokenReference(pv, detectionSeen)) return true; continue; } // F-3: benign proto getter keeps the entry; instance-level check in scrubValue decides token/throw
             if (containsTokenReference(d.value, detectionSeen)) return true;
           }
         } finally { detectionSeen.delete(p); }
@@ -499,7 +501,8 @@ export function resolveEffectiveMcpConfiguration(input: {
             if (k === "constructor") continue;
             if (typeof k === "string" && referencesSubstrateToken(k)) return { keep: false, changed: true, lost: true };
             const d = Object.getOwnPropertyDescriptor(p, k);
-            if (d === undefined || !("value" in d)) return { keep: false, changed: true, lost: true }; // F-5: never invoke prototype getters — fail closed on any accessor without calling it
+            if (d === undefined) return { keep: false, changed: true, lost: true };
+            if (!("value" in d)) { let pv: unknown; try { pv = (p as Record<PropertyKey, unknown>)[k]; } catch { continue; } if (containsTokenReference(pv, new Set())) return { keep: false, changed: true, lost: true }; continue; } // F-3: benign proto getter keeps the callable; token-bearing drops
             // Prototype data is reachable by clients via constructed instances:
             // check it fail-closed like the non-plain instance branch, or a
             // literal/expansion token reference in fn.prototype data survives
@@ -551,8 +554,9 @@ export function resolveEffectiveMcpConfiguration(input: {
           for (const k of Reflect.ownKeys(p)) {
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined || "value" in d || typeof d.get !== "function") continue;
-            // F-5: never invoke prototype getters on caller objects — any accessor fails closed.
-            return { keep: false, changed: true, lost: true };
+            // F-3: invoke once on this instance; drop only if token-bearing or throwing.
+            let pv: unknown; try { pv = (value as Record<PropertyKey, unknown>)[k]; } catch { return { keep: false, changed: true, lost: true }; }
+            if (containsTokenReference(pv, new Set())) return { keep: false, changed: true, lost: true };
           }
         }
         return { keep: true, value, changed: false, lost: false };
@@ -571,7 +575,7 @@ export function resolveEffectiveMcpConfiguration(input: {
         // scrubbed copy (the copy carries a data prop, so a later token-
         // yielding getter on the source is never invoked by the client);
         // a throwing getter still drops fail-closed in the read below.
-        if (desc !== undefined && !("value" in desc)) { changed = true; lost = true; continue; } // F-5: drop accessor fields without invoking the getter
+        if (desc !== undefined && !("value" in desc)) changed = true; // F-5: materialize the accessor via the single read below into the scrubbed copy (never dropped wholesale, never re-invoked by the client)
         let val: unknown;
         try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
         const childInCredential = inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|^headers$|^env$)/i.test(key));

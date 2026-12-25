@@ -1061,15 +1061,18 @@ export class PhoenixSupervisor {
         const now = procStatUncached(pid);
         if (now === null || now.state.startsWith("Z")) return false;
         if (childStartTime) return now.startTime !== "" && now.startTime === childStartTime;
-        // Fail closed: no verified pin captured at spawn — never lazy-pin
-        // whatever process currently owns the pid (it may be a reuser).
-        return false;
+        // F-7: pin capture raced at spawn (procStat null/empty) — recapture
+        // while the handle is still ours; the HMAC proof+pid headers still
+        // gate every bearer send, so a transient capture miss cannot wedge
+        // a genuine Phoenix into a permanent timeout.
+        childStartTime = now.startTime !== "" ? now.startTime : undefined;
+        return childStartTime !== undefined;
       }
       // Fail closed on non-Linux too: without the spawn-time pin there is
       // no verified owner to compare against — lazy-pinning the first
       // observed process could pin a pid reuser and approve a fresh-dial
       // bearer send to it.
-      if (!childStartTime) return false;
+      if (!childStartTime) { const pin = procStatUncached(pid); if (pin === null || pin.startTime === "" || pin.state.startsWith("Z")) return false; childStartTime = pin.startTime; return true; } // F-7: recapture a spawn-time pin that raced (see Linux branch)
       // F-4: every check re-verifies on non-Linux too — kill(pid,0) alone
       // passes zombies and just-exited/reused pids whose exit event has
       // not been processed, reopening the fresh-dial bearer-harvest race.
@@ -1123,7 +1126,7 @@ export class PhoenixSupervisor {
           const authNonce = randomBytes(32).toString("hex");
           let authenticated: { status: number; headers: Record<string, string | string[] | undefined>; socket: Socket | undefined } | undefined;
           if (reusePinned) {
-            authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, unauthenticated.socket, childSendable);
+            authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, unauthenticated.socket); // F-7: pinned socket already proof+pid bound — do not gate it on childSendable
           } else {
             // Fresh dial: authenticate the new recipient before any bearer.
             const freshNonce = randomBytes(32).toString("hex");
@@ -1145,7 +1148,7 @@ export class PhoenixSupervisor {
               // on a fresh dial gated by childSendable() at send time
               // (beforeSend), after the fresh unauthenticated proof+pid above.
               authenticated = freshReusable
-                ? await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshUnauthenticated.socket, childSendable)
+                ? await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshUnauthenticated.socket) // F-7: pinned socket already proof+pid bound — no childSendable gate
                 : await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, undefined, childSendable);
             }
           }

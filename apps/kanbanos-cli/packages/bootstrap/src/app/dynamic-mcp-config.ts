@@ -93,6 +93,7 @@ function identityMemoKey(value: unknown, cacheIdentity?: object): string | null 
   const completed = new Map<string, string>();
   const completedKey = (v: object, seen: Set<object>): string =>
     `${[...seen].map((a) => memoRefId(a)).join(".")}|${memoRefId(v)}`;
+  const ownDataEntries = (o: object): Array<[string, unknown]> => Reflect.ownKeys(o).filter((k): k is string => typeof k === "string" && (Object.getOwnPropertyDescriptor(o, k)?.enumerable ?? false)).map((k) => { const d = Object.getOwnPropertyDescriptor(o, k); return [k, d !== undefined && "value" in d ? d.value : `#acc${d?.get ? memoRefId(d.get) : 0}`] as [string, unknown]; }); // F-5: never invoke getters during fingerprinting — accessor identity only, so one read describes one snapshot
   const fingerprint = (v: unknown, seen: Set<object>): string => {
     if (typeof v === "function") {
       if (seen.has(v as object)) throw new Error("cyclic fingerprint"); // F-6: bypass memo instead of caching a truncated fp
@@ -100,7 +101,7 @@ function identityMemoKey(value: unknown, cacheIdentity?: object): string | null 
       if (hitFn !== undefined) return hitFn;
       seen.add(v as object);
       try {
-        const props = Object.entries(v as Record<string, unknown>)
+        const props = ownDataEntries(v as Record<string, unknown>)
           .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
           .map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`)
           .join(",");
@@ -153,7 +154,7 @@ function identityMemoKey(value: unknown, cacheIdentity?: object): string | null 
         // stale prepared snapshot from the #id alone.
         const proto = Object.getPrototypeOf(v);
         const prefix = proto === null ? "#nullproto" : proto === Object.prototype ? "" : `#${memoRefId(v)}`;
-        const props = Object.entries(v as Record<string, unknown>)
+        const props = ownDataEntries(v as Record<string, unknown>)
           .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
           .map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`)
           .join(",");

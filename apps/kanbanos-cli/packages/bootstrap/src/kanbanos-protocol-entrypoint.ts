@@ -2579,7 +2579,7 @@ export async function runKanbanOSProtocolAgent(
               enumerable: true, // F-10: visible to spreads/Object.entries clones downstream
               get: () => {
                 if (!substrateEnabledFlag) return "0";
-                const sid = liveSessionId ?? (appOptions.sessionId && substrateRegistry.getStatus(appOptions.sessionId) !== undefined ? appOptions.sessionId : undefined); // F-11: initial snapshot during createKanbanOSApp uses the SessionStart-registered id instead of failing closed forever
+                const sid = liveSessionId; // F-1: fail closed until createdApp.sessionId is assigned — never fall back to caller-supplied appOptions.sessionId (may be remapped by createKanbanOSApp)
                 if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return "0";
                 return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
               },
@@ -2593,7 +2593,7 @@ export async function runKanbanOSProtocolAgent(
           // snapshot the getter's pre-attach "0"); mirrors the env getter below.
           substrateEnabled: () => {
             if (!substrateEnabledFlag) return false;
-            const sid = liveSessionId ?? (appOptions.sessionId && substrateRegistry.getStatus(appOptions.sessionId) !== undefined ? appOptions.sessionId : undefined); // F-11: see env getter above
+            const sid = liveSessionId; // F-1: fail closed until createdApp.sessionId is assigned (see env getter)
             if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return false;
             return substrateRegistry.hasVerifiedAttach(sid);
           },
