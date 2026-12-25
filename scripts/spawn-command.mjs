@@ -119,6 +119,13 @@ const hasWindowsShellExpansion = (value) => {
   // joined lines like ['%2','0%']). Solitary % not followed by a digit passes.
   // F-14: any %<digit> rejects — on the .cmd batch-shim path cmd.exe expands %2 from %20/%12 (digit followed by digit is positional+literal, not a harmless %HH escape); no (?![0-9]) carve-out.
   if (/(?<!%)%(?:[0-9]|\*)|%(?:~[A-Za-z]*[0-9*])/.test(value)) return true; // F-13/F-14: any %<digit> rejects (incl. lone %20: %2 expands on .cmd shim path); %~ batch modifiers reject anywhere
+  // F-6: a segment-leading %VAR spelling whose name runs into a path
+  // separator (e.g. C:\\%PATHx\\pnpm.cmd) is an env-var-rooted path
+  // template: on a joined or re-parsed cmd line any later % pairs with it
+  // and cmd.exe expands (or empties) the span, swapping the executable.
+  // Fail closed even unpaired. A trailing %VAR with no separator after
+  // the name (%PATH) and mid-segment percents (100%tools) stay literal.
+  if (/(?:^|[\\/])%[A-Za-z_][A-Za-z0-9_]*[\\/]/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -136,7 +143,8 @@ const hasWindowsShellExpansion = (value) => {
       // F-11/F-12: empty inner %% rejects only as a for-variable form
       // (%%x / %%* / %%~...); %%<digit> (legit "100%%5") is literal, and
       // a bare %% at end-of-string passes.
-      if (inner === "" && delimiter === "%" && /[A-Za-z_*~]/.test(value[close + 1] ?? "")) return true;
+      if (inner === "" && delimiter === "%" && /[A-Za-z_*~]/.test(value[close + 1] ?? ""))
+        return true;
       // F-12 (this round): ONE contract for per-arg, command, and joined
       // line (joinedLine no longer changes the rule): reject only paired
       // forms cmd.exe actually expands — letter/underscore-start var names
@@ -369,8 +377,22 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
   // canonical SystemRoot/windir and the process.env fallback are removed
   // (F-12/F-14 fail-closed invariant) — neither may anchor trust alone,
   // and a caller env that deliberately sets neither root stays sanitized.
-  const fromRoot = canonical(env.SystemRoot) ?? (() => { const n = normalizeWindowsAbsolutePath(env.SystemRoot); return n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\winnt") ? n : null; })();
-  const fromWindir = canonical(env.windir) ?? (() => { const n = normalizeWindowsAbsolutePath(env.windir); return n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\winnt") ? n : null; })();
+  const fromRoot =
+    canonical(env.SystemRoot) ??
+    (() => {
+      const n = normalizeWindowsAbsolutePath(env.SystemRoot);
+      return n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\winnt")
+        ? n
+        : null;
+    })();
+  const fromWindir =
+    canonical(env.windir) ??
+    (() => {
+      const n = normalizeWindowsAbsolutePath(env.windir);
+      return n && n.slice(3).split("\\").filter(Boolean).length === 1 && n.endsWith("\\winnt")
+        ? n
+        : null;
+    })();
   if (systemDrive) {
     if (fromRoot && fromRoot.slice(0, 2) !== systemDrive) return null;
     if (fromWindir && fromWindir.slice(0, 2) !== systemDrive) return null;
@@ -440,7 +462,7 @@ export function isTrustedWindowsCscCandidate(
   // drive must not pass; anchor solely to trustedWindowsRoot.
   const rootEsc = trustedWindowsRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const m = new RegExp(
-    `^([a-z]:)${rootEsc.slice(2)}\\\\\\\\microsoft\\.net\\\\\\\\framework(64)?\\\\\\\\v4\\.0\\.30319\\\\\\\\csc\\.exe$`,
+    `^([a-z]:)${rootEsc.slice(2)}\\\\microsoft\\.net\\\\framework(64)?\\\\v4\\.0\\.30319\\\\csc\\.exe$`,
   ).exec(resolved);
   if (!m) return null;
   if (trustedWindowsRoot) {
@@ -465,6 +487,11 @@ export function isTrustedWindowsCscCandidate(
   // test resolvers cannot lstat their invented paths).
   // F-19: refuse a junction/reparse at ANY directory level, not only the file.
   const canonNormalized = candidate.replace(/\//g, "\\").toLowerCase(); // F-14: hoisted so catch can read it (block-scoped const was unreachable there)
+  // F-15/F-16: the candidate SPELLING must itself be the canonical path
+  // (case/slash-normalized) whose realpath stays canonical — an alias
+  // spelling (e.g. C:\Tools\csc.exe) resolving into the canonical tree
+  // fails closed; the caller must name the canonical path directly.
+  if (resolved !== canonNormalized) return null;
   try {
     // F-12 (review): build each prefix incrementally (the loop's last
     // prefix is `resolved` itself — no redundant final lstat), and fail
@@ -484,7 +511,12 @@ export function isTrustedWindowsCscCandidate(
     if (!/^[a-z]:\\/.test(canonNormalized)) return null;
     const canonParts = canonNormalized.slice(3).split("\\").filter(Boolean);
     let canonPrefix = canonNormalized.slice(0, 3);
-    for (const part of canonParts) { canonPrefix = canonPrefix.endsWith("\\") ? `${canonPrefix}${part}` : `${canonPrefix}\\${part}`; if (lstatSync(canonPrefix).isSymbolicLink()) return null; }
+    for (const part of canonParts) {
+      canonPrefix = canonPrefix.endsWith("\\")
+        ? `${canonPrefix}${part}`
+        : `${canonPrefix}\\${part}`;
+      if (lstatSync(canonPrefix).isSymbolicLink()) return null;
+    }
     const parts = resolved.split("\\").filter(Boolean);
     let prefix = parts[0];
     for (let pi = 1; pi < parts.length; pi++) {
@@ -520,7 +552,11 @@ export function isTrustedWindowsCscCandidate(
 // mint one by supplying a hash of their own file. WeakMap keeps the pinned
 // {path,hash,env} unforgeable and out of spawnSync options.
 const vettedCscTokens = new WeakMap();
-export function vetWindowsCscForSpawn(candidate, env = process.env, resolveRealPath = realpathSync) {
+export function vetWindowsCscForSpawn(
+  candidate,
+  env = process.env,
+  resolveRealPath = realpathSync,
+) {
   const vetted = isTrustedWindowsCscCandidate(candidate, env, resolveRealPath);
   if (!vetted) throw new Error(`refusing csc.exe failing vetting: ${candidate}`);
   const hash = createHash("sha256").update(readFileSync(vetted)).digest("hex");
@@ -529,7 +565,9 @@ export function vetWindowsCscForSpawn(candidate, env = process.env, resolveRealP
   return token;
 }
 function vettedCscForToken(token) {
-  return token && (typeof token === "object" || typeof token === "function") ? vettedCscTokens.get(token) : undefined;
+  return token && (typeof token === "object" || typeof token === "function")
+    ? vettedCscTokens.get(token)
+    : undefined;
 }
 
 function resolveTrustedWindowsSystemTool(
@@ -619,7 +657,12 @@ export function trustedWindowsComSpecPath(env = process.env, resolveRealPath = r
 // injected resolver (realpathSync in production) verifies the resolved
 // path is exactly <root>\System32|SysWOW64\<tool> — a junction out of
 // it, a temp segment, or a %VAR% spelling fails closed (null).
-export function fallbackWindowsSystemToolPath(env = process.env, resolveRealPath = realpathSync, fileName, execPath = process.execPath) {
+export function fallbackWindowsSystemToolPath(
+  env = process.env,
+  resolveRealPath = realpathSync,
+  fileName,
+  execPath = process.execPath,
+) {
   if (!resolveRealPath || typeof fileName !== "string") return null;
   void execPath;
   const root = resolveTrustedWindowsSystemRoot(env);
@@ -628,7 +671,10 @@ export function fallbackWindowsSystemToolPath(env = process.env, resolveRealPath
   for (const dir of ["System32", "SysWOW64"])
     candidates.push(normalizeWindowsAbsolutePath(`${root}\\${dir}\\${fileName}`));
   const rootEsc = root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const shape = new RegExp(`^${rootEsc}\\\\(?:system32|syswow64)\\\\${fileName.replace(".", "\\.")}$`, "i");
+  const shape = new RegExp(
+    `^${rootEsc}\\\\(?:system32|syswow64)\\\\${fileName.replace(".", "\\.")}$`,
+    "i",
+  );
   for (const c of candidates.filter(Boolean)) {
     if (/[%!]/.test(c)) continue;
     const segs = c.slice(3).split("\\");
@@ -645,18 +691,30 @@ export function fallbackWindowsSystemToolPath(env = process.env, resolveRealPath
   return null;
 }
 
-export function fallbackWindowsWhereExePath(env = process.env, resolveRealPath = realpathSync, execPath = process.execPath) {
+export function fallbackWindowsWhereExePath(
+  env = process.env,
+  resolveRealPath = realpathSync,
+  execPath = process.execPath,
+) {
   return fallbackWindowsSystemToolPath(env, resolveRealPath, "where.exe", execPath);
 }
 
-export function fallbackWindowsComSpecPath(env = process.env, resolveRealPath = realpathSync, execPath = process.execPath) {
+export function fallbackWindowsComSpecPath(
+  env = process.env,
+  resolveRealPath = realpathSync,
+  execPath = process.execPath,
+) {
   return fallbackWindowsSystemToolPath(env, resolveRealPath, "cmd.exe", execPath);
 }
 
 // F-18/F-16 (this round): NOT a stripped-env rescue — only a real
 // corroborated root (see below) vets a candidate; with no corroborated
 // root this returns null and builders fail loud.
-export function fallbackWindowsCscPath(env = process.env, resolveRealPath = realpathSync, execPath = process.execPath) {
+export function fallbackWindowsCscPath(
+  env = process.env,
+  resolveRealPath = realpathSync,
+  execPath = process.execPath,
+) {
   if (!resolveRealPath) return null;
   void execPath;
   // F-13: never fabricate a corroborated SystemRoot/windir/SystemDrive
@@ -670,7 +728,11 @@ export function fallbackWindowsCscPath(env = process.env, resolveRealPath = real
   const root = resolveTrustedWindowsSystemRoot(env);
   if (!root) return null;
   for (const dir of ["Framework64", "Framework"]) {
-    const hit = isTrustedWindowsCscCandidate(`${root}\\Microsoft.NET\\${dir}\\v4.0.30319\\csc.exe`, env, resolveRealPath);
+    const hit = isTrustedWindowsCscCandidate(
+      `${root}\\Microsoft.NET\\${dir}\\v4.0.30319\\csc.exe`,
+      env,
+      resolveRealPath,
+    );
     if (hit) return hit;
   }
   return null;
@@ -930,6 +992,9 @@ export function resolveTrustedWindowsPnpmPath(
     // SystemRoot to pin the drive, a paired spoof (SystemDrive=D:,
     // ProgramFiles=D:\Program Files) must not make D:\Program Files trusted.
     const wr = resolveTrustedWindowsSystemRoot(env);
+    // F-2（review）：Program Files 盘符与 System32/ComSpec/csc 使用同一严格佐证
+    // （F-19：SystemRoot 与 windir 一致，存在 SystemDrive 时还须同盘）。
+    // SystemDrive+SystemRoot 而 windir 不一致时仍只是调用方可控的一对变量，不固定盘符。
     return wr ? wr.slice(0, 2) : null;
   })();
   if (systemDriveLetter) {
@@ -1062,8 +1127,8 @@ export function resolveTrustedWindowsPnpmPath(
     const isCanonicalNodeDir =
       (systemDriveLetter &&
         nodeDrive === systemDriveLetter &&
-        ((nodeSegs[0] === "program files" || nodeSegs[0] === "program files (x86)") &&
-          nodeSegs[1] === "nodejs" ||
+        (((nodeSegs[0] === "program files" || nodeSegs[0] === "program files (x86)") &&
+          nodeSegs[1] === "nodejs") ||
           (nodeSegs[0] === "hostedtoolcache" &&
             nodeSegs[1] === "windows" &&
             nodeSegs[2] === "node"))) ||
@@ -1131,14 +1196,14 @@ export function resolveTrustedWindowsPnpmPath(
       const child = segmentsOf(resolvedCandidate)[1];
       const allowedChildren = isPnpmNpmTool
         ? ["nodejs", "pnpm"]
-        // F-21 (this round): drop broad shared trees ("common files",
-        // "windows defender") — multi-installer writable subtrees there
-        // are not provenance for a generic tool. Tighten to the same
-        // known-layout children the depth rule documents. "github cli"
-        // is retained (F-14): gh.exe's standard MSI location is
-        // Program Files\GitHub CLI\gh.exe, so dropping it would refuse
-        // bare gh resolved via where.exe at runtime.
-        : ["nodejs", "pnpm", "git", "powershell", "7-zip", "github cli"];
+        : // F-21 (this round): drop broad shared trees ("common files",
+          // "windows defender") — multi-installer writable subtrees there
+          // are not provenance for a generic tool. Tighten to the same
+          // known-layout children the depth rule documents. "github cli"
+          // is retained (F-14): gh.exe's standard MSI location is
+          // Program Files\GitHub CLI\gh.exe, so dropping it would refuse
+          // bare gh resolved via where.exe at runtime.
+          ["nodejs", "pnpm", "git", "powershell", "7-zip", "github cli"];
       // F-22: Python/Microsoft/dotnet broad trees dropped (user-writable subdirs under PF\PythonXXX etc. are not provenance at depth<=4). Sole Python exception: exactly PF\Python<ver>\python.exe|pythonw.exe (depth 2).
       if (!isPnpmNpmTool && /^python\d*$/.test(child)) {
         if (depth !== 2 || !["python.exe", "pythonw.exe"].includes(basename)) return false;
@@ -1198,9 +1263,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   // enforces this at every direct return; the shell return still rejects
   // via quoteWindowsShellCommand (hasUnsafeWindowsShellChars).
   if (typeof command !== "string") {
-    throw new Error(
-      `refusing non-string Windows executable path: ${JSON.stringify(command)}`,
-    );
+    throw new Error(`refusing non-string Windows executable path: ${JSON.stringify(command)}`);
   }
   // F-11 (this round): Win32 strips trailing dots/spaces from EVERY path
   // segment, not only the final suffix, so an internal segment spelling
@@ -1213,9 +1276,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   const pathSegments = command.split(/[\\/]/);
   if (
     pathSegments.length > 1 &&
-    pathSegments
-      .slice(0, -1)
-      .some((seg) => seg !== "." && seg !== ".." && /[. ]$/.test(seg))
+    pathSegments.slice(0, -1).some((seg) => seg !== "." && seg !== ".." && /[. ]$/.test(seg))
   )
     throw new Error(
       `refusing Windows executable path with trailing dot/space in an internal segment: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
@@ -1269,10 +1330,13 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // the runCommand fallback can manufacture them for normalized
     // spellings. Verify the resolved target itself is under a trusted
     // root (or is the running binary by realpath identity).
-    const gatedFlag = resolved.direct === true || (typeof resolved.shell === "string" && !!resolved.shell);
+    const gatedFlag =
+      resolved.direct === true || (typeof resolved.shell === "string" && !!resolved.shell);
     const gatedBasename = resolvedTarget.split(/[\\/]/).pop()?.toLowerCase() ?? "";
     const gatedTrustedRoot = gatedBasename
-      ? resolveTrustedWindowsPnpmPath(resolvedTarget, env, process.execPath, resolveReal, [gatedBasename])
+      ? resolveTrustedWindowsPnpmPath(resolvedTarget, env, process.execPath, resolveReal, [
+          gatedBasename,
+        ])
       : null;
     let gatedExecIdentity = false;
     if (resolveReal && process.execPath) {
@@ -1280,9 +1344,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         const a = resolveReal(resolvedTarget);
         const b = resolveReal(process.execPath);
         gatedExecIdentity =
-          typeof a === "string" && typeof b === "string" &&
+          typeof a === "string" &&
+          typeof b === "string" &&
           a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase();
-      } catch { gatedExecIdentity = false; }
+      } catch {
+        gatedExecIdentity = false;
+      }
     }
     const gated = gatedFlag && !!(gatedTrustedRoot || gatedExecIdentity);
     // F-15: no matchesNormalized acceptance — a legacy {command} fallthrough from the recursive call (incl. forged direct flags) must never pass by string equality; only a gated trusted-root/exec-identity resolution may pass.
@@ -1349,9 +1416,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     const a = tryRealPath(command);
     const b = tryRealPath(process.execPath);
     if (!a || !b) return null;
-    return a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase()
-      ? a
-      : null;
+    return a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase() ? a : null;
   };
   // F-1 (round-3): cmd.exe searches cwd before PATH, so NO bare or relative
   // shell name may pass through unresolved — a planted npm.cmd/other .cmd in
@@ -1429,9 +1494,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     return {
       trusted:
         candidates
-          .map((c) =>
-            resolveTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal, allowed),
-          )
+          .map((c) => resolveTrustedWindowsPnpmPath(c, env, process.execPath, resolveReal, allowed))
           .find(Boolean) ?? null,
       candidates: matching,
     };
@@ -1546,8 +1609,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
               `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
             );
           effective = pinned;
-        }
-        else
+        } else
           throw new Error(
             `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
           );
@@ -1590,14 +1652,20 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // inside the resolver (immediately before spawnSync), not only
         // in the caller, narrowing the recheck-to-exec TOCTOU window.
         // F-13: only an internal token (vetWindowsCscForSpawn) proves vetting; caller-supplied hashes prove nothing. F-14: compare canonical vetted path to the re-vet return and spawn that return, not the caller's spelling.
-        if (options.__vettedCscHash !== undefined || options.__vettedCscEnv !== undefined) throw new Error(`refusing caller-supplied vetted-csc hash/env for: ${command}; use vetWindowsCscForSpawn`);
+        if (options.__vettedCscHash !== undefined || options.__vettedCscEnv !== undefined)
+          throw new Error(
+            `refusing caller-supplied vetted-csc hash/env for: ${command}; use vetWindowsCscForSpawn`,
+          );
         if (options.__vettedCscToken !== undefined) {
           const vetted = vettedCscForToken(options.__vettedCscToken);
-          if (!vetted) throw new Error(`refusing csc.exe with unrecognized vetted token: ${command}`);
+          if (!vetted)
+            throw new Error(`refusing csc.exe with unrecognized vetted token: ${command}`);
           const canon = (p) => p.replace(/\//g, "\\").toLowerCase();
           const rechecked = isTrustedWindowsCscCandidate(command, vetted.env, resolveReal);
-          if (!rechecked || canon(rechecked) !== canon(vetted.path)) throw new Error(`refusing csc.exe failing resolver re-vet: ${command}`);
-          if (createHash("sha256").update(readFileSync(rechecked)).digest("hex") !== vetted.hash) throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
+          if (!rechecked || canon(rechecked) !== canon(vetted.path))
+            throw new Error(`refusing csc.exe failing resolver re-vet: ${command}`);
+          if (createHash("sha256").update(readFileSync(rechecked)).digest("hex") !== vetted.hash)
+            throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
           return directExe(rechecked);
         }
         return directExe(command);
@@ -1625,7 +1693,9 @@ export function resolveWindowsShellSpawn(command, options = {}) {
           // resolve via trusted where.exe, spawn the realpath-pinned
           // absolute candidate, reject cwd-planted binaries.
           const cands = matchGenericBare(stem, "exe") ?? [];
-          const cwdReal = tryRealPath(options.cwd || process.cwd())?.replace(/\//g, "\\").toLowerCase();
+          const cwdReal = tryRealPath(options.cwd || process.cwd())
+            ?.replace(/\//g, "\\")
+            .toLowerCase();
           for (const c of cands) {
             if (!/^[a-zA-Z]:[\\/]/.test(c)) continue;
             const pinned = tryRealPath(c);
@@ -1639,7 +1709,9 @@ export function resolveWindowsShellSpawn(command, options = {}) {
             // what the explicit opt-in authorizes.
             return directExe(pinned);
           }
-          throw new Error(`refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
+          throw new Error(
+            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+          );
         }
         const genericExe = trustedGenericCmdBat(stem, "exe");
         const trustedExe = genericExe?.trusted ?? null;
@@ -1725,7 +1797,9 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // F-13 (review): same where-resolved, cwd-excluded pinning as bare .exe.
     if (options.allowCallerNamedPath && !options.__trailingDotNormalized) {
       const cands = matchGenericBare(stemOf, null) ?? [];
-      const cwdReal = tryRealPath(options.cwd || process.cwd())?.replace(/\//g, "\\").toLowerCase();
+      const cwdReal = tryRealPath(options.cwd || process.cwd())
+        ?.replace(/\//g, "\\")
+        .toLowerCase();
       for (const c of cands) {
         if (!/^[a-zA-Z]:[\\/]/.test(c)) continue;
         const pinned = tryRealPath(c);
@@ -1737,7 +1811,9 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // realpath-pinned absolute candidate above is authorized.
         return directExe(pinned);
       }
-      throw new Error(`refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
+      throw new Error(
+        `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+      );
     }
     // F-15: generic bare names (git, node) resolve via trusted where.exe;
     // .exe spawns directly, .cmd/.bat fall through to the pinned ComSpec.
@@ -1796,7 +1872,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     effective = trustedGenericHit;
   } else if (
     (/^[a-zA-Z]:/.test(command) || /[\\/]/.test(command)) &&
-    !command.split(/[\\/]/).pop().replace(/^[a-zA-Z]:/, "").includes(".")
+    !command
+      .split(/[\\/]/)
+      .pop()
+      .replace(/^[a-zA-Z]:/, "")
+      .includes(".")
   ) {
     // F-11: extensionless path spellings (C:\Temp\evil\pnpm, .\tools\pnpm)
     // must not fall through to a direct spawn: Windows appends .exe (and
@@ -1841,10 +1921,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // F-15: spawnSync appends .exe to an extensionless spelling, so the
       // returned command names the .exe explicitly — the file spawned is
       // the file the caller named, never an implicit-append surprise.
-      else if (
-        options.allowCallerNamedPath &&
-        /^[a-zA-Z]:[\\/]/.test(command)
-      )
+      else if (options.allowCallerNamedPath && /^[a-zA-Z]:[\\/]/.test(command))
         return directExe(`${command}.exe`);
       else if (!isAbsolute && options.allowCallerNamedPath) {
         // F-15: a relative extensionless spelling spawns only under the
@@ -1860,8 +1937,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
             `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
           );
         return directExe(pinnedExe);
-      }
-      else
+      } else
         throw new Error(
           `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
         );
@@ -1940,7 +2016,11 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     const env = options.env ?? process.env;
     const base =
       typeof command === "string"
-        ? command.split(/[\\/]/).pop().replace(/^[a-zA-Z]:/, "").toLowerCase()
+        ? command
+            .split(/[\\/]/)
+            .pop()
+            .replace(/^[a-zA-Z]:/, "")
+            .toLowerCase()
         : "";
     const stem = base.replace(/\.(exe|cmd|bat)$/, "");
     const isTool = stem === "pnpm" || stem === "npm";
@@ -1949,8 +2029,7 @@ function resolveWindowsSpawnForRunCommand(command, options) {
       typeof command === "string" &&
       !hasWindowsShellExpansion(command) &&
       command === command.replace(/[. ]+$/, "");
-    const comSpecRefusal =
-      error instanceof Error && /trusted ComSpec/.test(error.message);
+    const comSpecRefusal = error instanceof Error && /trusted ComSpec/.test(error.message);
     // F-13 (review): a trust refusal must never be resurrected here — no
     // unchecked direct spawn of an absolute non-tool .exe and no bare-name
     // PATH spawn when no corroborated where.exe exists. The only rescue is
@@ -2040,8 +2119,18 @@ export function runCommand(command, args, options = {}) {
   // the resolver explicitly below — it is never re-added to `options`/
   // spawnOptions, so it cannot leak into spawnSync on POSIX (which
   // never calls the resolver) or past a resolver throw.
-  const { __vettedCscToken: _vettedCscToken, __vettedCscHash: _legacyHash, __vettedCscEnv: _legacyEnv, resolveRealPath: _callerResolveRealPath, __trailingDotNormalized: _callerTrailingDotNormalized, ..._restOwned } = options;
-  if (_legacyHash !== undefined || _legacyEnv !== undefined) throw new Error("refusing caller-supplied __vettedCscHash/__vettedCscEnv; use vetWindowsCscForSpawn");
+  const {
+    __vettedCscToken: _vettedCscToken,
+    __vettedCscHash: _legacyHash,
+    __vettedCscEnv: _legacyEnv,
+    resolveRealPath: _callerResolveRealPath,
+    __trailingDotNormalized: _callerTrailingDotNormalized,
+    ..._restOwned
+  } = options;
+  if (_legacyHash !== undefined || _legacyEnv !== undefined)
+    throw new Error(
+      "refusing caller-supplied __vettedCscHash/__vettedCscEnv; use vetWindowsCscForSpawn",
+    );
   options = { ..._restOwned };
   // F-11/F-16: strip caller `shell`/`allowCallerNamedPath`/`allowWindowsEnvExpansion`
   // before spreading into spawnSync — the resolved shell (or its absence for a
@@ -2060,14 +2149,18 @@ export function runCommand(command, args, options = {}) {
   } = options;
   // F-25 (review): benign legacy-opt-in callers pass; values carrying a
   // paired expansion still throw BREAKING CHANGE.
-  throwIfLegacyEnvExpansionOptIn({
-    allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
-    allowEnvExpansionChars: _allowEnvExpansionChars,
-  }, [command, ...(Array.isArray(args) ? args : [])]);
+  throwIfLegacyEnvExpansionOptIn(
+    {
+      allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
+      allowEnvExpansionChars: _allowEnvExpansionChars,
+    },
+    [command, ...(Array.isArray(args) ? args : [])],
+  );
   // F-14 (this round): a vetted-csc token on POSIX is never validated by
   // the Windows resolver below — refuse it instead of silently stripping
   // it and spawning without vetting (forged or genuine alike).
-  if (_vettedCscToken !== undefined && process.platform !== "win32") throw new Error(`refusing vetted csc token on non-Windows platform: ${command}`);
+  if (_vettedCscToken !== undefined && process.platform !== "win32")
+    throw new Error(`refusing vetted csc token on non-Windows platform: ${command}`);
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-5 (round-2): Windows quoting rules (cmd.exe %/! expansion, trailing
   // backslash) must never apply on POSIX, where a shell is not in play and
@@ -2090,11 +2183,16 @@ export function runCommand(command, args, options = {}) {
   let spawnArgs = args;
   if (windowsShell) {
     // F-11: pass sanitized spawnOptions (shell/legacy opt-ins stripped), not raw options.
-    const resolved = resolveWindowsSpawnForRunCommand(command, { ...spawnOptions, allowCallerNamedPath: _optIn, ...(_vettedCscToken !== undefined ? { __vettedCscToken: _vettedCscToken } : {}) });
+    const resolved = resolveWindowsSpawnForRunCommand(command, {
+      ...spawnOptions,
+      allowCallerNamedPath: _optIn,
+      ...(_vettedCscToken !== undefined ? { __vettedCscToken: _vettedCscToken } : {}),
+    });
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
-    if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
+    if (resolved.shell)
+      throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
     if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]); // F-15 (review): joined cmd line includes the command token — a solitary % there can pair with one in an arg
     // F-17 (review): re-vet the vetted csc immediately before spawnSync
@@ -2104,9 +2202,19 @@ export function runCommand(command, args, options = {}) {
       const vetted = vettedCscForToken(_vettedCscToken);
       if (!vetted) throw new Error(`refusing csc.exe with unrecognized vetted token: ${command}`);
       const canon = (p) => p.replace(/\//g, "\\").toLowerCase();
-      const rechecked = isTrustedWindowsCscCandidate(spawnCommand.replace(/^"(.*)"$/, "$1"), vetted.env, (p) => realpathSync(p));
-      if (!rechecked || canon(rechecked) !== canon(vetted.path) || canon(rechecked) !== canon(spawnCommand.replace(/^"(.*)"$/, "$1"))) throw new Error(`refusing csc.exe failing pre-spawn re-vet: ${command}`);
-      if (createHash("sha256").update(readFileSync(rechecked)).digest("hex") !== vetted.hash) throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
+      const rechecked = isTrustedWindowsCscCandidate(
+        spawnCommand.replace(/^"(.*)"$/, "$1"),
+        vetted.env,
+        (p) => realpathSync(p),
+      );
+      if (
+        !rechecked ||
+        canon(rechecked) !== canon(vetted.path) ||
+        canon(rechecked) !== canon(spawnCommand.replace(/^"(.*)"$/, "$1"))
+      )
+        throw new Error(`refusing csc.exe failing pre-spawn re-vet: ${command}`);
+      if (createHash("sha256").update(readFileSync(rechecked)).digest("hex") !== vetted.hash)
+        throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
     }
   }
   // F-13/F-14 (review): strip resolver-only/sensitive keys before ANY
@@ -2145,8 +2253,18 @@ export function runCommand(command, args, options = {}) {
 }
 
 export function runCommandAndReadStdout(command, args, options = {}) {
-  const { __vettedCscToken: _vettedCscToken2, __vettedCscHash: _legacyHash2, __vettedCscEnv: _legacyEnv2, resolveRealPath: _callerResolveRealPath2, __trailingDotNormalized: _callerTrailingDotNormalized2, ..._restOwned2 } = options;
-  if (_legacyHash2 !== undefined || _legacyEnv2 !== undefined) throw new Error("refusing caller-supplied __vettedCscHash/__vettedCscEnv; use vetWindowsCscForSpawn");
+  const {
+    __vettedCscToken: _vettedCscToken2,
+    __vettedCscHash: _legacyHash2,
+    __vettedCscEnv: _legacyEnv2,
+    resolveRealPath: _callerResolveRealPath2,
+    __trailingDotNormalized: _callerTrailingDotNormalized2,
+    ..._restOwned2
+  } = options;
+  if (_legacyHash2 !== undefined || _legacyEnv2 !== undefined)
+    throw new Error(
+      "refusing caller-supplied __vettedCscHash/__vettedCscEnv; use vetWindowsCscForSpawn",
+    );
   // F-14 (review): token stays in a local only (see runCommand).
   options = { ..._restOwned2 };
   // F-11: see runCommand — caller shell/opt-ins stripped, no shell:undefined.
@@ -2159,12 +2277,16 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     ...spawnOptions
   } = options;
   // F-25 (review): benign legacy-opt-in callers pass; paired expansions throw.
-  throwIfLegacyEnvExpansionOptIn({
-    allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
-    allowEnvExpansionChars: _allowEnvExpansionChars,
-  }, [command, ...(Array.isArray(args) ? args : [])]);
+  throwIfLegacyEnvExpansionOptIn(
+    {
+      allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
+      allowEnvExpansionChars: _allowEnvExpansionChars,
+    },
+    [command, ...(Array.isArray(args) ? args : [])],
+  );
   // F-14 (this round): see runCommand — refuse vetted-csc token on POSIX.
-  if (_vettedCscToken2 !== undefined && process.platform !== "win32") throw new Error(`refusing vetted csc token on non-Windows platform: ${command}`);
+  if (_vettedCscToken2 !== undefined && process.platform !== "win32")
+    throw new Error(`refusing vetted csc token on non-Windows platform: ${command}`);
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-31: see runCommand — all win32 commands go through the resolver.
   const windowsShell = process.platform === "win32";
@@ -2179,10 +2301,15 @@ export function runCommandAndReadStdout(command, args, options = {}) {
   let spawnArgs = args;
   if (windowsShell) {
     // F-11: pass sanitized spawnOptions (shell/legacy opt-ins stripped), not raw options.
-    const resolved = resolveWindowsSpawnForRunCommand(command, { ...spawnOptions, allowCallerNamedPath: _optIn, ...(_vettedCscToken2 !== undefined ? { __vettedCscToken: _vettedCscToken2 } : {}) });
+    const resolved = resolveWindowsSpawnForRunCommand(command, {
+      ...spawnOptions,
+      allowCallerNamedPath: _optIn,
+      ...(_vettedCscToken2 !== undefined ? { __vettedCscToken: _vettedCscToken2 } : {}),
+    });
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
-    if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
+    if (resolved.shell)
+      throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
     if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]); // F-15 (review): include command token in joined-line check; see runCommand
     // F-13 (review): mirror runCommand's post-resolver vetted-csc re-vet —
@@ -2193,9 +2320,19 @@ export function runCommandAndReadStdout(command, args, options = {}) {
       const vetted = vettedCscForToken(_vettedCscToken2);
       if (!vetted) throw new Error(`refusing csc.exe with unrecognized vetted token: ${command}`);
       const canon = (p) => p.replace(/\//g, "\\").toLowerCase();
-      const rechecked = isTrustedWindowsCscCandidate(spawnCommand.replace(/^"(.*)"$/, "$1"), vetted.env, (p) => realpathSync(p));
-      if (!rechecked || canon(rechecked) !== canon(vetted.path) || canon(rechecked) !== canon(spawnCommand.replace(/^"(.*)"$/, "$1"))) throw new Error(`refusing csc.exe failing pre-spawn re-vet: ${command}`);
-      if (createHash("sha256").update(readFileSync(rechecked)).digest("hex") !== vetted.hash) throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
+      const rechecked = isTrustedWindowsCscCandidate(
+        spawnCommand.replace(/^"(.*)"$/, "$1"),
+        vetted.env,
+        (p) => realpathSync(p),
+      );
+      if (
+        !rechecked ||
+        canon(rechecked) !== canon(vetted.path) ||
+        canon(rechecked) !== canon(spawnCommand.replace(/^"(.*)"$/, "$1"))
+      )
+        throw new Error(`refusing csc.exe failing pre-spawn re-vet: ${command}`);
+      if (createHash("sha256").update(readFileSync(rechecked)).digest("hex") !== vetted.hash)
+        throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
     }
   }
   // F-14 (review): resolver-only keys stripped before spawnSync spread.

@@ -110,7 +110,10 @@ const envNamedCsc = isTrustedCscCandidate(process.env.KANBANOS_CSC_PATH);
 // Framework64 csc that also exists and spuriously fail the arm64 gate even
 // though the env-named candidate passed vetting. x64 keeps well-known-first.
 const cscPath = targetArch === "arm64" ? envNamedCsc : (cscCandidates[0] ?? envNamedCsc);
-if (envNamedCsc && cscPath && cscPath !== envNamedCsc) console.warn(`[browser-import-helper] KANBANOS_CSC_PATH=${envNamedCsc} differs from selected csc ${cscPath}; using well-known vetted candidate first on ${targetArch} (env-named csc is last resort)`);
+if (envNamedCsc && cscPath && cscPath !== envNamedCsc)
+  console.warn(
+    `[browser-import-helper] KANBANOS_CSC_PATH=${envNamedCsc} differs from selected csc ${cscPath}; using well-known vetted candidate first on ${targetArch} (env-named csc is last resort)`,
+  );
 if (targetArch === "arm64" && (!envNamedCsc || !cscPath || cscPath !== envNamedCsc)) {
   throw new Error(
     "Windows arm64 browser import helper requires KANBANOS_CSC_PATH pointing to a trusted arm64-capable Roslyn csc.exe",
@@ -170,7 +173,9 @@ try {
   // fail (or pass via a different 8.3/junction spelling) on spelling alone.
   const canonicalSpelling = (p) => p.replace(/\//g, "\\").toLowerCase();
   if (!recheckedCsc || canonicalSpelling(recheckedCsc) !== canonicalSpelling(cscPath)) {
-    throw new Error(`browser-import helper: csc candidate ${cscPath} failed pre-spawn re-vet by isTrustedWindowsCscCandidate (possible TOCTOU path swap); refusing to spawn`);
+    throw new Error(
+      `browser-import helper: csc candidate ${cscPath} failed pre-spawn re-vet by isTrustedWindowsCscCandidate (possible TOCTOU path swap); refusing to spawn`,
+    );
   }
   const vettedCscToken = vetWindowsCscForSpawn(recheckedCsc, cscVetEnv);
   runCommand(
@@ -207,18 +212,37 @@ try {
   // EACCES/ENOENT from vetWindowsCscForSpawn's readFileSync (token
   // minting, before any spawn) must not be masked as a spawn re-vet.
   // runCommand's genuine compiler-exit error carries no .code.
-  const isSpawnError = typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && error.syscall.startsWith("spawn");
+  const isSpawnError =
+    typeof error?.code === "string" &&
+    error.code &&
+    typeof error?.syscall === "string" &&
+    error.syscall.startsWith("spawn");
   if (isSpawnError) {
-    throw new Error(`browser-import helper: csc compilation failed to spawn (${error.code}: ${msg})`, { cause: error });
+    throw new Error(
+      `browser-import helper: csc compilation failed to spawn (${error.code}: ${msg})`,
+      { cause: error },
+    );
   }
-  if (typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && ["open", "read"].includes(error.syscall)) {
-    throw new Error(`browser-import helper: csc vetting read failed in vetWindowsCscForSpawn for candidate ${cscPath} (${error.code}: ${msg})`, { cause: error });
+  if (
+    typeof error?.code === "string" &&
+    error.code &&
+    typeof error?.syscall === "string" &&
+    ["open", "read"].includes(error.syscall)
+  ) {
+    throw new Error(
+      `browser-import helper: csc vetting read failed in vetWindowsCscForSpawn for candidate ${cscPath} (${error.code}: ${msg})`,
+      { cause: error },
+    );
   }
-  if (/failed with code \d+/.test(msg)) { // F-25: genuine compilation exit classified before any 'refusing' text in diagnostics
+  if (/failed with code \d+/.test(msg)) {
+    // F-25: genuine compilation exit classified before any 'refusing' text in diagnostics
     throw new Error(`browser-import helper: csc compilation failed (${msg})`, { cause: error });
   }
   if (/content changed since vetting/.test(msg)) {
-    throw new Error(`browser-import helper: csc content changed since vetting (hash mismatch) for candidate ${cscPath}: ${msg}`, { cause: error });
+    throw new Error(
+      `browser-import helper: csc content changed since vetting (hash mismatch) for candidate ${cscPath}: ${msg}`,
+      { cause: error },
+    );
   }
   if (/failed pre-spawn re-vet|failing resolver re-vet|refusing csc\.exe/i.test(msg)) {
     throw new Error(

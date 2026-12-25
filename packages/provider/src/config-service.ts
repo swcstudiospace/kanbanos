@@ -126,11 +126,16 @@ function parseIpv6Groups(hostnameRaw: string): readonly number[] | null {
     /((?:0[xX][0-9a-fA-F]+|[0-9]+)(?:\.(?:0[xX][0-9a-fA-F]+|[0-9]+)){3})$/,
   );
   if (dottedTail) {
-    const octets = parseIpv4Groups(dottedTail[1]);
-    if (!octets || dottedTail.index === 0 || hostname[dottedTail.index - 1] !== ":") return null;
-    const hi = ((octets[0] << 8) | octets[1]).toString(16);
-    const lo = ((octets[2] << 8) | octets[3]).toString(16);
-    hostname = `${hostname.slice(0, dottedTail.index)}${hi}:${lo}`;
+    const tail = dottedTail[1];
+    const tailIndex = dottedTail.index;
+    if (tail === undefined || tailIndex === undefined) return null;
+    const octets = parseIpv4Groups(tail);
+    if (!octets || tailIndex === 0 || hostname[tailIndex - 1] !== ":") return null;
+    const [o0, o1, o2, o3] = octets;
+    if (o0 === undefined || o1 === undefined || o2 === undefined || o3 === undefined) return null;
+    const hi = ((o0 << 8) | o1).toString(16);
+    const lo = ((o2 << 8) | o3).toString(16);
+    hostname = `${hostname.slice(0, tailIndex)}${hi}:${lo}`;
   }
   const halves = hostname.split("::");
   if (halves.length > 2) return null;
@@ -502,7 +507,7 @@ export function normalizeLocalBaseUrl(value: string): string | null {
  * bundle or a non-local createPersonalProvider could aim the backend at
  * internal services (127.0.0.0/8, 10/8, 172.16/12, 192.168/16, localhost).
  */
-function assertNotBlockedBaseUrl(value: string | undefined): void {
+function assertNotBlockedBaseUrl(value: string | null | undefined): void {
   if (!value) return;
   let parsed: URL;
   try {
@@ -727,7 +732,8 @@ async function dispatchFetch(
       if (bodyValue != null) plainInit.body = bodyValue;
       for (const key of ["scheduler", "priority", "window", "proxy", "duplex"] as const) {
         const value = source[key];
-        if (value !== undefined && plainInit[key] === undefined) plainInit[key] = value;
+        if (value !== undefined && plainInit[key] === undefined)
+          (plainInit as Record<string, unknown>)[key] = value;
       }
       for (const key of Object.keys(source)) {
         // F-6: never copy a caller-forged dispatcher/duplex expando; the pinned
@@ -812,7 +818,7 @@ function wrapStreamBodyForReplay(source: ReadableStream<Uint8Array>): {
         }
         return;
       }
-      let result: ReadableStreamReadResult<Uint8Array>;
+      let result: Awaited<ReturnType<typeof reader.read>>;
       try {
         result = await reader.read();
       } catch (error) {
@@ -895,7 +901,7 @@ function normalizeProviderInit(
     integrity: init.integrity,
     keepalive: init.keepalive,
   };
-  if (body !== undefined) plainInit.body = body;
+  if (body !== undefined) plainInit.body = body as RequestInit["body"];
   if (body instanceof ReadableStream) plainInit.duplex = "half";
   // F-2: return the plain init (never `new Request(url, plainInit)`):
   // constructing a Request from a stream body locks/disturbs that stream,
@@ -905,7 +911,8 @@ function normalizeProviderInit(
   for (const key of ["scheduler", "priority", "window", "proxy", "duplex"] as const) {
     try {
       const value = (init as unknown as Record<string, unknown>)[key];
-      if (value !== undefined && plainInit[key] === undefined) plainInit[key] = value;
+      if (value !== undefined && plainInit[key] === undefined)
+        (plainInit as Record<string, unknown>)[key] = value;
     } catch {
       // Read-only accessor; skip.
     }
@@ -964,7 +971,7 @@ function withInitOverrides(
     const sourceExt = source as Request & { priority?: unknown; window?: unknown };
     const overrideExt = overrides as RequestInit & { priority?: unknown; window?: unknown };
     const priority = overrideExt.priority ?? sourceExt.priority;
-    if (priority !== undefined) plainInit.priority = priority as RequestInit["priority"];
+    if (priority !== undefined) (plainInit as Record<string, unknown>).priority = priority;
     const windowValue = overrideExt.window ?? sourceExt.window;
     if (windowValue !== undefined) plainInit.window = windowValue as RequestInit["window"];
     // F-2: return a plain init (never new Request(source.url,...)): the
@@ -972,10 +979,13 @@ function withInitOverrides(
     // it. Dispatcher comes only from overrides, else the init's pinned
     // dispatcher; source expandos never overwrite it. No body is carried.
     for (const key of ["scheduler", "proxy"] as const) {
-      const value = (overrides as unknown as Record<string, unknown>)[key] ?? (source as unknown as Record<string, unknown>)[key];
+      const value =
+        (overrides as unknown as Record<string, unknown>)[key] ??
+        (source as unknown as Record<string, unknown>)[key];
       if (value !== undefined && plainInit[key] === undefined) plainInit[key] = value;
     }
-    const pinnedDispatcher = overrides.dispatcher ?? (init as RequestInit & { dispatcher?: unknown }).dispatcher;
+    const pinnedDispatcher =
+      overrides.dispatcher ?? (init as RequestInit & { dispatcher?: unknown }).dispatcher;
     if (pinnedDispatcher !== undefined) plainInit.dispatcher = pinnedDispatcher;
     return plainInit as RequestInit;
   }
@@ -1011,7 +1021,8 @@ function withInitOverrides(
     const value =
       (overrides as unknown as Record<string, unknown>)[key] ??
       (source as unknown as Record<string, unknown>)[key];
-    if (value !== undefined && plainInit[key] === undefined) plainInit[key] = value;
+    if (value !== undefined && plainInit[key] === undefined)
+      (plainInit as Record<string, unknown>)[key] = value;
   }
   if (plainInit.duplex === undefined && source.duplex !== undefined)
     plainInit.duplex = source.duplex;
@@ -1080,7 +1091,12 @@ function deferPinnedDispatcherCloseUntilBodyDone(
   }
   // F-1: null-body statuses cannot be rebuilt via new Response(stream,{status});
   // return the original (preserving ok/statusText) and close immediately.
-  if ((response.status >= 100 && response.status < 200) || response.status === 204 || response.status === 205 || response.status === 304) {
+  if (
+    (response.status >= 100 && response.status < 200) ||
+    response.status === 204 ||
+    response.status === 205 ||
+    response.status === 304
+  ) {
     void response.body?.cancel().catch(() => undefined);
     closePinnedDispatchers(cache);
     return response;
@@ -1142,22 +1158,40 @@ function deferPinnedDispatcherCloseUntilBodyDone(
         try {
           cloneReader ??= cloneSource.getReader();
           const result = await cloneReader.read();
-          if (result.done) { controller.close(); closeOnce(); return; }
+          if (result.done) {
+            controller.close();
+            closeOnce();
+            return;
+          }
           controller.enqueue(result.value);
-        } catch (error) { closeOnce(); controller.error(error); }
+        } catch (error) {
+          closeOnce();
+          controller.error(error);
+        }
       },
-      async cancel(reason) { closeOnce(); try { await cloneReader?.cancel(reason); } catch {} },
+      async cancel(reason) {
+        closeOnce();
+        try {
+          await cloneReader?.cancel(reason);
+        } catch {}
+      },
     });
-    const wrappedClone = new Response(cloneBody, { status: clone.status, statusText: clone.statusText, headers: clone.headers });
+    const wrappedClone = new Response(cloneBody, {
+      status: clone.status,
+      statusText: clone.statusText,
+      headers: clone.headers,
+    });
     Object.defineProperties(wrappedClone, {
       url: { value: clone.url, enumerable: true, configurable: true },
       redirected: { value: clone.redirected, enumerable: true, configurable: true },
       type: { value: clone.type, enumerable: true, configurable: true },
     });
-    (wrappedClone as Response & { clone: () => Response }).clone = () => wrapCloneBody(Response.prototype.clone.call(wrappedClone));
+    (wrappedClone as Response & { clone: () => Response }).clone = () =>
+      wrapCloneBody(Response.prototype.clone.call(wrappedClone));
     return wrappedClone;
   };
-  (wrapped as Response & { clone: () => Response }).clone = () => wrapCloneBody(Response.prototype.clone.call(wrapped));
+  (wrapped as Response & { clone: () => Response }).clone = () =>
+    wrapCloneBody(Response.prototype.clone.call(wrapped));
   return wrapped;
 }
 
@@ -1247,8 +1281,15 @@ async function pinFetchTargetUnchecked(
   }
   // F-10: *.localhost without a hook/dispatcher factory hands to fetch as-is
   // (OS loopback) instead of failing closed in the DNS branch.
-  if (hostname.endsWith(".localhost") && !options.assertDestination && !options.createPinnedDispatcher) {
-    const cleanInit = typeof Request !== "undefined" && init instanceof Request ? withInitOverrides(init, {}) : { ...(init as RequestInit & { dispatcher?: unknown }) };
+  if (
+    hostname.endsWith(".localhost") &&
+    !options.assertDestination &&
+    !options.createPinnedDispatcher
+  ) {
+    const cleanInit =
+      typeof Request !== "undefined" && init instanceof Request
+        ? withInitOverrides(init, {})
+        : { ...(init as RequestInit & { dispatcher?: unknown }) };
     delete (cleanInit as RequestInit & { dispatcher?: unknown }).dispatcher;
     return { url: rawUrl, init: cleanInit };
   }
@@ -1278,17 +1319,10 @@ async function pinFetchTargetUnchecked(
       if (classification === "blocked" && !isLocalhostName) {
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
       }
-      if (
-        pinOptions.requirePublicAddresses &&
-        (isLocalhostName || classification !== "other")
-      ) {
+      if (pinOptions.requirePublicAddresses && (isLocalhostName || classification !== "other")) {
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
       }
-      if (
-        pinOptions.requireLocalAddresses &&
-        !isLocalhostName &&
-        classification !== "local"
-      ) {
+      if (pinOptions.requireLocalAddresses && !isLocalhostName && classification !== "local") {
         throw new Error(`供应商请求 DNS 地址无效: ${rawUrl}`);
       }
     }
@@ -1414,7 +1448,10 @@ async function pinFetchTargetUnchecked(
     // F-3: literal/localhost paths inject no pinned dispatcher here, so a
     // forged dispatcher expando must be stripped before dispatch.
     const stripForgedDispatcher = (value: RequestInit): RequestInit => {
-      const clean = typeof Request !== "undefined" && value instanceof Request ? withInitOverrides(value, {}) : { ...(value as RequestInit & { dispatcher?: unknown }) };
+      const clean =
+        typeof Request !== "undefined" && value instanceof Request
+          ? withInitOverrides(value, {})
+          : { ...(value as RequestInit & { dispatcher?: unknown }) };
       delete (clean as RequestInit & { dispatcher?: unknown }).dispatcher;
       return clean;
     };
@@ -1488,7 +1525,9 @@ async function pinFetchTargetUnchecked(
     // plain fetch would re-resolve DNS at connect time (rebinding).
     throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${rawUrl}`);
   }
-  if (options.createPinnedDispatcher && options.pinnedFetch) {
+  // Both factories are guaranteed present here: the guard above throws
+  // when either is missing (fail-closed), so no second condition is needed.
+  {
     // Keep the original hostname in the URL so TLS SNI/certificate
     // verification and HTTP virtual-host routing use the DNS authority;
     // the dispatcher pins the actual connection to the validated addresses.
@@ -1611,7 +1650,7 @@ function teeReusableStreamBody(
 async function drainReusableBodyForReplay(spool: StreamBodyReplaySpool): Promise<boolean> {
   if (spool.overflowed || spool.failed || spool.cancelled) return false;
   while (!spool.ended) {
-    let result: ReadableStreamReadResult<Uint8Array>;
+    let result: Awaited<ReturnType<typeof spool.reader.read>>;
     try {
       result = await spool.reader.read();
     } catch {
@@ -1719,9 +1758,17 @@ function resolveConfiguredBasePathPin(
   const decodedRef = decodePathFully(referencePathname);
   if (decodedRef === null) return "/";
   const firstSegment =
-    decodedRef.replace(/\\/g, "/").split("/").find((segment) => segment !== "") ?? "";
+    decodedRef
+      .replace(/\\/g, "/")
+      .split("/")
+      .find((segment) => segment !== "") ?? "";
   const bareFirstSegment = firstSegment.split(";")[0] ?? firstSegment;
-  if (firstSegment === "" || bareFirstSegment === "api" || bareFirstSegment === "." || bareFirstSegment === "..") {
+  if (
+    firstSegment === "" ||
+    bareFirstSegment === "api" ||
+    bareFirstSegment === "." ||
+    bareFirstSegment === ".."
+  ) {
     return "/";
   }
   return inferencePrefixForPath(referencePathname) ?? `/${firstSegment}`;

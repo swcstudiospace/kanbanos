@@ -549,13 +549,31 @@ function substrateHttpRoundTrip(
         req.destroy();
       }
     };
+    // F-3 (repair): a fresh socket is still connecting when it is assigned
+    // (remoteAddress/remotePort are undefined until 'connect'), so send()'s
+    // loopback proof must wait for the connection instead of failing every
+    // round-trip: defer to the socket's 'connect' event, then run the same
+    // checks. A connected socket whose peer is not exactly the dialled
+    // loopback endpoint — or one that never connects — still fails closed.
+    let connectWaitArmed = false;
+    const attemptSend = () => {
+      if (socket === undefined || sent || settled) return;
+      if (socket.connecting) {
+        if (!connectWaitArmed) {
+          connectWaitArmed = true;
+          socket.once("connect", () => send());
+        }
+        return;
+      }
+      send();
+    };
     req.on("socket", (assigned: Socket) => {
       socket = assigned;
-      send();
+      attemptSend();
     });
     if (req.socket) {
       socket = req.socket as Socket;
-      queueMicrotask(send);
+      queueMicrotask(attemptSend);
     }
   });
 }
@@ -1019,6 +1037,21 @@ export class SubstrateSessionRegistry {
         try { drainVerified = verifier === undefined || verifier(request); } catch { return false; } // F-2: a throwing verifier fails closed (not applied) at drain
         return tokenOk && drainVerified;
       }
+      // F-4 (repair): a sender that was a LOCAL attached session at intake
+      // (its generation was snapshotted into the queued entry) but is no
+      // longer attached as that incarnation — ended or detached — loses
+      // its queued steering here; it must not fall through to the
+      // verifier-only branch below, which exists for senders that never had
+      // a local record.
+      const queuedSender = request as SteeringRequest & { senderGeneration?: number };
+      const senderStillAttachedAsIntakeIncarnation = [...this.#sessions.values()].some(
+        (other) =>
+          other.sessionId !== record.sessionId &&
+          other.state === "attached" &&
+          other.agentId === request.fromAgentId &&
+          other.generation === queuedSender.senderGeneration,
+      );
+      if (queuedSender.senderGeneration !== undefined && !senderStillAttachedAsIntakeIncarnation) return false;
       const staleLocalSender = [...this.#sessions.values()].some(
         (other) =>
           other.sessionId !== record.sessionId &&
@@ -1197,13 +1230,18 @@ export class SubstrateSessionRegistry {
 
   #hasCredential(record: SessionRecord): boolean {
     if (record.credentialRejected) return false;
-    // F-44: a present credential value counts even when a decoupled
-    // hasCredential() says false — otherwise a usable credential is stranded
-    // in needs-credentials without ever being probed/registered.
-    const token = this.#credentialToken();
-    if (token !== undefined && token !== "") return true;
+    // 在场判定只以 hasCredential 依赖为准（见 deps 契约："Presence only; the
+    // value is read separately via credential at register time"）。
+    // F-3（review）：此前 F-44 让 credential() 有值时覆盖 hasCredential() === false，
+    // 颠倒了契约优先级并破坏 spec 场景 11（无凭据 → needs-credentials）。
+    // F-44 担心的"可用凭据被困在 needs-credentials"不会因此复现：生产接线
+    // （kanbanos-protocol-entrypoint，F-43）从同一 env 通道同时派生两者，不会分叉；
+    // needs-credentials 期间的重试轮询会重新读取在场判定；在场但值为空时，
+    // #attachOnce 的注册时守卫仍失败关闭并重试。回归见 substrate-session.test.ts
+    // 的 "F-3 (review)" 用例。
     if (this.#deps.hasCredential !== undefined) return this.#deps.hasCredential();
-    return false;
+    const token = this.#credentialToken();
+    return token !== undefined && token !== "";
   }
 
   #decide(record: SessionRecord): SubstrateAttachState {

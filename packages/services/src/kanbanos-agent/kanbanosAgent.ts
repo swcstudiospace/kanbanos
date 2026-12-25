@@ -758,7 +758,16 @@ export interface IKanbanOSAgentService {
    */
   pauseSubstrateSteering(params: KanbanOSSteeringPauseParams): Promise<KanbanOSSteeringPauseResult>;
   /** F-8: substrate/steering intake (service wrapper mirroring pause wrappers). */
-  receiveSubstrateSteering(params: { requestId: string; targetSessionId: string; fromAgentId: string; message: string; fromAgentToken?: string }): Promise<{ status: "accepted"; requestId: string } | { status: "dropped"; requestId: string; reason: string }>;
+  receiveSubstrateSteering(params: {
+    requestId: string;
+    targetSessionId: string;
+    fromAgentId: string;
+    message: string;
+    fromAgentToken?: string;
+  }): Promise<
+    | { status: "accepted"; requestId: string }
+    | { status: "dropped"; requestId: string; reason: string }
+  >;
   /** 需要登录的 provider 目录（authKind 与当前登录引擎是否可执行）。 */
   getProviderLoginCatalog(): Promise<KanbanOSProviderLoginCatalogResult>;
   /** 开始一个 provider 登录会话（device-code / oauth-code）。 */

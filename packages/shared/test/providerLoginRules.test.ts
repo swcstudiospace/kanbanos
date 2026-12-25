@@ -359,6 +359,8 @@ describe("declarativeProviderLoginFlow", () => {
         clientId: "omp",
         authorizationEndpoint: "https://auth.stencil.so/oauth/authorize",
         tokenEndpoint: "https://auth.stencil.so/oauth/token",
+        callbackPort: 54547,
+        callbackPath: "/callback",
         scopes: ["openid", "profile", "email", "offline_access"],
       },
     });

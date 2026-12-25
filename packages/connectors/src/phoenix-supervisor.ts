@@ -608,7 +608,9 @@ export class PhoenixSupervisor {
     }
     if (this.#startPromise !== null) {
       await this.#startPromise;
-      if (this.#drainPromise !== null || this.#phase === "draining") return this.start();
+      // Read the phase through the getter here: the await above may have let a drain
+      // begin, so the compiler's narrowed type for #phase no longer reflects reality.
+      if (this.#drainPromise !== null || this.phase === "draining") return this.start();
       return this.status();
     }
     // F-5: an authenticated 401 is terminal with no retry this boot — a second
@@ -1313,13 +1315,31 @@ export class PhoenixSupervisor {
         if (authorization !== null) request.setHeader("authorization", authorization);
         request.end();
       };
+      // F-7 (repair): a fresh socket is still connecting when it is assigned
+      // (remoteAddress is undefined until 'connect'), so the loopback proof in
+      // send() must wait for the connection instead of failing every probe:
+      // defer to the socket's 'connect' event, then run the same exact-match
+      // check. A connected socket whose peer is not exactly loopback — or one
+      // that never connects — still fails closed.
+      let connectWaitArmed = false;
+      const attemptSend = () => {
+        if (socket === undefined || sent || settled) return;
+        if (socket.connecting) {
+          if (!connectWaitArmed) {
+            connectWaitArmed = true;
+            socket.once("connect", () => send());
+          }
+          return;
+        }
+        send();
+      };
       request.on("socket", (assigned: Socket) => {
         socket = assigned;
-        send();
+        attemptSend();
       });
       if (request.socket) {
         socket = request.socket as Socket;
-        queueMicrotask(send);
+        queueMicrotask(attemptSend);
       }
     });
   }
