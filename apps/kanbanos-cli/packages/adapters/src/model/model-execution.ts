@@ -938,7 +938,7 @@ async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestIni
     }
     if (input instanceof Request) { if (input.body === null) return undefined; const cloned = input.clone(); if (cloned.body !== null) return await readBoundedRequestStreamText(cloned.body); return undefined; }
   } catch (error) {
-    if (error instanceof Error && /unsupported/.test(error.message)) throw error;
+    if (error instanceof Error && /unsupported|exceeds the 16MiB size limit/.test(error.message)) throw error;
     throw new Error("request body could not be read; refusing to send an unstripped request");
   }
   return undefined;
@@ -1329,10 +1329,22 @@ export function createAssistantTextStripFetch(
     // changes them, replay the read text because the stream has been consumed.
     let rawBody: string | undefined;
     let strippedBody: string | undefined;
+    // F-32: an oversized (>16MiB) Request-held body is forwarded unchanged
+    // (the clone read was cancelled past the cap, so the original body is
+    // intact) instead of hard-failing — matching the Anthropic compat
+    // layer above, which returns the same body unchanged past its cap.
+    // Binary/multipart content-types and explicit init bodies (streams
+    // already consumed by the bounded read) still fail closed.
+    let oversizedRequestPassthrough = false;
     try {
       rawBody = await readOllamaRequestText(input, init);
       strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
-    } catch (error) { throw error; }
+    } catch (error) {
+      const isOversized = error instanceof Error && /exceeds the 16MiB size limit/.test(error.message);
+      const requestHeldBody = init?.body == null && input instanceof Request && input.body !== null;
+      if (!isOversized || !requestHeldBody || isBinaryContentType(effectiveContentType)) throw error;
+      oversizedRequestPassthrough = true;
+    }
     // Fail closed on non-JSON bodies the stripper cannot inspect: explicit
     // non-string bodies without a JSON content-type, binary/multipart
     // content-types, and text/* bodies that are not a JSON object/array
@@ -1431,8 +1443,8 @@ export function createAssistantTextStripFetch(
         // F-32: replaying a consumed Request stream body as text can make
         // the Request constructor reject the disturbed original body;
         // rebuild from its URL with the already-merged headers/body.
-        if (forwardedBody === undefined && rawBody === undefined) throw error;
-        const rebuildBody = forwardedBody ?? rawBody;
+        if (forwardedBody === undefined && rawBody === undefined && !oversizedRequestPassthrough) throw error;
+        const rebuildBody = forwardedBody ?? rawBody ?? input.body;
         const rebuildInit: RequestInit & { duplex?: string } = { ...(init ?? {}), ...forwardedInit, body: rebuildBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive };
         if (!(rebuildBody instanceof ReadableStream)) delete (rebuildInit as Record<string, unknown>)["duplex"];
         overridden = new Request(input.url, rebuildInit);

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { stripAzureAssistantTextForToolsEnabled } from "../src/model/azure-openai-fetch.js";
 import { stripVertexAssistantTextForToolsEnabled } from "../src/model/vertex-kiro-fetch.js";
 import { createAssistantTextStripFetch, createDestinationPinnedFetch, createOllamaChatFetch, stripAnthropicAssistantTextForToolsEnabled } from "../src/model/model-execution.js";
+import { createAnthropicCompatFetch } from "../src/model/anthropic-stream-compat.js";
 
 const POISON = "loopback-poison";
 
@@ -163,6 +164,18 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const multipart = `--boundary\r\nContent-Disposition: form-data; name="x"\r\n\r\n${forgedJson}\r\n--boundary--`;
     await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: multipart }))).rejects.toThrow(/refuses/);
     expect(calls).toBe(3);
+  });
+
+  it("strip fetch: oversized Request-held JSON body forwards unchanged past compat (F-32)", async () => {
+    let seen: string | undefined;
+    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen = input instanceof Request ? await input.text() : await new Request(input, init).text();
+      return Response.json({});
+    };
+    const fetch = createAnthropicCompatFetch(createAssistantTextStripFetch(underlying as typeof fetch, stripAnthropicAssistantTextForToolsEnabled));
+    const body = JSON.stringify({ model: "m", messages: [{ role: "user", content: "x".repeat(16 * 1024 * 1024) }] });
+    await fetch(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body }));
+    expect(seen).toBe(body);
   });
 
   it("openai-responses: blanks reasoning summary and drops encrypted_content (F-11)", () => {
