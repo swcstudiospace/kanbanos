@@ -303,8 +303,10 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // presented key: accept it only when its SHA-256 (raw/SPKI both tried)
   // equals the pin, then verify the signature with that bound key.
   const fpTrim = fingerprint?.trim() ?? "";
-  // F-2: bare 64-hex is also accepted as a hash pin (in addition to the raw-key interpretation in pinnedEd25519Key): the presented key is trusted only when its digest equals the pin.
-  const hashPin = /^(?:sha256:)?([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
+  // F-8: interpretations are disjoint — bare 64-hex is the raw key only
+  // (pinnedEd25519Key above); only an explicit `sha256:` prefix is a hash
+  // pin. Trying both for bare hex would trust the decoded public key itself.
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
@@ -363,6 +365,15 @@ interface SubstrateHttpResponse {
   readonly headers: IncomingMessage["headers"];
   readonly body: string;
   readonly socket: Socket | undefined;
+}
+
+/** F-9: same underlying connection, not necessarily same Socket wrapper
+ *  object (keep-alive pools may hand a new wrapper for the same connection).
+ *  Local+remote tuple distinguishes a fresh dial (new local port). */
+function isSameSocketConnection(a: Socket | undefined, b: Socket | undefined): boolean {
+  if (a === undefined || b === undefined) return false;
+  if (a === b) return true;
+  return a.remoteAddress === b.remoteAddress && a.remotePort === b.remotePort && a.localAddress === b.localAddress && a.localPort === b.localPort && a.localPort !== undefined;
 }
 
 /** One HTTP round-trip on `agent`; when `expectedSocket` is set the body is only
@@ -437,7 +448,7 @@ function substrateHttpRoundTrip(
         req.destroy();
         return;
       }
-      if (expectedSocket !== undefined && socket !== expectedSocket) {
+      if (expectedSocket !== undefined && !isSameSocketConnection(socket, expectedSocket)) {
         fail(new SubstrateUnverifiedResponderError());
         req.destroy();
         return;
@@ -505,7 +516,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // F-5: re-attest on the pinned socket BEFORE any secret is sent; the
     // post-POST check alone cannot protect already-delivered credentials.
     const preSend = await verifyResponder(challenge.socket);
-    if (forbidsReuse(preSend.headers) || preSend.socket === undefined || preSend.socket !== challenge.socket) throw new SubstrateUnverifiedResponderError();
+    if (forbidsReuse(preSend.headers) || preSend.socket === undefined || !isSameSocketConnection(preSend.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
     // F-6/F-70: never put the raw steering token in the POST body. Encrypt
     // it (AES-256-GCM) under sha256(token) ONLY — the challenge nonce is
     // deliberately NOT in the key: a logged nonce plus a later token leak
@@ -555,7 +566,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // re-challenge on the pinned socket. A `Connection: close` response (or a
     // destroyed/missing socket) cannot be re-challenged, so fail closed rather
     // than trusting a forgeable 200{agentId} from a socket swap after preSend.
-    if (response.socket !== undefined && response.socket !== challenge.socket) throw new SubstrateUnverifiedResponderError();
+    if (response.socket !== undefined && !isSameSocketConnection(response.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
     if (forbidsReuse(response.headers) || response.socket === undefined || response.socket.destroyed === true) throw new SubstrateUnverifiedResponderError();
     await verifyResponder(response.socket);
     return { agentId };

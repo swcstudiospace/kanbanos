@@ -330,7 +330,15 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     const alnumNeedles = needles.map(alnum).filter((n) => n !== "");
     const alnumWindows: string[] = [];
     for (const source of alnumNeedles) for (let i = 0; i + 24 <= source.length; i += 1) alnumWindows.push(source.slice(i, i + 24));
-    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedAlnum.toLowerCase().includes(n.toLowerCase()))) || alnumNeedles.some((n) => joinedAlnum.toLowerCase().includes(n)) || alnumWindows.some((w) => joinedAlnum.toLowerCase().includes(w))) reject();
+    // F-14: reject any >=12-char fragment (already-computed fragments and
+    // 12-char windows of the bearer alnum form) in joined alnum form — a
+    // 23-char visible fragment with separators must not slip past 24-windows.
+    const alnumFragments = fragments.map(alnum).filter((n) => n.length >= 12);
+    const joinedLower = joinedAlnum.toLowerCase();
+    const bearerAlnum = alnum(bearer);
+    const windows12: string[] = [];
+    for (let i = 0; i + 12 <= bearerAlnum.length; i += 1) windows12.push(bearerAlnum.slice(i, i + 12));
+    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedLower.includes(n.toLowerCase()))) || alnumNeedles.some((n) => joinedLower.includes(n)) || alnumWindows.some((w) => joinedLower.includes(w)) || alnumFragments.some((n) => joinedLower.includes(n)) || windows12.some((w) => joinedLower.includes(w))) reject();
   }
 }
 function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

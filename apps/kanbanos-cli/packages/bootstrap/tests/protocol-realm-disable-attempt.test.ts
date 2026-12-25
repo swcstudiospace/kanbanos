@@ -1711,12 +1711,13 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     expect("realmPlugin" in second).toBe(false);
     // F-3: passing `undefined` explicitly clears any caller/host-supplied
     // plugin; only the caller's own object is never mutated.
+    // F-15: undefined preserves (sentinel required to clear)
     const preserved = withPerSessionRealmPlugin(first, undefined);
-    expect(preserved.realmPlugin).toBeUndefined();
+    expect(preserved.realmPlugin).toBe(plugin);
     expect(first.realmPlugin).toBe(plugin);
     const hostPlugin = { recordDisableAttempt: () => undefined } as never;
     const hostOptions: { realmPlugin?: unknown } = { realmPlugin: hostPlugin };
-    expect(withPerSessionRealmPlugin(hostOptions, undefined).realmPlugin).toBeUndefined();
+    expect(withPerSessionRealmPlugin(hostOptions, undefined).realmPlugin).toBe(hostPlugin);
     expect(withPerSessionRealmPlugin(hostOptions, plugin).realmPlugin).toBe(plugin);
     expect(hostOptions.realmPlugin).toBe(hostPlugin);
   });

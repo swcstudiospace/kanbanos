@@ -2,6 +2,7 @@
 // 工具 id 就是内置 connector id，状态唯一来源是 ConnectorBootHandle 的快照；这里只做映射与严格校验，
 // 不持有状态、不持久化（持久化归 Host 偏好，Host 启动时用 toolkit/toggle 重放）。
 import { isProvablyLiveSubstrateMcpEntry, SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
+import { isSubstrateBearerEntry } from "@kanbanos/shared/substrate-mcp-entry";
 import {
   kanbanosProtocolErrorCodes,
   kanbanosSteeringPauseParamsSchema,
@@ -148,9 +149,11 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
  * connected HTTP server must not fail revocation/evict the session.
  */
 function has7410OrSubstrateBearer(entry: unknown, seen = new Set<object>()): boolean {
+  // F-11: canonical bearer check first (literal token via env opts; string/callable included).
+  if (isSubstrateBearerEntry(entry, { tokenValues: [process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""), envVarValues: process.env })) return true;
   if (typeof entry === "string") {
     const s = entry.replace(/\u0000/g, "");
-    void s;
+    void s; // F-11: string case handled by canonical check above
   }
   // Limited to canonical fields: URL fields (top-level + connection.*)
   // targeting loopback 7410, credential-subtree substrate_token, and

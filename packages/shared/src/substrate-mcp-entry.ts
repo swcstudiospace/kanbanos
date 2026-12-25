@@ -109,6 +109,16 @@ function tokenValueMatches(value: string, opts?: SubstrateTokenMatchOptions): bo
 }
 const CREDENTIAL_KEY_RE =
   /(?:bearer|auth|token|credential|secret|api[-_]?key|password|^env$|^headers$)/i;
+/** Canonical bearer check (exported for toolkit live-check, F-11): handles
+ *  string/callable/record entries; literal token values count via opts. */
+export function isSubstrateBearerEntry(
+  value: unknown,
+  opts?: SubstrateTokenMatchOptions,
+): boolean {
+  if (typeof value === "string") return tokenValueMatches(value, opts) || /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(value);
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
+  return isSubstrateBearer(value as Record<string, unknown>, opts);
+}
 function isSubstrateBearer(
   entry: Record<string, unknown>,
   opts?: SubstrateTokenMatchOptions,
@@ -202,7 +212,8 @@ function urlTargets7410(url: string): boolean {
     const afterSlashes = noQuery.includes("//")
       ? noQuery.slice(noQuery.indexOf("//") + 2)
       : noQuery;
-    const authority = afterSlashes.split("/", 1)[0] ?? "";
+    // F-12: strip userinfo (`user@host:7410`) before the anchored regex.
+    const authority = (afterSlashes.split("/", 1)[0] ?? "").split("@").pop() ?? "";
     // F-3: the host class must admit ':' so bare mapped-IPv6 spellings
     // (`::ffff:127.0.0.1:7410`, `0:0:0:0:0:ffff:7f00:1:7410`) match — the
     // port is the final `:7410` segment, still requiring a delimiter/end.

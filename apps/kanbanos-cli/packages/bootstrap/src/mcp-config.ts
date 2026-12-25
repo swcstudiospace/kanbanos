@@ -548,7 +548,10 @@ export function resolveEffectiveMcpConfiguration(input: {
     // reaches the client-defaulted 7410 target) regardless of
     // substrateEnabled/token stripping — otherwise it reaches the MCP
     // client via non-entrypoint callers (substrateEnabled===undefined).
-    if (stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
+    // F-10: gate fail-closed eviction when substrateEnabled===undefined on
+    // token-stripped names only — URL-less user entries relying on client
+    // defaults / later connect-time population must not be silently dropped.
+    if ((input.substrateEnabled !== undefined || tokenStrippedNames.includes(name)) && stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
       delete configured[name];
     }
   }

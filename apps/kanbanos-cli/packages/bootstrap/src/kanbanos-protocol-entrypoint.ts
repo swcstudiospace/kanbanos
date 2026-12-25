@@ -1334,19 +1334,21 @@ export function collectMergedPerSessionDisableAttempts(
   return collectConnectorDisableAttempts({ env: merged as NodeJS.ProcessEnv });
 }
 
-/** F-5: returns a new options object carrying `plugin` (or a copy with no added plugin); never mutates the caller's object, so a reused object cannot leak an earlier session's plugin into a later no-plugin session. */
+/** F-15: distinct clear sentinel — `undefined` preserves a host-supplied
+ *  plugin (pre-regression contract); only this sentinel clears it. */
+export const CLEAR_PER_SESSION_REALM_PLUGIN: unique symbol = Symbol("kanbanos.clearPerSessionRealmPlugin");
+/** F-5: returns a new options object carrying `plugin`; `undefined` preserves
+ *  the caller's plugin, CLEAR_PER_SESSION_REALM_PLUGIN deletes it. Never mutates caller. */
 export function withPerSessionRealmPlugin<T extends object>(
   options: T,
-  plugin: KanbanOSAppOptions["realmPlugin"],
+  plugin: KanbanOSAppOptions["realmPlugin"] | typeof CLEAR_PER_SESSION_REALM_PLUGIN,
 ): T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] } {
-  if (plugin === undefined) {
-    // `undefined` explicitly clears any caller/host-supplied `realmPlugin`
-    // (the entrypoint's startup/per-session plugin is authoritative); the
-    // copy still never mutates the caller.
+  if (plugin === CLEAR_PER_SESSION_REALM_PLUGIN) {
     const copy = { ...options } as Record<string, unknown>;
     delete copy["realmPlugin"];
     return copy as T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] };
   }
+  if (plugin === undefined) return { ...options } as T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] };
   return { ...options, realmPlugin: plugin };
 }
 
@@ -2310,7 +2312,7 @@ export async function runKanbanOSProtocolAgent(
         let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
         let sessionEnv: Record<string, string | undefined> = { ...sessionEnvRaw };
         let appOptionsWithPerSessionRealmPlugin: typeof appOptions =
-          withPerSessionRealmPlugin(appOptions, realmPlugin);
+          withPerSessionRealmPlugin(appOptions, realmPlugin ?? CLEAR_PER_SESSION_REALM_PLUGIN);
         // F-4: record disable attempts BEFORE per-session provisioning, so a
         // provisioning failure (assertCleared/createRealmPlugin) cannot lose
         // the audit trail. The later block is skipped when this succeeds.

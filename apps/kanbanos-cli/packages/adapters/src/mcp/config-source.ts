@@ -161,10 +161,13 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
   const out: Record<string, unknown> = {};
   seen.set(value, out);
   for (const k of Reflect.ownKeys(value)) {
-    // F-6: symbol-keyed state is copied, not silently dropped
-    const desc = Object.getOwnPropertyDescriptor(value, k);
-    const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
-    Object.defineProperty(out, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+    // F-13: per-key try/catch like the detached branch — a throwing getter
+    // or non-configurable key must not abort the whole pristine clone.
+    try {
+      const desc = Object.getOwnPropertyDescriptor(value, k);
+      const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
+      Object.defineProperty(out, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+    } catch { /* keep pristine clone; drop only this key */ }
   }
   return out;
 }

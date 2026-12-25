@@ -423,14 +423,16 @@ export async function createAppMcpConfigurationSource(input: {
       }
       const revOf = (v: unknown): string => {
         let key = "";
-        try { key = mcpConfigKey(v); } catch { key = "unkeyable"; }
+        // F-16: unkeyable must fail to a UNIQUE revision (never stable
+        // "unkeyable"/"nonplain"), else the fast path serves stale forever.
+        try { key = mcpConfigKey(v); } catch { return createHash("sha256").update(`unkeyable|${Date.now()}|${Math.random()}|${Math.random()}`).digest("hex"); }
         let ids = "";
         if (v !== null && typeof v === "object") {
           const rec = v as Record<string, unknown>;
           const servers = (rec["servers"] as Record<string, unknown> | undefined) ?? rec;
           if (servers !== null && typeof servers === "object") ids = Object.entries(servers).map(([n, e]) => `${n}#${e !== null && typeof e === "object" ? memoRefId(e as object) : String(e)}`).join(",");
         }
-        const deep = containsNonPlain(v) ? (identityMemoKey(v) ?? "nonplain") : "";
+        const deep = containsNonPlain(v) ? (identityMemoKey(v) ?? `nonplain|${Date.now()}|${Math.random()}`) : "";
         // F-3: hash before retaining in the long-lived revision string —
         // mcpConfigKey/fingerprint/ids may embed a literal bearer value.
         return createHash("sha256").update(`${key}|${ids}|${deep}`).digest("hex");

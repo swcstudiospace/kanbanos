@@ -37,13 +37,12 @@ export interface SubstrateMcpEntry {
 /** Loopback-only guard: Substrate is attached on 127.0.0.1 (specs), never a remote host by default. */
 export function buildSubstrateMcpEntry(url: string, bearerTokenEnvVar: string): SubstrateMcpEntry {
   const parsed = new URL(url);
-  // F-2: no `*.localhost` — a subdomain can resolve via hosts/DNS to a
-  // non-loopback target, and the attested transport only trusts literal
-  // loopback hosts; builder and transport must agree on "loopback".
-  const loopback =
-    parsed.hostname === "127.0.0.1" ||
-    parsed.hostname === "localhost" ||
-    parsed.hostname === "::1";
+  // F-7 (round 2): one literal loopback definition shared with
+  // assertLoopbackHttpUrl/expectedEndpointOf in substrate-session: only
+  // 127.0.0.1 (the normative signed endpoint). localhost/[::1]/*.localhost
+  // and mapped IPv6 may be classified loopback for eviction elsewhere, but
+  // an entry built for them could never pass attestation.
+  const loopback = parsed.hostname === "127.0.0.1";
   if (parsed.protocol !== "http:" || !loopback) {
     throw new Error("substrate MCP entry must be an http loopback URL");
   }
