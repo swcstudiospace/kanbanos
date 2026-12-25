@@ -382,6 +382,8 @@ describe("provider login port", () => {
       "provider:demo-oauth:expires_at": "1234",
       "provider:demo-oauth:token_type": "Bearer",
       "provider:demo-oauth:scopes": "api read",
+      "provider:demo-oauth:endpoint": null,
+      "provider:demo-oauth:account_id": null,
     });
   });
 });
@@ -451,6 +453,18 @@ describe("provider login persistence", () => {
     await expect(login("second")).resolves.toEqual(["omp-demo-1"]);
     expect(created).toHaveLength(1);
     expect(personal.get("omp-demo-1")?.access).toMatchObject({ apiKey: "second" });
+  });
+});
+
+describe("shared login provider origins", () => {
+  it("treats a corrupt record as empty", async () => {
+    for (const raw of ["{not json", "[1]", "null"]) {
+      const origins = createSharedLoginProviderOrigins({
+        loadMany: async (keys) => Object.fromEntries(keys.map((key) => [key, raw])),
+        updateMany: async () => true,
+      });
+      await expect(origins.load("demo")).resolves.toEqual({});
+    }
   });
 });
 

@@ -13,16 +13,26 @@ const REFRESH_TIMEOUT_MS = 15_000;
 
 interface LoginRefreshSpec {
   readonly loginProviderId: string;
-  /** 缺省时用登录落盘的 client_id / token_endpoint（来自登录规则）。 */
+  /** 缺省时用登录落盘的 client_id。 */
   readonly clientId?: string;
+  /** 缺省仅限 xAI（OIDC discovery）：用登录落盘的 token_endpoint，且主机必须属于 x.ai。 */
   readonly tokenEndpoint?: (endpoint: string | undefined) => string;
   /** 模板也供用户手填 API key：只有静态 key 就是登录签发的 token 时才接管。 */
   readonly sharedTemplate?: boolean;
 }
 
-function sharedSpec(loginProviderId: string): LoginRefreshSpec {
-  return { loginProviderId, sharedTemplate: true };
+/** refresh_token 只发往代码固定的端点；凭据库里的值不能改变目标主机。 */
+function sharedSpec(loginProviderId: string, tokenEndpoint?: string): LoginRefreshSpec {
+  return {
+    loginProviderId,
+    sharedTemplate: true,
+    ...(tokenEndpoint === undefined ? {} : { tokenEndpoint: () => tokenEndpoint }),
+  };
 }
+
+const KIMI_CN_TOKEN_ENDPOINT = "https://auth.kimi.com/api/oauth/token";
+const KIMI_GLOBAL_TOKEN_ENDPOINT = "https://auth.kimi.ai/api/oauth/token";
+const GITLAB_TOKEN_ENDPOINT = "https://gitlab.com/oauth/token";
 
 /** Built-in 模板 id -> 登录 provider 刷新规格（登录签发会过期的 token 且带 refresh_token 的模板）。 */
 const LOGIN_REFRESH_SPECS_BY_TEMPLATE: Readonly<Record<string, LoginRefreshSpec>> = {
@@ -42,12 +52,12 @@ const LOGIN_REFRESH_SPECS_BY_TEMPLATE: Readonly<Record<string, LoginRefreshSpec>
     tokenEndpoint: () => "https://auth.openai.com/oauth/token",
   },
   xai: sharedSpec("xai-oauth"),
-  "kimi-code-cn": sharedSpec("kimi-code"),
-  "kimi-code-intl": sharedSpec("kimi-code-global"),
-  "omp-gitlab-duo-chat": sharedSpec("gitlab-duo"),
-  "omp-gitlab-duo-messages": sharedSpec("gitlab-duo"),
-  "omp-gitlab-duo-responses": sharedSpec("gitlab-duo"),
-  "omp-gitlab-duo-agent": sharedSpec("gitlab-duo-agent"),
+  "kimi-code-cn": sharedSpec("kimi-code", KIMI_CN_TOKEN_ENDPOINT),
+  "kimi-code-intl": sharedSpec("kimi-code-global", KIMI_GLOBAL_TOKEN_ENDPOINT),
+  "omp-gitlab-duo-chat": sharedSpec("gitlab-duo", GITLAB_TOKEN_ENDPOINT),
+  "omp-gitlab-duo-messages": sharedSpec("gitlab-duo", GITLAB_TOKEN_ENDPOINT),
+  "omp-gitlab-duo-responses": sharedSpec("gitlab-duo", GITLAB_TOKEN_ENDPOINT),
+  "omp-gitlab-duo-agent": sharedSpec("gitlab-duo-agent", GITLAB_TOKEN_ENDPOINT),
 };
 
 export function loginRefreshSpecFor(
@@ -86,6 +96,19 @@ function isSnowflakeEndpoint(endpoint: string | null | undefined): boolean {
     return url.protocol === "https:" && url.hostname.endsWith(".snowflakecomputing.com");
   } catch {
     return false;
+  }
+}
+
+function xaiTokenEndpoint(endpoint: string | null | undefined): string | undefined {
+  if (!endpoint) return undefined;
+  try {
+    const url = new URL(endpoint);
+    const host = url.hostname.toLowerCase();
+    return url.protocol === "https:" && (host === "x.ai" || host.endsWith(".x.ai"))
+      ? endpoint
+      : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -130,9 +153,9 @@ export async function resolveFreshLoginAccessToken(
   }
 
   const clientId = spec.clientId ?? stored[`${prefix}:client_id`];
-  const tokenEndpoint =
-    spec.tokenEndpoint?.(stored[`${prefix}:endpoint`] ?? undefined) ??
-    stored[`${prefix}:token_endpoint`];
+  const tokenEndpoint = spec.tokenEndpoint
+    ? spec.tokenEndpoint(stored[`${prefix}:endpoint`] ?? undefined)
+    : xaiTokenEndpoint(stored[`${prefix}:token_endpoint`]);
   if (!clientId || !tokenEndpoint) return undefined;
 
   const form = new URLSearchParams({

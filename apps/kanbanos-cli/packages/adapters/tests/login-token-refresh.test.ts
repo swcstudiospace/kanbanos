@@ -306,4 +306,38 @@ describe("login token refresh — race and fallback paths", () => {
     await expect(resolve("stale-tok")).resolves.toBe("x-new");
     expect(calls).toEqual(["https://auth.x.ai/token"]);
   });
+
+  it("never sends a refresh token to a host named only by the credential store", async () => {
+    const calls: string[] = [];
+    const fetchFn = (async (input: unknown) => {
+      calls.push(String(input));
+      return Response.json({ access_token: "new", expires_in: 3600 });
+    }) as typeof fetch;
+    const resolve = (templateId: string, loginProviderId: string) => {
+      const prefix = `provider:${loginProviderId}`;
+      const fake = fakeStore({
+        [`${prefix}:access_token`]: "stale-tok",
+        [`${prefix}:login_access_token`]: "stale-tok",
+        [`${prefix}:refresh_token`]: "ref-1",
+        [`${prefix}:expires_at`]: String(NOW - 1000),
+        [`${prefix}:client_id`]: "client",
+        [`${prefix}:token_endpoint`]: "https://other.example/token",
+      });
+      return resolveFreshLoginAccessToken(
+        { ...depsWith(fake.store, fetchFn), staticFallback: "stale-tok" },
+        loginRefreshSpecFor({
+          access: { type: "api-key" } as never,
+          templateId: templateId as never,
+        })!,
+      );
+    };
+    await expect(resolve("xai", "xai-oauth")).resolves.toBeUndefined();
+    expect(calls).toEqual([]);
+    await expect(resolve("kimi-code-cn", "kimi-code")).resolves.toBe("new");
+    await expect(resolve("omp-gitlab-duo-chat", "gitlab-duo")).resolves.toBe("new");
+    expect(calls).toEqual([
+      "https://auth.kimi.com/api/oauth/token",
+      "https://gitlab.com/oauth/token",
+    ]);
+  });
 });

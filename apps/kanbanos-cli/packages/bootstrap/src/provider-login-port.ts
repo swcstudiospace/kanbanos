@@ -139,6 +139,21 @@ export interface LoginProviderOrigins {
   save(loginProviderId: string, origins: Readonly<Record<string, string>>): Promise<void>;
 }
 
+/** 损坏的来源记录按无记录处理：下次登录新建并覆写，而不是永久阻塞登录落盘。 */
+function parseOrigins(raw: string): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
+
 /** 来源记录与登录凭据放在同一个共享凭据库命名空间。 */
 export function createSharedLoginProviderOrigins(
   store: Pick<SharedKanbanOSCredentialStore, "loadMany" | "updateMany">,
@@ -149,7 +164,7 @@ export function createSharedLoginProviderOrigins(
     async load(loginProviderId) {
       const key = keyFor(loginProviderId);
       const raw = (await store.loadMany([key]))[key];
-      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+      return raw ? parseOrigins(raw) : {};
     },
     async save(loginProviderId, origins) {
       await store.updateMany({ [keyFor(loginProviderId)]: JSON.stringify(origins) });
