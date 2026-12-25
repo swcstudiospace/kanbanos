@@ -164,9 +164,7 @@
       "reason": "Upstream attribution: this codebase derives from ZCode (Z.AI); notice required to be preserved.",
       "owner": "legal",
       "pattern": "^ZCode$",
-      "paths": [
-        "LICENSE"
-      ]
+      "paths": ["LICENSE"]
     },
     {
       "id": "realm-upstream-host-id",
@@ -174,9 +172,7 @@
       "reason": "docs/realm-upstream-requests.md UR-6 quotes agent-realm's HOST_IDS enum verbatim: zcode is an upstream host id in agent-realm src/core/policy.schema.json, not this product's brand. The upstream request (register a kanbanos host id) is meaningless without naming the existing enum value.",
       "owner": "Lane E: Realm client",
       "pattern": "^zcode$",
-      "paths": [
-        "docs/realm-upstream-requests.md"
-      ]
+      "paths": ["docs/realm-upstream-requests.md"]
     }
   ]
 }
