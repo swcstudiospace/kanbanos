@@ -83,4 +83,11 @@ describe("F-12 substrate MCP entry URL sources", () => {
     expect(isProvablyLiveSubstrateMcpEntry("http://attacker.example:7410/")).toBe(false);
     expect(isProvablyLiveSubstrateMcpEntry("http://127.0.0.1:9999/")).toBe(false);
   });
+  it("F-2: token references in Map/Set entries and array extra own properties are built-in", () => {
+    const distinct = { type: "http", url: "http://127.0.0.1:9999/" };
+    expect(isBuiltInSubstrateMcpEntry({ ...distinct, headers: new Map([["Authorization", "Bearer ${SUBSTRATE_TOKEN}"]]) })).toBe(true);
+    expect(isBuiltInSubstrateMcpEntry({ ...distinct, headers: new Set(["Bearer ${SUBSTRATE_TOKEN}"]) })).toBe(true);
+    expect(isBuiltInSubstrateMcpEntry({ ...distinct, args: Object.assign(["x"], { Authorization: "Bearer ${SUBSTRATE_TOKEN}" }) })).toBe(true);
+    expect(isBuiltInSubstrateMcpEntry({ ...distinct, headers: new Map([["Authorization", "Bearer clean"]]) })).toBe(false);
+  });
 });

@@ -528,6 +528,39 @@ it("F-3: listener joining during the final allowed notify pass is still notified
   }
 });
 
+it("F-3: a listener subscribing another on every invocation terminates at the drain", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-join-drain-bound-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let flipped = false;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (servers, _pluginServers, enabled) => ({
+      enabled,
+      servers: flipped ? { ...servers, substrate: { type: "http", url: "http://127.0.0.1:7410/" } as never } : servers,
+    }),
+  });
+  try {
+    let calls = 0;
+    const spawn = (): (() => void) => () => { calls += 1; source.subscribe(spawn()); };
+    source.subscribe(spawn());
+    flipped = true;
+    source.getSnapshot();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls).toBeGreaterThan(0);
+    expect(calls).toBeLessThan(100); // drain deliveries are bounded; joiners appended during delivery wait for a later generation
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-5 (round): caller mutation of a broker handler's fields does not leak into the pristine restore", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-handler-pristine-"));
   const config = join(root, "config.json");

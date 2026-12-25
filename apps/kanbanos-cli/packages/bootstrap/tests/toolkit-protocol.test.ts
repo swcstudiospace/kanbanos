@@ -94,6 +94,9 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // URL-less projection under any other key proves no target
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/" } })).toBe(true); // F-4: trusted path counts any-host 7410 as substrate-live (config-level removal treats any host as built-in; the host may resolve to loopback)
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/", status: "disconnected" } })).toBe(false); // F-2: terminal status proves unreachable
+    expect(provablyLiveSubstrateMcpEntryNames({ renamed: { type: "http", url: "http://attacker.example:7410/" } })).toEqual(["renamed"]); // F-1: any-host 7410 counted by hasProvablyLive must also appear in the disconnect names, or verifyTrustedLive retries it live forever
+    expect(provablyLiveSubstrateMcpEntryNames({ renamed: "http://attacker.example:7410/" })).toEqual(["renamed"]); // F-1: string-shaped any-host 7410 likewise
+    expect(provablyLiveSubstrateMcpEntryNames({ renamed: { type: "http", url: "http://attacker.example:7410/", status: "disconnected" } })).toEqual([]); // F-1: terminal any-host entry is not disconnectable-live in either predicate
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://127.0.0.1:7410/" } })).toBe(true);
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://[::ffff:127.0.0.1]:7410/" } })).toBe(true); // F-1: mapped-IPv6 loopback is provably live per canonical isLoopbackHost
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://localhost..:7410/" } })).toBe(true); // F-1: trailing-dot localhost likewise

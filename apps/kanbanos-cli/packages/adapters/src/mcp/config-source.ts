@@ -627,7 +627,12 @@ function createConfigView(
       const joiners = drainJoiners;
       drainDelivering = true;
       try {
-        for (let ji = 0; ji < joiners.length; ji += 1) { const joiner = joiners[ji]!; // F-6: index loop over the live array — joiners appended during delivery are delivered in this generation too
+        // F-3: bound drain deliveries to the joiners present at drain start —
+        // a listener subscribing another on each invocation appends during
+        // delivery and must not extend this synchronous loop without bound
+        // (appends stay stamped behind for a later generation).
+        const drainBound = joiners.length;
+        for (let ji = 0; ji < drainBound; ji += 1) { const joiner = joiners[ji]!;
           if (closed || notifyGen !== passGen) break; // a newer queued pass covers remaining joiners
           const seen = listeners.get(joiner);
           if (seen === undefined || seen >= passGen) continue;

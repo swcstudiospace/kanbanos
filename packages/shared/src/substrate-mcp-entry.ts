@@ -235,7 +235,48 @@ function isSubstrateBearer(
     if (seen.has(value)) return false;
     seen.add(value);
     try {
-      if (Array.isArray(value)) return value.some((item) => visit(item, seen, credential));
+      if (Array.isArray(value)) {
+        if (value.some((item) => visit(item, seen, credential))) return true;
+        // F-2: extra own properties on an array (beyond indices/length) are
+        // invisible to the element walk — e.g. arr.Authorization bearing the
+        // token — so walk them like object keys, fail-closed on accessors.
+        return Reflect.ownKeys(value).some((k) => {
+          if (k === "length") return false;
+          if (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k) && Number(k) < value.length) return false;
+          const cred = credential || (typeof k === "string" && CREDENTIAL_KEY_RE.test(k));
+          if (
+            cred &&
+            typeof k === "string" &&
+            (/substrate_token/i.test(k) || tokenValueMatches(k, opts))
+          )
+            return true;
+          let val: unknown;
+          const fd = Object.getOwnPropertyDescriptor(value, k);
+          if (fd !== undefined && !("value" in fd)) return true; // F-9: accessor fail-closed, as below
+          try {
+            val = fd !== undefined && "value" in fd ? fd.value : (value as unknown as Record<PropertyKey, unknown>)[k];
+          } catch {
+            return true;
+          }
+          return visit(val, seen, cred);
+        });
+      }
+      // F-2: Map/Set entries are invisible to key walks — a headers Map (or a
+      // Set) holding "Authorization: Bearer <token>" must count, matching
+      // containsTokenReference in mcp-config. On a miss, fall through to the
+      // own-keys walk below for any extra own properties.
+      if (value instanceof Map) {
+        if (
+          [...value.entries()].some(
+            ([mk, mv]) =>
+              visit(mk, seen, credential) ||
+              visit(mv, seen, credential || (typeof mk === "string" && CREDENTIAL_KEY_RE.test(mk))),
+          )
+        )
+          return true;
+      } else if (value instanceof Set) {
+        if ([...value.values()].some((item) => visit(item, seen, credential))) return true;
+      }
       if (typeof value === "function") {
         return Reflect.ownKeys(value).some((k) => {
           if (k === "arguments" || k === "caller") return false;

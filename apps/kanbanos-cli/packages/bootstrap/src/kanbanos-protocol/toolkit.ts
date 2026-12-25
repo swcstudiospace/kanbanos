@@ -225,12 +225,15 @@ export function liveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiv
 function isProvablyLiveSubstrateEntry(entry: unknown, hostEnv?: SubstrateLiveEnv): boolean {
   if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
   try {
-    if (typeof entry === "string") return urlTargetsLoopback7410(entry.replace(/\u0000/g, ""));
+    // F-1: any-host 7410 here, matching hasProvablyLiveSubstrateMcpEntry — an
+    // any-host entry must appear in these names so verifyTrustedLive can
+    // disconnect it and re-list instead of retrying it live forever.
+    if (typeof entry === "string") return urlTargets7410(entry.replace(/\u0000/g, ""));
     if (entry === null || typeof entry !== "object") return false;
     const rec = entry as Record<string, unknown>;
     const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
     if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-    return entryUrls(rec).some(urlTargetsLoopback7410);
+    return entryUrls(rec).some(urlTargets7410);
   } catch { return true; } // F-39: unreadable entry fail-closes to still-live
 }
 
