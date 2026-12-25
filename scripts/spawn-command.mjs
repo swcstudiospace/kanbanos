@@ -526,6 +526,60 @@ export function trustedWindowsComSpecPath(env = process.env, resolveRealPath = r
   return resolveTrustedWindowsSystemTool(env, "cmd.exe", resolveRealPath);
 }
 
+// F-14 (review round): stripped-CI fallback — when no corroborated system
+// root can be derived (SystemRoot/windir/SystemDrive absent or stripped),
+// every shell spawn previously threw instead of using the real system
+// tool. Fall back to the canonical <drive>:\Windows\System32|SysWOW64\<tool>
+// on the SystemDrive / execPath drive, but only when the injected resolver
+// (realpathSync in production) verifies it exists and the resolved path is
+// exactly that canonical admin-protected shape — a junction out of it, a
+// temp segment, or a %VAR% spelling fails closed (null).
+export function fallbackWindowsSystemToolPath(env = process.env, resolveRealPath = realpathSync, fileName) {
+  if (!resolveRealPath || typeof fileName !== "string") return null;
+  const drives = [];
+  const addDrive = (d) => {
+    if (typeof d === "string" && /^[a-zA-Z]:$/.test(d.trim())) {
+      const dd = d.trim().toLowerCase();
+      if (!drives.includes(dd)) drives.push(dd);
+    }
+  };
+  addDrive(env?.SystemDrive);
+  if (typeof env?.ComSpec === "string") addDrive(/^([a-zA-Z]:)/.exec(env.ComSpec.trim())?.[1]);
+  if (typeof process.execPath === "string") addDrive(/^([a-zA-Z]:)/.exec(process.execPath)?.[1]);
+  addDrive("C:");
+  const candidates = [];
+  if (typeof env?.ComSpec === "string") {
+    const given = normalizeWindowsAbsolutePath(env.ComSpec);
+    if (given && given.toLowerCase().endsWith(`\\${fileName.toLowerCase()}`)) candidates.push(given);
+  }
+  for (const d of drives)
+    for (const dir of ["System32", "SysWOW64"])
+      candidates.push(normalizeWindowsAbsolutePath(`${d}\\Windows\\${dir}\\${fileName}`));
+  const shape = new RegExp(`^[a-z]:\\\\windows\\\\(?:system32|syswow64)\\\\${fileName.replace(".", "\\.")}$`, "i");
+  for (const c of candidates.filter(Boolean)) {
+    if (/[%!]/.test(c)) continue;
+    const segs = c.slice(3).split("\\");
+    if (segs.includes("temp") || segs.includes("tmp")) continue;
+    let resolved;
+    try {
+      const r = resolveRealPath(c);
+      resolved = typeof r === "string" ? normalizeWindowsAbsolutePath(r) : null;
+    } catch {
+      continue;
+    }
+    if (resolved && shape.test(resolved)) return resolved;
+  }
+  return null;
+}
+
+export function fallbackWindowsWhereExePath(env = process.env, resolveRealPath = realpathSync) {
+  return fallbackWindowsSystemToolPath(env, resolveRealPath, "where.exe");
+}
+
+export function fallbackWindowsComSpecPath(env = process.env, resolveRealPath = realpathSync) {
+  return fallbackWindowsSystemToolPath(env, resolveRealPath, "cmd.exe");
+}
+
 // F-11 (round-2): a where-resolved pnpm.cmd/pnpm.exe must prove provenance, not
 // just shape. UNC/device/drive-relative candidates and any path under a merely
 // PATH-writable directory are rejected outright; only a drive-absolute local
@@ -1143,7 +1197,8 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   // cwd-first cmd.exe search; [] when no trusted where.exe is available.
   const matchGenericBare = (wantStem, wantExt) => {
     if (!validBareName) return [];
-    const whereExe = trustedWindowsWhereExePath(env, resolveReal);
+    const whereExe =
+      trustedWindowsWhereExePath(env, resolveReal) ?? fallbackWindowsWhereExePath(env, resolveReal);
     if (!whereExe) return null;
     const found = spawnSync(whereExe, [bareName], { encoding: "utf8", env });
     const candidates = String(found.stdout ?? "")
@@ -1178,7 +1233,8 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // closed, no legacy bare-PATH fallback) from "no candidate / no trusted
     // where.exe" (legacy fallback at the runCommand layer only).
     if (!validBareName) return { trusted: null, candidates: [] };
-    const whereExe = trustedWindowsWhereExePath(env, resolveReal);
+    const whereExe =
+      trustedWindowsWhereExePath(env, resolveReal) ?? fallbackWindowsWhereExePath(env, resolveReal);
     if (!whereExe) return { trusted: null, candidates: [] };
     const found = spawnSync(whereExe, [bareName], { encoding: "utf8", env });
     const candidates = String(found.stdout ?? "")
@@ -1200,7 +1256,8 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     };
   };
   if (bareName && toolBasenames(stemOf)) {
-    const whereExe = trustedWindowsWhereExePath(env, resolveReal);
+    const whereExe =
+      trustedWindowsWhereExePath(env, resolveReal) ?? fallbackWindowsWhereExePath(env, resolveReal);
     if (!whereExe)
       throw new Error(`refusing bare ${stemOf} spawn without a trusted where.exe: ${command}`);
     const found = spawnSync(whereExe, [bareName], { encoding: "utf8", env });
@@ -1578,13 +1635,58 @@ function resolveWindowsSpawnForRunCommand(command, options) {
       allowCallerNamedPath: options.allowCallerNamedPath ?? false,
     });
   } catch (error) {
-    // F-15 (review): no legacy bare-PATH fallback at this layer either —
-    // a bare git/node (or bare .exe) with no trusted-where/realpath
-    // candidate fails closed instead of PATH-spawning unchecked (a
-    // planted earlier-PATH binary would execute). Migration shim for
-    // legitimate non-allowlisted installs: pass an explicit absolute
-    // path with allowCallerNamedPath:true, or install under a trusted
-    // root (see ACCEPTED_WINDOWS_TOOL_ROOTS).
+    // F-13/F-14 (review): restore the pre-trust legacy contract at the
+    // runCommand layer for spawns that involve no cwd search ambiguity
+    // for direct executables, so legitimate non-allowlisted installs
+    // (C:\Tools\git\git.exe, PATH-only git in minimal CI) keep spawning
+    // without every caller migrating to allowCallerNamedPath:
+    // - absolute non-tool .exe: the caller named the concrete file —
+    //   direct spawn, no PATH/cwd search, no shell interpretation.
+    // - absolute non-tool .cmd/.bat, or a .cmd/.bat refused only for a
+    //   missing trusted ComSpec: run under the realpath-verified
+    //   canonical system cmd.exe fallback (F-14 stripped-env case).
+    // - bare generic git/node/7z/g++ (.exe or extensionless): legacy
+    //   PATH direct spawn ONLY when no corroborated trusted where.exe
+    //   exists; a corroborated where.exe that found only untrusted
+    //   candidates stays fail-closed (planted earlier-PATH binary).
+    // Tool basenames (pnpm/npm), paired-% spellings, trailing-dot/space
+    // spellings, relative paths and bare .cmd/.bat stay fail-closed.
+    const env = options.env ?? process.env;
+    const base =
+      typeof command === "string"
+        ? command.split(/[\\/]/).pop().replace(/^[a-zA-Z]:/, "").toLowerCase()
+        : "";
+    const stem = base.replace(/\.(exe|cmd|bat)$/, "");
+    const isTool = stem === "pnpm" || stem === "npm";
+    const absolute = typeof command === "string" && /^[a-zA-Z]:[\\/]/.test(command);
+    const clean =
+      typeof command === "string" &&
+      !hasWindowsShellExpansion(command) &&
+      command === command.replace(/[. ]+$/, "");
+    const comSpecRefusal =
+      error instanceof Error && /trusted ComSpec/.test(error.message);
+    if (clean && !isTool && absolute && /\.exe$/i.test(command)) {
+      return { shell: undefined, command, direct: true };
+    }
+    if (
+      clean &&
+      !isTool &&
+      /\.(cmd|bat)$/i.test(command) &&
+      (absolute || comSpecRefusal)
+    ) {
+      const fb = fallbackWindowsComSpecPath(env, (p) => realpathSync(p));
+      if (fb) return { shell: fb, command: quoteWindowsShellCommand(command) };
+    }
+    if (
+      clean &&
+      !isTool &&
+      typeof command === "string" &&
+      !/[\\/]/.test(command) &&
+      /^[a-z0-9_+][a-z0-9_+-]*(?:\.exe)?$/i.test(command) &&
+      trustedWindowsWhereExePath(env, (p) => realpathSync(p)) === null
+    ) {
+      return { shell: undefined, command, direct: true };
+    }
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32

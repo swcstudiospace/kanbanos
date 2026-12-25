@@ -179,15 +179,20 @@ describe("process provider registry runtime", () => {
       // oversized revision pass/fail spuriously).
       const parseBuiltinRevision = (value: string | undefined): string | null => {
         if (typeof value !== "string") return null;
-        // F-15: accept leading zeros (normalise them away), validate the
-        // suffix segment, and compare as digit strings — never Number().
+        // F-15 (review): reject leading zeros instead of normalising them
+        // away — a non-canonical 'kanbanos-builtin:000123:...' spelling must
+        // not satisfy the exact String(expectedRevision) comparison.
         const m = /^kanbanos-builtin:(\d+):([A-Za-z0-9._-]+)$/.exec(value);
-        return m ? m[1].replace(/^0+(?=\d)/, "") : null;
+        return m && !/^0\d/.test(m[1]) ? m[1] : null;
       };
       const assertObservedExact = (expectedRevision: number) => {
         polledSnapshotRevision = undefined;
         polledAccountMismatch = false;
-        const next = runtime.runtime.registryService.getSnapshot()!;
+        const next = runtime.runtime.registryService.getSnapshot();
+        if (!next) {
+          polledSnapshotRevision = undefined;
+          throw new Error("snapshot momentarily undefined (mid-republish); retrying poll");
+        }
         polledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         polledAccountMismatch = next.account.basedOnKanbanOSBuiltinRevision !== next.config.kanbanosBuiltinRevision;
         expect(parseBuiltinRevision(next.config.kanbanosBuiltinRevision)).toBe(String(expectedRevision));
@@ -307,7 +312,12 @@ describe("process provider registry runtime", () => {
         // F-13: snapshot -> disk -> snapshot again; if the snapshot moved
         // during the async disk read the pair is not atomic, so retry the
         // poll instead of failing a correct snapshot as stale (or vice versa).
-        const beforeRead = runtime.runtime.registryService.getSnapshot()!;
+        const beforeRead = runtime.runtime.registryService.getSnapshot();
+        if (!beforeRead) {
+          lastPolledSnapshotRevision = undefined;
+          lastDiskReadError = "Error: snapshot momentarily undefined before disk read (mid-republish); retrying poll";
+          throw new Error("snapshot momentarily undefined before disk read (mid-republish); retrying poll");
+        }
         let diskRevision: number;
         try {
           diskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
@@ -316,7 +326,13 @@ describe("process provider registry runtime", () => {
           lastDiskReadError = readError instanceof Error ? `${readError.name}: ${readError.message}` : String(readError);
           throw readError;
         }
-        const afterRead = runtime.runtime.registryService.getSnapshot()!;
+        const afterRead = runtime.runtime.registryService.getSnapshot();
+        if (!afterRead) {
+          lastPolledSnapshotRevision = undefined;
+          lastObservedDiskRevision = diskRevision;
+          lastDiskReadError = "Error: snapshot momentarily undefined after disk read (mid-republish); retrying poll";
+          throw new Error("snapshot momentarily undefined after disk read (mid-republish); retrying poll");
+        }
         if (afterRead.config.kanbanosBuiltinRevision !== beforeRead.config.kanbanosBuiltinRevision) {
           lastPolledSnapshotRevision = afterRead.config.kanbanosBuiltinRevision;
           // F-19: record the disk revision actually read and a distinct
@@ -347,7 +363,12 @@ describe("process provider registry runtime", () => {
         // so an external write before/after the provider read fails here.
         expect(parseBuiltinRevision(pinnedRevision)).toBe(String(expectedDiskRevision));
         const provider = runtime.runtime.registryService.getProvider("account:bigmodel-individual-coding-plan");
-        const after = runtime.runtime.registryService.getSnapshot()!;
+        const after = runtime.runtime.registryService.getSnapshot();
+        if (!after) {
+          lastPolledSnapshotRevision = undefined;
+          lastDiskReadError = "Error: snapshot momentarily undefined after getProvider (mid-republish); retrying poll";
+          throw new Error("snapshot momentarily undefined after getProvider (mid-republish); retrying poll");
+        }
         expect(after.config.kanbanosBuiltinRevision).toBe(pinnedRevision);
         expect(after.account.basedOnKanbanOSBuiltinRevision).toBe(pinnedRevision);
         // F-14 (this round): record a read/parse failure of the

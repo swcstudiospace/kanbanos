@@ -463,8 +463,10 @@ try {
   packagedWireExecution = { state: getAutoUpdaterState().kind, tokenCalls: tokenCalls - beforeTok, downloadError: dlErr, wire: wire.slice(beforeWire).map((w) => ({ url: w.url, headers: { ...w.headers } })), logs: [...globalThis.__smokeLogs] };
 } catch (e) { packagedWireExecution = { error: String(e?.message ?? e), state: null, tokenCalls: null, downloadError: null, wire: [], logs: [] }; }
 finally { try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {} }
-// F-13/F-19 (review): executed packaged GitHub wire leg — real setFeedURL
-// GitHub provider construction + real check/download through the real
+// F-13/F-19 (review): executed packaged GitHub wire leg — real
+// initAutoUpdater/applyGitHubUpdateProvider GitHub provider construction
+// (F-17 review: not a direct setFeedURL call bypassing that construction)
+// + real check/download through the real
 // provider, with only the transport executor intercepted to the local
 // fixture server (records the exact options/headers electron-updater
 // would put on the GitHub wire). Not a stubbed check/feed capture, and
@@ -472,6 +474,7 @@ finally { try { Object.defineProperty(app, 'isPackaged', { value: false, configu
 // GitHub URLs, update-downloaded state, and no credential on the wire.
 let packagedGitHubWireExecution = null;
 let ghOrigExecutor;
+let ghRequestHeadersBefore;
 try {
   Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
   const ghRequests = [];
@@ -511,15 +514,26 @@ try {
   }
   autoUpdater.httpExecutor = ghExecutor;
   const ghBeforeTok = tokenCalls; const ghBeforeWire = wire.length; globalThis.__smokeLogs.length = 0; mode = 'present';
-  autoUpdater.setFeedURL({ provider: 'github', owner: 'swcstudiospace', repo: 'kanbanos' });
+  ghRequestHeadersBefore = autoUpdater.requestHeaders && typeof autoUpdater.requestHeaders === 'object' ? { ...autoUpdater.requestHeaders } : autoUpdater.requestHeaders;
+  // F-17 (review): construct the GitHub provider through the real
+  // initAutoUpdater/applyGitHubUpdateProvider path (isPackaged mocked, no
+  // dev feed URL) instead of calling setFeedURL directly, so a
+  // credential/header injected inside that construction — outside the
+  // feed object — is exercised on this wire leg.
+  await initAutoUpdater({ settingService, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
+  await settle();
+  const ghInitRequestHeaders = snapshotRequestHeaders(autoUpdater.requestHeaders);
+  const ghInitHttpExecutorRequestHeaders = snapshotRequestHeaders(autoUpdater.httpExecutor?.requestHeaders ?? null);
   await autoUpdater.checkForUpdates();
   await settle();
   let ghDlErr = null;
   if (getAutoUpdaterState().kind === 'update-available') { try { await downloadAvailableUpdate('smoke-packaged-github-wire'); } catch (e) { ghDlErr = String(e?.message ?? e); } await settle(); }
-  packagedGitHubWireExecution = { state: getAutoUpdaterState().kind, tokenCalls: tokenCalls - ghBeforeTok, downloadError: ghDlErr, requests: ghRequests, wire: wire.slice(ghBeforeWire).map((w) => ({ url: w.url, headers: { ...w.headers } })), logs: [...globalThis.__smokeLogs] };
-} catch (e) { packagedGitHubWireExecution = { error: String(e?.message ?? e), state: null, tokenCalls: null, downloadError: null, requests: [], wire: [], logs: [] }; }
+  packagedGitHubWireExecution = { state: getAutoUpdaterState().kind, tokenCalls: tokenCalls - ghBeforeTok, downloadError: ghDlErr, requests: ghRequests, wire: wire.slice(ghBeforeWire).map((w) => ({ url: w.url, headers: { ...w.headers } })), logs: [...globalThis.__smokeLogs], initRequestHeaders: ghInitRequestHeaders, initHttpExecutorRequestHeaders: ghInitHttpExecutorRequestHeaders };
+} catch (e) { packagedGitHubWireExecution = { error: String(e?.message ?? e), state: null, tokenCalls: null, downloadError: null, requests: [], wire: [], logs: [], initRequestHeaders: null, initHttpExecutorRequestHeaders: null }; }
 finally {
   try { if (ghOrigExecutor === undefined) delete autoUpdater.httpExecutor; else autoUpdater.httpExecutor = ghOrigExecutor; } catch {}
+  try { delete autoUpdater.verifyUpdateCodeSignature; if (autoUpdater.verifyUpdateCodeSignature !== nativeVerifyUpdateCodeSignature) Object.defineProperty(autoUpdater, 'verifyUpdateCodeSignature', { value: nativeVerifyUpdateCodeSignature, configurable: true, writable: true }); } catch {}
+  try { if (ghRequestHeadersBefore === undefined) delete autoUpdater.requestHeaders; else autoUpdater.requestHeaders = ghRequestHeadersBefore; } catch {}
   try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
 }
 // F-13: runtime NSIS scenarios through the real IPC install entry
@@ -906,6 +920,7 @@ const ghDownloadReqUrls = ghReqUrls.filter((u) => u.includes("/KanbanOS-3.19.9.A
 assert.ok(ghDownloadReqUrls.length >= 1 && ghDownloadReqUrls.some((u) => u.includes("github.com")), `packaged-github-wire: a download-asset request must be recorded through the intercepted executor (urls=${ghReqUrls.join(",")})`);
 assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.requests ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential on the GitHub wire");
 assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.logs ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential in logs");
+assert.doesNotMatch(JSON.stringify([result.packagedGitHubWireExecution?.initRequestHeaders ?? null, result.packagedGitHubWireExecution?.initHttpExecutorRequestHeaders ?? null]), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential in init-constructed requestHeaders/httpExecutor headers (F-17)");
 assert.equal(result.packagedGitHubFeed?.provider, "github", `packaged: GitHub provider must be selected (feed=${JSON.stringify(result.packagedGitHubFeed)})`);
 assert.equal(result.packagedGitHubFeed?.owner, "swcstudiospace", "packaged: GitHub owner must be swcstudiospace");
 assert.equal(result.packagedGitHubFeed?.repo, "kanbanos", "packaged: GitHub repo must be kanbanos");

@@ -1382,11 +1382,11 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       if (knownOptionalMembers.has(prop)) {
         return mutatingOptionalMembers.has(prop) ? recordingStub(prop) : undefined;
       }
-      // F-14: unknown members read as undefined (like the real app lacking
-      // them) — only the get is recorded, so `app?.unknown?.()` probes no-op
-      // without a spurious call record; a later call attempt fails naturally.
-      recordAccess(prop);
-      return undefined;
+      // F-18 (review): unknown members return the cached recording stub
+      // WITHOUT recording on get — a stored reference called later records
+      // at call time instead of throwing a bare TypeError 'not a function'
+      // that a caller's try/catch could swallow as a generic failure.
+      return recordingStub(prop);
     },
     has(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return true;
@@ -1553,20 +1553,20 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   assert.equal(Object.keys(app).includes("totallyUnknownMember"), false);
   app.getMode?.();
   assert.deepEqual(unexpected, []);
-  // Unknown members: undefined recorded once on get; `in` probe records
-  // nothing (see F-20 below).
-  // F-14: unknown members read as undefined (recorded once on get), so an
-  // optional-chaining probe `app?.unknown?.()` no-ops without a spurious
-  // call record — pass/fail no longer depends on probe style.
-  assert.equal(app.totallyUnknownMember, undefined);
-  assert.deepEqual(unexpected, ["totallyUnknownMember"]);
+  // Unknown members (F-18 review): get returns one cached recording stub
+  // and records nothing; a stored reference called later records at call
+  // time instead of throwing TypeError 'not a function'.
+  assert.equal(app.totallyUnknownMember, app.totallyUnknownMember);
+  assert.deepEqual(unexpected, []);
   unexpected.length = 0;
   // F-20 (review): an `in` capability probe of an unknown member is
-  // absent but records nothing (only direct get records).
+  // absent but records nothing.
   assert.equal("totallyUnknownMember" in app, false);
   assert.deepEqual(unexpected, []);
   unexpected.length = 0;
-  app.totallyUnknownMember?.();
+  const storedUnknown = app.totallyUnknownMember;
+  assert.deepEqual(unexpected, []);
+  storedUnknown?.();
   assert.deepEqual(unexpected, ["totallyUnknownMember"]);
   unexpected.length = 0;
   app.setModel?.("openai/gpt-test");

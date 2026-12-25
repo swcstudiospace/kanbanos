@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   assertNoJoinedWindowsShellExpansion,
+  fallbackWindowsComSpecPath,
+  fallbackWindowsWhereExePath,
   isTrustedWindowsCscCandidate,
   isTrustedWindowsPnpmPath as isTrustedWindowsPnpmPathRaw,
   quoteArgsForWindowsShell,
@@ -1396,10 +1398,18 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // F-14 (review): concrete absolute generic .exe via runCommand keeps
     // the legacy direct contract — failure is the spawn (ENOENT), never
     // a trust refusal.
-    expect(() => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never)).toThrow(/refusing/);
+    // F-13/F-14 (review): runCommand restores the legacy contract at its
+    // layer — absolute non-tool .exe direct-spawns (spawn failure only),
+    // absolute .cmd runs under the canonical system cmd.exe fallback, and
+    // a bare generic name with no corroborated trusted where.exe PATH-
+    // spawns directly. None of these is a trust-gate refusal.
+    expect(() => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never)).toThrow(/ENOENT/);
     expect(
       () => runCommand("C:\\Tools\\evil.cmd", [], { env: {} } as never),
-    ).toThrow(/refusing|ComSpec/);
+    ).toThrow(/failed with code|ENOENT/);
+    expect(() => runCommand("kanbanos-missing-probe-xyz", [], { env: {} } as never)).toThrow(
+      /ENOENT/,
+    );
     for (const bad of [".\\tools\\run.cmd"]) {
       expect(() => runCommand(bad, [], { env: {} } as never)).toThrow(/refusing/);
     }
@@ -1437,6 +1447,17 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     for (const bare of ["pnpm ", "pnpm.", "node.", "node.exe."]) {
       expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing/);
     }
+  });
+
+  it("F-14 (review): fallback system-tool resolver accepts only the canonical realpath-verified shape", () => {
+    const id = (p: string) => p;
+    expect(fallbackWindowsWhereExePath({}, id)).toBe("c:\\windows\\system32\\where.exe");
+    expect(fallbackWindowsComSpecPath({}, id)).toBe("c:\\windows\\system32\\cmd.exe");
+    expect(fallbackWindowsComSpecPath({ ComSpec: "C:\\Temp\\evil\\cmd.exe" }, id)).toBe(
+      "c:\\windows\\system32\\cmd.exe",
+    );
+    expect(fallbackWindowsComSpecPath({}, () => "C:\\Temp\\evil\\cmd.exe")).toBeNull();
+    expect(fallbackWindowsComSpecPath({}, null as never)).toBeNull();
   });
 
   it("F-16 (review): legacy allowEnvExpansionChars/allowWindowsEnvExpansion opt-ins are a deprecated no-op (migration shim), paired expansion still refused at the quoting layer", () => {
