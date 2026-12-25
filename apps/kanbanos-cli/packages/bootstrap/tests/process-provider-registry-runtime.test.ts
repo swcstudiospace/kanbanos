@@ -356,9 +356,9 @@ describe("process provider registry runtime", () => {
         try {
           const rawDisk = await readFile(filePath, "utf8");
           // F-23: read the TOP-LEVEL revision via JSON.parse — a raw regex picks the first "revision" anywhere (nested fields first would compare the wrong field); require a safe integer so String() is exact.
-          const parsedDisk = JSON.parse(rawDisk) as { revision?: unknown };
-          if (!parsedDisk || typeof parsedDisk.revision !== "number" || !Number.isSafeInteger(parsedDisk.revision)) throw new Error("disk top-level revision missing/non-safe-integer");
-          diskRevision = String(parsedDisk.revision);
+          const topRevision = (() => { let depth = 0, inStr = false, esc = false, str = "", expectKey = false, pendingKey = false; for (let i = 0; i < rawDisk.length; i++) { const ch = rawDisk[i]; if (inStr) { if (esc) esc = false; else if (ch === "\\") esc = true; else if (ch === '"') { inStr = false; if (depth === 1 && expectKey) { pendingKey = str === "revision"; expectKey = false; } str = ""; } else str += ch; continue; } if (ch === '"') { inStr = true; str = ""; if (depth === 1) expectKey = true; continue; } if (ch === "{" || ch === "[") depth++; else if (ch === "}" || ch === "]") depth--; else if (ch === ":" && depth === 1 && pendingKey) { let j = i + 1; while (j < rawDisk.length && /\s/.test(rawDisk[j])) j++; let k = j; while (k < rawDisk.length && /[0-9-]/.test(rawDisk[k])) k++; return rawDisk.slice(j, k); } else if (ch === "," && depth === 1) pendingKey = false; } return null; })();
+          if (!topRevision || !/^(0|[1-9]\d*)$/.test(topRevision) || BigInt(topRevision) > BigInt(Number.MAX_SAFE_INTEGER) || String(Number(topRevision)) !== topRevision) throw new Error("disk top-level revision missing/non-safe-integer/inexact digit string");
+          diskRevision = topRevision;
         } catch (readError) {
           // F-19: keep the last successfully-read disk revision for the
           // diagnostic (do not blank it); a parse error here is a torn
@@ -386,7 +386,7 @@ describe("process provider registry runtime", () => {
         }
         lastDiskReadError = undefined;
         lastObservedDiskRevision = diskRevision;
-        if (diskRevision !== String(expectedDiskRevision)) { const dn = Number(diskRevision); if (Number.isSafeInteger(dn) && dn > expectedDiskRevision) { expectedDiskRevision = dn; lastDiskReadError = "Error: disk revision advanced past pinned target; adopting newer external revision and retrying poll"; throw new Error("disk revision advanced past pinned target; adopting newer external revision and retrying poll"); } expect(diskRevision).toBe(String(expectedDiskRevision)); } // F-23: adopt newer external disk revision; F-17/F-21 exact digit-string requirement otherwise
+        if (diskRevision !== String(expectedDiskRevision)) { const dn = Number(diskRevision); if (Number.isSafeInteger(dn) && String(dn) === diskRevision && dn > expectedDiskRevision) { expectedDiskRevision = dn; lastDiskReadError = "Error: disk revision advanced past pinned target; adopting newer external revision and retrying poll"; throw new Error("disk revision advanced past pinned target; adopting newer external revision and retrying poll"); } expect(diskRevision).toBe(String(expectedDiskRevision)); } // F-23: adopt newer external disk revision; F-17/F-21 exact digit-string requirement otherwise
         // F-12: exact-revision contract (same == as the loop above) — the
         // snapshot must equal the pinned issued revision, not merely
         // reach it as a floor; a snapshot ahead (external/concurrent

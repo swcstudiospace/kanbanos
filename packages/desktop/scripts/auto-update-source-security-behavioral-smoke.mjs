@@ -422,8 +422,7 @@ const snapshotRequestHeaders = (value) => {
         // F-19 (review): electron-updater reads requestHeaders at request
         // time, invoking getters — snapshot must invoke the getter too,
         // or a credential behind an accessor never appears and passes.
-        try { val = { type: 'accessor', hasGet: true, hasSet: !!desc.set, value: snap(v[prop], depth + 1) }; }
-        catch (e) { val = { type: 'accessor', hasGet: true, hasSet: !!desc.set, getError: String(e?.message ?? e) }; }
+        val = { type: 'accessor', hasGet: true, hasSet: !!desc.set }; // F-15: NEVER invoke the getter — a fresh-credential-per-access getter would execute in the harness and differ from wire values; outer gate fails on any accessor
       }
       else val = { type: 'accessor', hasGet: false, hasSet: !!desc.set };
       entries.push({ key: String(k), enumerable: !!desc?.enumerable, configurable: !!desc?.configurable, writable: !!desc?.writable, value: val });
@@ -565,7 +564,9 @@ try {
   // fixture endpoint; anything else (e.g. a missing-asset download URL)
   // is rejected instead of being masked as 200 + latest-gh.yml body.
   const ghLocalPath = (u) => u.includes('api.github.com') ? '/__api__-gh' : /\/releases\/download\/v3\.19\.9\/KanbanOS-3\.19\.9\.AppImage(?:[?#].*)?$/.test(u) ? '/KanbanOS-3.19.9.AppImage' : /\/latest[^/]*\.yml$/.test(u) ? '/latest-gh.yml' : null; // F-18 (review): only the exact v3.19.9 asset URL routes to the fixture — any other .AppImage version/name is an unexpected wire URL and rejects
-  const ghExecutor = Object.create(ghOrigExecutor ?? {});
+  if (!ghOrigExecutor || typeof ghOrigExecutor.request !== 'function' || typeof ghOrigExecutor.download !== 'function') { ghHarnessError = 'original httpExecutor missing request/download; refusing prototype-child over empty/missing executor'; throw new Error('harness fault: ' + ghHarnessError); }
+  const ghExecutor = Object.create(ghOrigExecutor);
+  for (const k of ['requestHeaders', 'storage']) { try { Object.defineProperty(ghExecutor, k, { configurable: true, enumerable: true, get: () => ghOrigExecutor[k], set: (v) => { ghOrigExecutor[k] = v; } }); } catch {} } // F-16: live forwarding so init-time writes to the child land on the real executor state
   // F-15 (review): deep credential scan like the download leg — reject any
   // Authorization key at any depth, any credential-named header under any
   // name (api-key/token/secret/cookie/...), and any Bearer-valued header,
@@ -1085,6 +1086,7 @@ assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.requests 
 assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.wire ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential on the actual fixture wire (download leg)");
 assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.logs ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential in logs");
 assert.doesNotMatch(JSON.stringify([result.packagedGitHubWireExecution?.initRequestHeaders ?? null, result.packagedGitHubWireExecution?.initHttpExecutorRequestHeaders ?? null]), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential in init-constructed requestHeaders/httpExecutor headers (F-17)");
+assert.doesNotMatch(JSON.stringify([result.packagedGitHubWireExecution?.initRequestHeaders ?? null, result.packagedGitHubWireExecution?.initHttpExecutorRequestHeaders ?? null, result.packagedAutoUpdaterRequestHeaders ?? null, result.packagedHttpExecutorRequestHeaders ?? null]), /"type":"accessor"/, "packaged: accessor-backed headers cannot be proven credential-free without invoking getters (F-15) — fail closed");
 assert.equal(result.packagedGitHubFeed?.provider, "github", `packaged: GitHub provider must be selected (feed=${JSON.stringify(result.packagedGitHubFeed)})`);
 assert.equal(result.packagedGitHubFeed?.owner, "swcstudiospace", "packaged: GitHub owner must be swcstudiospace");
 assert.equal(result.packagedGitHubFeed?.repo, "kanbanos", "packaged: GitHub repo must be kanbanos");

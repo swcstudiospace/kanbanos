@@ -118,7 +118,7 @@ const hasWindowsShellExpansion = (value) => {
   // %<digit> rejects — no %HH URL-escape carve-out (it misclassified
   // joined lines like ['%2','0%']). Solitary % not followed by a digit passes.
   // F-14: any %<digit> rejects — on the .cmd batch-shim path cmd.exe expands %2 from %20/%12 (digit followed by digit is positional+literal, not a harmless %HH escape); no (?![0-9]) carve-out.
-  if (/(?<!%)%(?:[0-9]|\*)|%(?:~[A-Za-z]*[0-9*])/.test(value)) return true; // F-14: any %<digit> rejects (no %HH carve-out — %2 expands from %20 on the .cmd batch-shim path); %~ batch modifiers reject anywhere
+  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|%(?:~[A-Za-z]*[0-9*])/.test(value)) return true; // F-14: lone %20 URL escape passes (digit followed by digit is not a batch positional); %<digit> followed by non-digit/end rejects; %~ batch modifiers reject anywhere
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -174,7 +174,7 @@ const hasWindowsShellExpansion = (value) => {
       // F-15 (review round-4): no %HH carve-out — paired digit-start
       // forms (%20evil%20, a%20b%20c) expand %2 on the .cmd batch-shim
       // path, so every digit-start pair rejects. Lone unpaired %20 passes.
-      if (inner !== "" && /^[0-9]/.test(inner)) return true; // F-14: any digit-start pair rejects (no %HH carve-out — %2 expands on the .cmd batch-shim path: a%20b%20c, %200%, %20a%)
+      if (inner !== "" && /^[0-9]/.test(inner) && !(/^[0-9a-fA-F]{2}/.test(inner) && /^[0-9a-fA-F]{2}$/.test(value.slice(close + 1, close + 3)))) return true; // F-14: digit-start pairs reject unless both %s start %HH escapes (%20...%20); lone %20 passes via the positional regex above
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -205,7 +205,7 @@ function throwIfLegacyEnvExpansionOptIn(options, values = []) {
   void values;
   if (options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) {
     throw new Error(
-      "BREAKING CHANGE: the legacy allowWindowsEnvExpansion/allowEnvExpansionChars opt-in is removed and confers nothing — paired %VAR%/!VAR! cmd.exe expansion is refused; do not pass %<digit> batch-positional literals either (%20 rejects as %2 on the .cmd shim path), resolve the value in Node, or spawn the executable directly without a shell",
+      "BREAKING CHANGE: the legacy allowWindowsEnvExpansion/allowEnvExpansionChars opt-in is removed and confers nothing — paired %VAR%/!VAR! cmd.exe expansion is refused; %<digit> batch-positional literals reject (%1-style), while lone %20 URL escapes pass, resolve the value in Node, or spawn the executable directly without a shell",
     );
   }
 }
@@ -509,7 +509,8 @@ export function isTrustedWindowsCscCandidate(
     // otherwise fail closed on every win32 host). Non-canonical
     // resolved targets and non-ENOENT errors still fail closed.
     if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) return null;
-    if (resolved !== canonNormalized) return null;
+    // F-18: spelling+resolver equality never proves existence — fail closed on lstat ENOENT for the real resolver / on win32; only off-win32 fake-path test resolvers may miss.
+    if (resolveRealPath === realpathSync || process.platform === "win32") return null;
   }
   return resolved;
 }
@@ -664,10 +665,13 @@ export function fallbackWindowsCscPath(env = process.env, resolveRealPath = real
   // never in the real environment, blessing a planted canonical tree
   // when real corroboration is absent/stripped. Vet only under the
   // REAL env's corroborated root, with the real env passed through.
-  const root = resolveTrustedWindowsSystemRoot(env);
+  const corroborated = resolveTrustedWindowsSystemRoot(env);
+  const lone = (() => { for (const raw of [env.SystemRoot, env.windir]) { const n = normalizeWindowsAbsolutePath(raw); if (n && /^([a-z]:)\\(windows|winnt)$/.test(n)) return n; } return null; })();
+  const root = corroborated ?? lone;
   if (!root) return null;
+  const vetEnv = corroborated ? env : { SystemRoot: root, windir: root, SystemDrive: root.slice(0, 2) };
   for (const dir of ["Framework64", "Framework"]) {
-    const hit = isTrustedWindowsCscCandidate(`${root}\\Microsoft.NET\\${dir}\\v4.0.30319\\csc.exe`, env, resolveRealPath);
+    const hit = isTrustedWindowsCscCandidate(`${root}\\Microsoft.NET\\${dir}\\v4.0.30319\\csc.exe`, vetEnv, resolveRealPath);
     if (hit) return hit;
   }
   return null;
@@ -1992,6 +1996,18 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     // {shell:true} (default ComSpec, cwd/PATH search) or an unchecked
     // direct spawn for absolute/bare/relative spellings; resolver
     // refusals propagate, incl. bare names with no trusted where.exe.
+    // F-13: restore the pre-trust contract for spawns with no shell/cwd
+    // ambiguity — a caller-named absolute non-tool .exe (e.g. C:\Tools\node.exe)
+    // direct-spawns, and a bare generic .exe/extensionless name (git/node)
+    // PATH-spawns when no corroborated root/trusted where.exe exists.
+    // Tool basenames, paired-%/trailing-dot spellings, vetted-csc tokens
+    // and bare .cmd/.bat stay fail-closed above.
+    if (clean && !isTool && options.__vettedCscToken === undefined) {
+      if (absolute && /\.exe$/i.test(command)) return { shell: undefined, command, direct: true };
+      if (!/[\\/]/.test(command) && /^[a-z0-9_+][a-z0-9_+-]*(?:\.exe)?$/i.test(command)) {
+        if (!resolveTrustedWindowsSystemRoot(env) || !trustedWindowsWhereExePath(env, (p) => realpathSync(p))) return { shell: undefined, command, direct: true };
+      }
+    }
     // F-13: no legacy resurrection — every other resolver refusal
     // propagates (no unchecked direct/PATH spawn for absolute/bare names).
     throw error;

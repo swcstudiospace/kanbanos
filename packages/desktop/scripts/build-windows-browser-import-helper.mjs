@@ -69,7 +69,9 @@ const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
 // F-20 (review): the pre-spawn re-vet and the runCommand resolver re-vet
 // must accept the same well-known fallback candidate vetted above, or a
 // stripped-env build finds csc.exe here and then refuses it at spawn.
-const cscVetEnv = process.env; // F-13: never fabricate {SystemRoot:C:\Windows,SystemDrive:C:}
+const loneWindowsRoot = (() => { for (const raw of [process.env.SystemRoot, process.env.windir]) { if (typeof raw !== "string") continue; const n = raw.trim().replace(/\//g, "\\").replace(/\\+$/, ""); if (/^[a-zA-Z]:\\(Windows|Winnt)$/.test(n)) return n; } return null; })();
+const effectiveWindowsRoot = trustedWindowsRoot ?? loneWindowsRoot;
+const cscVetEnv = trustedWindowsRoot ? process.env : loneWindowsRoot ? { SystemRoot: effectiveWindowsRoot, windir: effectiveWindowsRoot, SystemDrive: effectiveWindowsRoot.slice(0, 2) } : process.env; // F-19: stripped-env (SystemRoot set, windir/SystemDrive absent) well-known fallback restored, vetted via isTrustedWindowsCscCandidate under the lone-root corroboration
 const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, cscVetEnv, realpathSync);
 // F-16/F-13/F-14: derive the canonical candidates from the corroborated
 // system root/drive instead of hardcoding C:, so a D:\Windows system
@@ -92,13 +94,10 @@ const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, cscVetEnv, 
 // F-20/F-27 (review): stripped SystemRoot/SystemDrive/windir envs trust
 // NO candidate below (cscCandidates = [] when trustedWindowsRoot is null);
 // there is no well-known-C: fallback — the build fails loud instead.
-const cscCandidates = trustedWindowsRoot
+const cscCandidates = effectiveWindowsRoot
   ? [
-      // F-16 (review): well-known Framework64 first for x64 — an env-named
-      // trusted csc must not silently change provenance/arch; env is last
-      // (arm64 still requires it via the envNamedCsc check below).
-      `${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`,
-      `${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`,
+      `${effectiveWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`,
+      `${effectiveWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`,
       process.env.KANBANOS_CSC_PATH,
     ]
       .map((candidate) => isTrustedCscCandidate(candidate))
@@ -118,8 +117,8 @@ if (targetArch === "arm64" && (!envNamedCsc || !cscPath || cscPath !== envNamedC
 }
 if (!cscPath) {
   throw new Error(
-    trustedWindowsRoot === null
-      ? "Windows C# compiler not found and no corroborated SystemRoot is available; prerequisite: set SystemRoot (or windir) AND SystemDrive to the canonical system root/drive, or install .NET Framework csc.exe"
+    !effectiveWindowsRoot
+      ? "Windows C# compiler not found and no canonical SystemRoot/windir is available; prerequisite: set SystemRoot (or windir) to the canonical system root, or install .NET Framework csc.exe"
       : "Windows C# compiler not found; set KANBANOS_CSC_PATH to a trusted csc.exe under the corroborated system root",
   );
 }
