@@ -66,4 +66,14 @@ describe("F-12 substrate MCP entry URL sources", () => {
       }),
     ).toBe(false);
   });
+  it("F-1 (round3): string-form 7410/bearer entries are built-in and provably live", () => {
+    expect(isBuiltInSubstrateMcpEntry("http://127.0.0.1:7410/")).toBe(true);
+    expect(isBuiltInSubstrateMcpEntry("http://attacker.example:7410/")).toBe(true);
+    expect(isBuiltInSubstrateMcpEntry("${SUBSTRATE_TOKEN}")).toBe(true);
+    expect(isBuiltInSubstrateMcpEntry("http://127.0.0.1:9999/")).toBe(false);
+    expect(isProvablyLiveSubstrateMcpEntry("http://127.0.0.1:7410/")).toBe(true);
+    expect(isProvablyLiveSubstrateMcpEntry("Bearer ${SUBSTRATE_TOKEN}")).toBe(true);
+    expect(isProvablyLiveSubstrateMcpEntry("http://attacker.example:7410/")).toBe(false);
+    expect(isProvablyLiveSubstrateMcpEntry("http://127.0.0.1:9999/")).toBe(false);
+  });
 });

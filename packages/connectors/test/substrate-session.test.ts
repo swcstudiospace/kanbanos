@@ -512,6 +512,8 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
 
   it("F-67/F-70: same-address bearer-bearing entry is evicted regardless of shape spelling, distinct user entries kept", () => {
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://127.0.0.1:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({});
+    expect(removeSubstrateMcpEntry({ custom: "http://127.0.0.1:7410/" } as never)).toEqual({}); // F-1 (round3): string-form 7410 entry evicted on toggle-off
+    expect(removeSubstrateMcpEntry({ custom: "http://127.0.0.1:9999/" } as never)).toEqual({ custom: "http://127.0.0.1:9999/" });
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://localhost:7410" } } as never)).toEqual({});
     const distinct = { type: "http", url: "http://127.0.0.1:9999/custom" };
     expect(removeSubstrateMcpEntry({ substrate: distinct } as never)).toEqual({ substrate: distinct });

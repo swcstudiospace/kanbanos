@@ -129,6 +129,13 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       }
     }
     seen.set(value, wrapper);
+    // F-3 (round3): preserve the callable shape — name/length are skipped by
+    // the own-keys copy below, so restore them explicitly (both are
+    // configurable on functions/classes) instead of reporting the wrapper's.
+    for (const k of ["name", "length"] as const) {
+      const d = Object.getOwnPropertyDescriptor(value, k);
+      if (d !== undefined && "value" in d) { try { Object.defineProperty(wrapper, k, { value: d.value }); } catch { /* keep wrapper shape */ } }
+    }
     for (const k of Reflect.ownKeys(value)) {
       // F-6: copy symbol-keyed state too (only intrinsic function slots skipped)
       if (k === "length" || k === "name" || k === "prototype" || k === "arguments" || k === "caller") continue;
@@ -260,8 +267,18 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // handed out by reference (they expose no mutable plain own fields
       // through the snapshot handlers).
       try {
-        if (value instanceof URL) { const out = new URL(value.href); seen.set(value, out); return out; }
-        if (value instanceof URLSearchParams) { const out = new URLSearchParams(value); seen.set(value, out); return out; }
+        // F-2 (round3): copy own fields like the Date/RegExp/Map/Set branch —
+        // custom/symbol-keyed/non-enumerable props must survive the clone.
+        const copyOwnUrl = (target: object): object => {
+          for (const k of Reflect.ownKeys(value)) {
+            const desc = Object.getOwnPropertyDescriptor(value, k);
+            const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
+            try { Object.defineProperty(target, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* keep target shape */ }
+          }
+          return target;
+        };
+        if (value instanceof URL) { const out = new URL(value.href); seen.set(value, out); return copyOwnUrl(out); }
+        if (value instanceof URLSearchParams) { const out = new URLSearchParams(value); seen.set(value, out); return copyOwnUrl(out); }
       } catch { /* fall through to by-reference */ }
       seen.set(value, value);
       return value;

@@ -347,6 +347,13 @@ export function isBuiltInSubstrateMcpEntry(
   value: unknown,
   opts?: SubstrateTokenMatchOptions,
 ): boolean {
+  // F-1 (round3): a string-shaped entry (bare URL / bearer text) is substrate
+  // when it targets 7410 (any host, config-level) or bears the token —
+  // matching the toolkit live check, so toggle-off removal evicts it too.
+  if (typeof value === "string") {
+    const s = value.replace(/ /g, "");
+    return urlTargetsBuiltIn7410(s) || isSubstrateBearerEntry(s, opts);
+  }
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
   const entry = value as Record<string, unknown>;
   // F-39: any throwing url/type/command/bearer accessor fail-closes to
@@ -391,6 +398,12 @@ export function isProvablyLiveSubstrateMcpEntry(
   value: unknown,
   opts?: SubstrateTokenMatchOptions,
 ): boolean {
+  // F-1 (round3): string-shaped entries count live on loopback-7410/bearer,
+  // exactly as the toolkit live check treats them.
+  if (typeof value === "string") {
+    const s = value.replace(/ /g, "");
+    return urlTargetsLoopback7410(s) || isSubstrateBearerEntry(s, opts);
+  }
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
   const entry = value as Record<string, unknown>;
   // F-39: throwing status/url/type/command/bearer accessors fail closed to
