@@ -1990,10 +1990,7 @@ export function createKiroFetch(
     // in /chat/completions/ still loses the suffix instead of keeping it
     // in the prefix sent to the GenerateAssistantResponse root.
     const prefix = parsedUrl.pathname.replace(/\/+$/, "").replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
-    if (prefix !== "") {
-      throw new Error(`Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing non-canonical path prefix ${parsedUrl.pathname}`);
-    }
-    const runtimeUrl = `${parsedUrl.origin}/`;
+    const runtimeUrl = `${parsedUrl.origin}${prefix}/`;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
