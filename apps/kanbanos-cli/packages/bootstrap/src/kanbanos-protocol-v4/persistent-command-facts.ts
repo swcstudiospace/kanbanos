@@ -115,6 +115,8 @@ export async function loadPersistentCommandFacts(
     }
     let terminalStatus = record.status;
     let terminalReason = record.statusReason;
+    // 后台通知保持 admitted：core resume 认领后随下一轮投递。
+    if (record.kind === "backgroundNotification" && record.status === "admitted") continue;
     if (record.status === "admitted" && options.discardAdmittedOnLoad) {
       await store.settleSessionInput?.({
         id: record.id,

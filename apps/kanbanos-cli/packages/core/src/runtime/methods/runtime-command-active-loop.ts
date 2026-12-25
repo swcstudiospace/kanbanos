@@ -41,7 +41,9 @@ export async function drainPendingRuntimeCommandsForActiveLoop(
     }
     const removed = this.runtimeCommandQueue.removeById(command.id);
     if (!removed) continue;
-    if (isStaleBranchRuntimeCommand(this, removed)) continue;
+    // 通知的分支校验在 shouldSuppress 里，丢弃时同时结算账本。
+    if (removed.mode !== "task-notification" && isStaleBranchRuntimeCommand(this, removed))
+      continue;
 
     let messageId: MessageId;
     if (removed.mode === "task-notification") {

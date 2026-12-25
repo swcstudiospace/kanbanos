@@ -75,6 +75,10 @@ commandId 的第一个 `turnHeader`（与客户端在尾窗中的匹配规则相
 durable admission；promotion 与 user message 持久化原子关联。CLI 重启时仍处于 `admitted` 的输入会
 明确转为 `discarded(session_resumed)`，防止输入静默蒸发或被自动重复执行。
 
+例外是后台任务通知（`backgroundNotification`）：它不是用户输入，重启后保持 `admitted`，resume 认领后
+随下一轮用户输入送达模型并转为 `promoted`；恢复本身不开新轮。分支已回退或已过时的无进展提醒在送达时
+结算为 `discarded`。尚未送达的通知不阻止空闲会话的插件重载。
+
 ## Queue 与阻塞交互
 
 运行中的 accepted input 由 CLI runtime command queue 承载，renderer 不再建立第二个 busy queue。

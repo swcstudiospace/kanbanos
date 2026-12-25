@@ -183,6 +183,26 @@ describe("persistent command facts", () => {
     );
   });
 
+  it("leaves an undelivered background notification admitted for resume to deliver", async () => {
+    const { store } = storeFixture();
+    vi.mocked(store.listSessionInputs!).mockResolvedValue([
+      {
+        id: "runtime_command_wake",
+        sessionID: sessionId,
+        kind: "backgroundNotification",
+        delivery: "queue",
+        payload: { text: "background result" },
+        admittedSequence: 0,
+        status: "admitted",
+        time: { created: 1, updated: 1 },
+      },
+    ]);
+
+    await loadPersistentCommandFacts(store, sessionId, { discardAdmittedOnLoad: true });
+
+    expect(store.settleSessionInput).not.toHaveBeenCalled();
+  });
+
   it("keeps a user-removed input queryable after the in-memory LRU is gone", async () => {
     const { store } = storeFixture();
     const facts = await loadPersistentCommandFacts(store, sessionId);

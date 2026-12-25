@@ -1,3 +1,4 @@
+import { uuidv7 } from "@kanbanos/shared";
 import type { TraceContext, TurnState } from "./deps.js";
 import type { BackgroundResultOriginMeta, WorkflowLaunchMeta } from "@kanbanos/contracts";
 import type {
@@ -135,11 +136,10 @@ const RUNTIME_COMMAND_PRIORITY_ORDER: Record<RuntimeCommandPriority, number> = {
   later: 2,
 };
 
-let runtimeCommandIdSequence = 0;
-
 export function createRuntimeCommandId(): RuntimeCommandId {
-  runtimeCommandIdSequence += 1;
-  return `runtime_command_${runtimeCommandIdSequence}` as RuntimeCommandId;
+  // 修复原因：命令 ID 同时是 session_input 账本主键；进程内计数器重启后从 1 重来，
+  // 新通知会撞上旧记录并沿用其终态，之后无法被恢复端认领。
+  return `runtime_command_${uuidv7()}` as RuntimeCommandId;
 }
 
 export function createRuntimeCommandQueue(): RuntimeCommandQueue {
