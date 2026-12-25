@@ -296,7 +296,7 @@ describe("process provider registry runtime", () => {
       // F-12: retain the last disk revision observed by the polling assertion and
       // report it in the failure diagnostic — a single pre-read value would pin a
       // stale revision while the waitFor failed against the fresh disk value.
-      let lastObservedDiskRevision: number | undefined;
+      let lastObservedDiskRevision: string | undefined;
       let lastDiskReadError: string | undefined;
       // F-11: snapshot revision last seen inside the poll; the diagnostic must
       // not re-read getSnapshot() once outside the poll (it may have moved).
@@ -345,9 +345,16 @@ describe("process provider registry runtime", () => {
           lastDiskReadError = "Error: snapshot momentarily undefined before disk read (mid-republish); retrying poll";
           throw new Error("snapshot momentarily undefined before disk read (mid-republish); retrying poll");
         }
-        let diskRevision: number;
+        // F-21 (review): compare the disk revision as an exact digit
+        // STRING from the raw file text — JSON.parse as Number loses
+        // precision beyond 2^53, so an oversized external disk value
+        // could spuriously equal the expected Number.
+        let diskRevision: string;
         try {
-          diskRevision = (JSON.parse(await readFile(filePath, "utf8")) as { revision: number }).revision;
+          const rawDisk = await readFile(filePath, "utf8");
+          const m = /"revision"\s*:\s*(\d+)/.exec(rawDisk);
+          if (!m) throw new Error("disk revision field missing/non-integer");
+          diskRevision = m[1];
         } catch (readError) {
           // F-19: keep the last successfully-read disk revision for the
           // diagnostic (do not blank it); a parse error here is a torn
@@ -375,7 +382,7 @@ describe("process provider registry runtime", () => {
         }
         lastDiskReadError = undefined;
         lastObservedDiskRevision = diskRevision;
-        expect(diskRevision).toBe(expectedDiskRevision); // F-17: on-disk == pinned, not just snapshot
+        expect(diskRevision).toBe(String(expectedDiskRevision)); // F-17/F-21: on-disk == pinned as exact digit string, not just snapshot
         // F-12: exact-revision contract (same == as the loop above) — the
         // snapshot must equal the pinned issued revision, not merely
         // reach it as a floor; a snapshot ahead (external/concurrent

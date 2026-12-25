@@ -465,6 +465,19 @@ for (const scenario of scenarios) {
     assert.equal(tokenPatchErrorFileA, null, `${scenario.name}: phase A tokenCalls audit patch must not fail (error=${tokenPatchErrorFileA})`);
     assert.equal(B.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (B.tokenPatchError=${B.tokenPatchError})`);
     assert.equal(A.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (A.tokenPatchError=${A.tokenPatchError})`);
+    // F-20 (review): gate the token-calls-*.txt audit files too — a
+    // resolver call landing after the final result-*.json write (lazy
+    // timer between settle and app.exit) writes only the audit file
+    // (and patches result-B only when admitted), so result JSON alone
+    // can pass vacuously. The file is written on every call; absent
+    // means zero calls this phase.
+    for (const phaseName of ["A", "B"]) {
+      const audit = await readFile(resolve(root, `token-calls-${phaseName}.txt`), "utf8").catch(() => null);
+      assert.ok(
+        audit === null || audit.trim() === "0",
+        `${scenario.name}: phase ${phaseName} token-calls audit must be absent/0 (audit=${audit})`,
+      );
+    }
     assert.equal(
       B.tokenCalls,
       0,

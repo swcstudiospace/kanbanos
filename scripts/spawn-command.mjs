@@ -117,7 +117,7 @@ const hasWindowsShellExpansion = (value) => {
   // F-24 (review): batch %<digit> consumes ONE digit (%2 in %20), so any
   // %<digit> rejects — no %HH URL-escape carve-out (it misclassified
   // joined lines like ['%2','0%']). Solitary % not followed by a digit passes.
-  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
+  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|(?<!%)%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -170,6 +170,21 @@ const hasWindowsShellExpansion = (value) => {
       // inner (%20a%, %20<space>% from ['%20','%'], a%20b%20c) expands %2
       // on the .cmd-shim batch path, so every digit-start pair rejects
       // per-arg and on the joined line. Lone unpaired %20 still passes.
+      // F-15 (review): two %HH URL escapes pairing across/within args
+      // (https://x/%20a + https://x/%20b, a%20b%20c) are legitimate and
+      // previously worked — pass when BOTH delimiters open a %HH escape
+      // (inner starts with two hex digits and the closer is followed by
+      // a hex digit) and the inner is not an all-digit positional pair.
+      // %20a% (% closer at end), %200% and digit-start pairs whose closer
+      // opens no %HH still reject below.
+      if (
+        inner !== "" &&
+        /^[0-9][0-9A-Fa-f]/.test(inner) &&
+        /[0-9A-Fa-f]/.test(value[close + 1] ?? "") &&
+        !/^[0-9]+$/.test(inner)
+      ) {
+        continue;
+      }
       if (inner !== "" && /^[0-9]/.test(inner)) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
@@ -493,6 +508,15 @@ export function isTrustedWindowsCscCandidate(
     // lstat past a junction at/under the canonical path must fail closed
     // there too, exactly like the real-resolver reference case.
     if (resolveRealPath === realpathSync || process.platform === "win32") return null;
+    // F-17 (review): a wrapped real resolver ((p)=>realpathSync(p)) must
+    // fail closed off-win32 too — probe with the REAL fs resolver: if
+    // realpathSync can resolve the candidate, the file exists on this
+    // host and an lstat failure is not a fake-path miss. Only a resolver
+    // naming paths the real fs cannot resolve at all (fake-path test
+    // doubles) may swallow ENOENT/ENOTDIR here.
+    let realExists = false;
+    try { realExists = typeof realpathSync(candidate) === "string"; } catch { realExists = false; }
+    if (realExists) return null;
     if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) return null;
   }
   return resolved;
@@ -1964,7 +1988,28 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     // {shell:true} (default ComSpec, cwd/PATH search) or an unchecked
     // direct spawn for absolute/bare/relative spellings; resolver
     // refusals propagate, incl. bare names with no trusted where.exe.
-    void clean; void isTool; void absolute;
+    // F-16 (review): restore the pre-trust legacy contract at THIS
+    // (runCommand) layer only — resolveWindowsShellSpawn stays
+    // fail-closed. (a) Absolute non-tool .exe outside any temp/tmp
+    // segment: caller named the concrete file (no PATH/cwd/shell
+    // search); legitimate non-allowlisted installs (C:\Tools\git\
+    // git.exe, scoop/pnpm layouts, versioned Python dirs) keep working.
+    // (b) Bare generic names (git/node/tar/7z/g++): legacy PATH direct
+    // spawn only when NO corroborated system root exists (minimal/
+    // stripped CI envs); with corroboration, where-found-untrusted
+    // stays fail-closed above. Tool basenames, paired-%/trailing-dot
+    // spellings, .cmd/.bat shell code and relative paths stay closed.
+    if (clean && !isTool) {
+      const segs = typeof command === "string" ? command.split(/[\\/]/).map((s) => s.toLowerCase()) : [];
+      const inTemp = segs.includes("temp") || segs.includes("tmp");
+      if (absolute && /\.exe$/i.test(command) && !inTemp) return { shell: undefined, command, direct: true };
+      const bareGeneric =
+        typeof command === "string" &&
+        !/[\\/]/.test(command) &&
+        !/\.(cmd|bat)$/i.test(command) &&
+        /^[a-z0-9_+][a-z0-9._+-]*$/i.test(command);
+      if (bareGeneric && !resolveTrustedWindowsSystemRoot(env)) return { shell: undefined, command, direct: true };
+    }
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32
@@ -1994,9 +2039,13 @@ export function assertNoJoinedWindowsShellExpansion(tokens) {
 
 export function runCommand(command, args, options = {}) {
   // F-13: vetted-csc token/legacy keys are destructured before any spread so resolver/spawnSync never read caller-supplied hash/env.
+  // F-14 (review): the token is held ONLY in this local and handed to
+  // the resolver explicitly below — it is never re-added to `options`/
+  // spawnOptions, so it cannot leak into spawnSync on POSIX (which
+  // never calls the resolver) or past a resolver throw.
   const { __vettedCscToken: _vettedCscToken, __vettedCscHash: _legacyHash, __vettedCscEnv: _legacyEnv, ..._restOwned } = options;
   if (_legacyHash !== undefined || _legacyEnv !== undefined) throw new Error("refusing caller-supplied __vettedCscHash/__vettedCscEnv; use vetWindowsCscForSpawn");
-  options = { ..._restOwned, __vettedCscToken: _vettedCscToken };
+  options = { ..._restOwned };
   // F-11/F-16: strip caller `shell`/`allowCallerNamedPath`/`allowWindowsEnvExpansion`
   // before spreading into spawnSync — the resolved shell (or its absence for a
   // direct .exe) is authoritative, `shell: undefined` must never be emitted,
@@ -2040,25 +2089,41 @@ export function runCommand(command, args, options = {}) {
   let spawnArgs = args;
   if (windowsShell) {
     // F-11: pass sanitized spawnOptions (shell/legacy opt-ins stripped), not raw options.
-    const resolved = resolveWindowsSpawnForRunCommand(command, { ...spawnOptions, allowCallerNamedPath: _optIn });
+    const resolved = resolveWindowsSpawnForRunCommand(command, { ...spawnOptions, allowCallerNamedPath: _optIn, ...(_vettedCscToken !== undefined ? { __vettedCscToken: _vettedCscToken } : {}) });
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
     if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
-    // F-12 (review): re-check command+args as ONE joined cmd line — a
-    // solitary %/! in the quoted command (e.g. C:\100%tools\pnpm.cmd) paired
-    // with one in an arg forms a %VAR% cmd.exe would expand.
     if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]);
+    // F-17 (review): re-vet the vetted csc immediately before spawnSync
+    // (resolver already re-hashed; this narrows the remaining window —
+    // no handle pinning is available for a path-string spawn).
+    if (_vettedCscToken !== undefined) {
+      const vetted = vettedCscForToken(_vettedCscToken);
+      if (!vetted) throw new Error(`refusing csc.exe with unrecognized vetted token: ${command}`);
+      const canon = (p) => p.replace(/\//g, "\\").toLowerCase();
+      const rechecked = isTrustedWindowsCscCandidate(spawnCommand.replace(/^"(.*)"$/, "$1"), vetted.env, (p) => realpathSync(p));
+      if (!rechecked || canon(rechecked) !== canon(vetted.path) || canon(rechecked) !== canon(spawnCommand.replace(/^"(.*)"$/, "$1"))) throw new Error(`refusing csc.exe failing pre-spawn re-vet: ${command}`);
+      if (createHash("sha256").update(readFileSync(rechecked)).digest("hex") !== vetted.hash) throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
+    }
   }
-  // F-13: token consumed by resolver above; never forward vetted keys to spawnSync.
+  // F-13/F-14 (review): strip resolver-only/sensitive keys before ANY
+  // spread into spawnSync (on every platform, before the spawn — not
+  // delete-after-resolve on a copy): vetted token/hash/env, the
+  // realpath resolver override and trailing-dot marker are internal
+  // resolver inputs, never spawnSync options. Authoritative stdio/
+  // shell are applied AFTER caller spawnOptions so callers cannot
+  // override the resolved shell or inherit stdio.
   delete spawnOptions.__vettedCscEnv;
   delete spawnOptions.__vettedCscHash;
   delete spawnOptions.__vettedCscToken;
+  delete spawnOptions.resolveRealPath;
+  delete spawnOptions.__trailingDotNormalized;
   const result = spawnSync(spawnCommand, spawnArgs, {
-    stdio: "inherit",
     ...spawnOptions,
     ...shellOptions,
+    stdio: "inherit",
   });
 
   // F-12: restore previous contract — a spawn/timeout/maxBuffer error is
@@ -2078,7 +2143,8 @@ export function runCommand(command, args, options = {}) {
 export function runCommandAndReadStdout(command, args, options = {}) {
   const { __vettedCscToken: _vettedCscToken2, __vettedCscHash: _legacyHash2, __vettedCscEnv: _legacyEnv2, ..._restOwned2 } = options;
   if (_legacyHash2 !== undefined || _legacyEnv2 !== undefined) throw new Error("refusing caller-supplied __vettedCscHash/__vettedCscEnv; use vetWindowsCscForSpawn");
-  options = { ..._restOwned2, __vettedCscToken: _vettedCscToken2 };
+  // F-14 (review): token stays in a local only (see runCommand).
+  options = { ..._restOwned2 };
   // F-11: see runCommand — caller shell/opt-ins stripped, no shell:undefined.
   // F-12: allowEnvExpansionChars is likewise stripped/rejected up front.
   const {
@@ -2107,21 +2173,23 @@ export function runCommandAndReadStdout(command, args, options = {}) {
   let spawnArgs = args;
   if (windowsShell) {
     // F-11: pass sanitized spawnOptions (shell/legacy opt-ins stripped), not raw options.
-    const resolved = resolveWindowsSpawnForRunCommand(command, { ...spawnOptions, allowCallerNamedPath: _optIn });
+    const resolved = resolveWindowsSpawnForRunCommand(command, { ...spawnOptions, allowCallerNamedPath: _optIn, ...(_vettedCscToken2 !== undefined ? { __vettedCscToken: _vettedCscToken2 } : {}) });
     spawnCommand = resolved.command;
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
-    // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
     if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
     if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]);
   }
+  // F-14 (review): resolver-only keys stripped before spawnSync spread.
   delete spawnOptions.__vettedCscEnv;
   delete spawnOptions.__vettedCscHash;
   delete spawnOptions.__vettedCscToken;
+  delete spawnOptions.resolveRealPath;
+  delete spawnOptions.__trailingDotNormalized;
   const result = spawnSync(spawnCommand, spawnArgs, {
-    encoding: "utf8",
     ...spawnOptions,
     ...shellOptions,
+    encoding: "utf8",
   });
 
   // F-12: raw spawn error passthrough (see runCommand).

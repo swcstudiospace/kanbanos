@@ -32,7 +32,13 @@ if (unsupportedArgs.length > 0) {
 // text alone); only then fall through to the source-text assertions.
 const delegated = process.argv.slice(2);
 {
-  if (delegated.length !== 1) {
+  // F-13 (review): 0 args is the documented default (`node
+  // auto-update-source-security-smoke.mjs` and the package.json
+  // headline/:generic commands invoke it with no args after the
+  // behavioral legs) — delegate with NO flag so the behavioral generic
+  // leg runs; only >1 (conflicting) flags fail loud here. The
+  // behavioral smoke's own guard rejects duplicates/conflicts.
+  if (delegated.length > 1) {
     console.error(`FAIL auto-update-source-security-smoke: duplicate/conflicting delegated platform flag(s) ${delegated.join(" ")}`);
     process.exit(1);
   }

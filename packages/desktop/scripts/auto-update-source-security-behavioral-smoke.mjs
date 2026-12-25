@@ -246,8 +246,17 @@ globalThis.__smokeLogs = [];
 // F-13: capture IPC handlers so the nsis runtime leg can drive the real
 // quit-and-install entry (quitAndInstallUpdate) like the renderer does.
 globalThis.__smokeInstallHandlers = new Map();
+globalThis.__smokeIpcErrors = [];
 const __origIpcHandle = ipcMain.handle.bind(ipcMain);
-ipcMain.handle = (channel, handler) => { globalThis.__smokeInstallHandlers.set(channel, handler); if (typeof ipcMain.removeHandler === 'function') { try { ipcMain.removeHandler(channel); } catch {} } return __origIpcHandle(channel, handler); };
+const __ipcRegisteredChannels = new Set();
+// F-18 (review): ipcMain.handle throws on duplicate registration.
+// Re-registering on every initAutoUpdater call relied on removeHandler
+// succeeding silently; if it is unavailable/throws, the second init
+// threw (or kept the first init's stale closure). Register each channel
+// with Electron only once; later inits only refresh the captured map
+// (the legs invoke handlers from the map, never via a re-registration),
+// and record any remove/register failure instead of swallowing it.
+ipcMain.handle = (channel, handler) => { globalThis.__smokeInstallHandlers.set(channel, handler); if (__ipcRegisteredChannels.has(channel)) return; if (typeof ipcMain.removeHandler === 'function') { try { ipcMain.removeHandler(channel); } catch (e) { globalThis.__smokeIpcErrors.push('removeHandler ' + channel + ': ' + String(e?.message ?? e)); } } try { __origIpcHandle(channel, handler); __ipcRegisteredChannels.add(channel); } catch (e) { globalThis.__smokeIpcErrors.push('handle ' + channel + ': ' + String(e?.message ?? e)); } };
 await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
 async function settle(predicate, windowMs = 1500, allowInFlight = false) {
   // F-15 (this round): stability signature includes wire/log/token counts,
@@ -533,6 +542,10 @@ try {
   ghExecutorCaptured = true;
   Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
   const ghRequests = [];
+  // F-19 (review): record credential rejections explicitly so the outer
+  // gate asserts the credential error itself, not a generic download
+  // failure masking it.
+  let ghCredentialRejected = false;
   // F-13: inherit the original executor and override only request();
   // downloads go through downloadUpdateFile -> executor.download(), so a
   // plain {request} object made downloadAvailableUpdate throw. Delegate
@@ -559,7 +572,7 @@ try {
   const ghRequestImpl = (options) => new Promise((resolveReq, rejectReq) => {
     const rawUrl = String(options?.href ?? options?.url ?? ((options?.host ?? '') + (options?.path ?? '')) ?? '');
     ghRequests.push({ url: rawUrl, headers: { ...(options?.headers ?? {}) } });
-    if (findCredential(options?.headers ?? {}) || findCredential(options ?? {}) || /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(rawUrl) || Object.values(TOKENS).some((t) => t && rawUrl.includes(t)) || JSON.stringify(options ?? {}).includes('tok-') && /secret/.test(JSON.stringify(options ?? {}))) { rejectReq(new Error('credential header rejected at packaged GitHub wire executor (request leg)')); return; }
+    if (findCredential(options?.headers ?? {}) || findCredential(options ?? {}) || /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(rawUrl) || Object.values(TOKENS).some((t) => t && rawUrl.includes(t)) || JSON.stringify(options ?? {}).includes('tok-') && /secret/.test(JSON.stringify(options ?? {}))) { ghCredentialRejected = true; rejectReq(new Error('credential header rejected at packaged GitHub wire executor (request leg)')); return; }
     // F-13: route to the distinct-version (3.19.9) endpoints so this leg
     // cannot reuse the 3.19.1 package cached by earlier legs.
     const localPath = ghLocalPath(rawUrl);
@@ -634,7 +647,7 @@ try {
   await settle();
   let ghDlErr = null;
   if (getAutoUpdaterState().kind === 'update-available') { try { await downloadAvailableUpdate('smoke-packaged-github-wire'); } catch (e) { ghDlErr = String(e?.message ?? e); } await settle(); }
-  packagedGitHubWireExecution = { state: getAutoUpdaterState().kind, tokenCalls: tokenCalls - ghBeforeTok, downloadError: ghDlErr, requests: ghRequests, wire: wire.slice(ghBeforeWire).map((w) => ({ url: w.url, headers: { ...w.headers } })), logs: [...globalThis.__smokeLogs], initRequestHeaders: ghInitRequestHeaders, initHttpExecutorRequestHeaders: ghInitHttpExecutorRequestHeaders };
+  packagedGitHubWireExecution = { state: getAutoUpdaterState().kind, tokenCalls: tokenCalls - ghBeforeTok, downloadError: ghDlErr, credentialRejected: ghCredentialRejected, requests: ghRequests, wire: wire.slice(ghBeforeWire).map((w) => ({ url: w.url, headers: { ...w.headers } })), logs: [...globalThis.__smokeLogs], initRequestHeaders: ghInitRequestHeaders, initHttpExecutorRequestHeaders: ghInitHttpExecutorRequestHeaders };
 } catch (e) { packagedGitHubWireExecution = { error: String(e?.message ?? e), state: null, tokenCalls: null, downloadError: null, requests: [], wire: [], logs: [], initRequestHeaders: null, initHttpExecutorRequestHeaders: null }; }
 finally {
   try { if (ghExecutorCaptured) { if (ghOrigExecutor === undefined) delete autoUpdater.httpExecutor; else autoUpdater.httpExecutor = ghOrigExecutor; } } catch (e) { packagedVerifyRestoreError = packagedVerifyRestoreError ?? ('httpExecutor restore failed after packaged GitHub wire leg: ' + String(e?.message ?? e).slice(0, 200)); }
@@ -725,6 +738,7 @@ if (process.env.KANBANOS_BEHAVIORAL_VARIANT === 'nsis' && process.platform === '
 }
 const result = {
   variant: process.env.KANBANOS_BEHAVIORAL_VARIANT,
+  ipcErrors: globalThis.__smokeIpcErrors ?? [],
   mockExecFilePatchedSpecs: globalThis.__mockExecFilePatchedSpecs ?? [],
   mockExecFileResolvedSpecs: globalThis.__mockExecFileResolvedSpecs ?? [],
   mockExecFileVerifiedSpecs: globalThis.__mockExecFileVerifiedSpecs ?? [],
@@ -1033,6 +1047,7 @@ if (variant === "nsis") {
 // F-17 (review): setFeedURL-boundary feed selection ONLY — not real
 // GitHub provider construction/wire (checkForUpdates is stubbed in the
 // fixture); the source-text smoke providerBody checks gate the real wire.
+assert.deepEqual(result.ipcErrors ?? [], [], `ipcMain.handle registration must not fail or duplicate across init legs (errors=${JSON.stringify(result.ipcErrors)})`); // F-18 (review)
 assert.equal(result.packagedVerifyRestoreError ?? null, null, `packaged: native verifyUpdateCodeSignature must be restored before runtime legs (error=${result.packagedVerifyRestoreError})`);
 assert.equal(result.packagedTokenCalls, 0, "packaged: credential resolver must never be consulted during packaged init");
 // F-11: runtime packaged-init state, regardless of source spelling/aliasing.
@@ -1048,6 +1063,7 @@ assert.doesNotMatch(JSON.stringify(result.packagedWireExecution?.wire ?? []), /A
 assert.equal(result.packagedGitHubWireExecution?.tokenCalls, 0, `packaged-github-wire: resolver must never be consulted (exec=${JSON.stringify(result.packagedGitHubWireExecution)})`);
 assert.equal(result.packagedGitHubWireExecution?.state, "update-downloaded", `packaged-github-wire: real GitHub-provider check+download must complete (exec=${JSON.stringify(result.packagedGitHubWireExecution)})`);
 assert.equal(result.packagedGitHubWireExecution?.downloadError, null, `packaged-github-wire: download must succeed (error=${result.packagedGitHubWireExecution?.downloadError})`);
+assert.equal(result.packagedGitHubWireExecution?.credentialRejected ?? false, false, `packaged-github-wire: no credential may be rejected at the wire executor (exec=${JSON.stringify(result.packagedGitHubWireExecution)})`); // F-19 (review)
 const ghReqUrls = (result.packagedGitHubWireExecution?.requests ?? []).map((r) => String(r.url ?? ""));
 assert.ok(ghReqUrls.length >= 2 && ghReqUrls.some((u) => u.includes("github.com")), `packaged-github-wire: real GitHub provider must issue wire requests (urls=${ghReqUrls.join(",")})`);
 // F-13: the check requests above (release-info + latest.yml) already satisfy

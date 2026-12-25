@@ -198,25 +198,27 @@ try {
   // result.error verbatim, e.g. ENOENT when csc.exe vanished) is a genuine
   // spawn/build failure, not a trust refusal — classify by error.code
   // before the message regexes so it is not masked as a re-check refusal.
-  if (/failed with code \d+/.test(msg)) {
+  // F-23 (review): classify coded raw errors FIRST by .code/.syscall —
+  // a raw spawn/fs error whose message merely contains "failed with
+  // code" (nested cause) must not read as a compiler exit, and an
+  // EACCES/ENOENT from vetWindowsCscForSpawn's readFileSync (token
+  // minting, before any spawn) must not be masked as a spawn re-vet.
+  // runCommand's genuine compiler-exit error carries no .code.
+  const isSpawnError = typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && error.syscall.startsWith("spawn");
+  if (isSpawnError) {
+    throw new Error(`browser-import helper: csc compilation failed to spawn (${error.code}: ${msg})`, { cause: error });
+  }
+  if (typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && ["open", "read"].includes(error.syscall)) {
+    throw new Error(`browser-import helper: csc vetting read failed in vetWindowsCscForSpawn for candidate ${cscPath} (${error.code}: ${msg})`, { cause: error });
+  }
+  if (typeof error?.code !== "string" && /failed with code \d+/.test(msg)) {
     throw new Error(`browser-import helper: csc compilation failed (${msg})`, { cause: error });
   }
-  // F-22 (review): trust/TOCTOU refusals and fs errors from the
-  // re-vet readFileSync (syscall open/read, codes ENOENT/EACCES…)
-  // are not spawn failures — check them before the spawn branch.
-  const isSpawnError = typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && error.syscall.startsWith("spawn");
-  // F-20: fs errors from the re-vet read (open/read, ENOENT…) are read failures, not trust refusals — classify separately so a missing csc.exe is not masked.
-  if (!isSpawnError && typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && ["open", "read"].includes(error.syscall)) {
-    throw new Error(`browser-import helper: csc candidate ${cscPath} re-vet read failed (${error.code}: ${msg})`, { cause: error });
-  }
-  if (!isSpawnError && /failed pre-spawn re-vet|content changed since vetting|refusing csc\.exe/i.test(msg)) {
+  if (/failed pre-spawn re-vet|content changed since vetting|refusing csc\.exe/i.test(msg)) {
     throw new Error(
       `browser-import helper: csc candidate ${cscPath} was vetted by isTrustedWindowsCscCandidate but runCommand re-check/spawn refused it: ${msg}`,
       { cause: error },
     );
-  }
-  if (isSpawnError) {
-    throw new Error(`browser-import helper: csc compilation failed to spawn (${error.code}: ${msg})`, { cause: error });
   }
   throw new Error(
     `browser-import helper: csc candidate ${cscPath} was vetted by isTrustedWindowsCscCandidate but runCommand re-check/spawn refused it: ${msg}`,
