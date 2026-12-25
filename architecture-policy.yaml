@@ -2853,3 +2853,7 @@ exceptions:
     rule: max-file-lines
     paths: [packages/connectors/src/substrate-session.ts]
     reason: SubstrateSessionRegistry 是单一注册表 owner（SessionStart 幂等注册、steering 资格与 drain 共享会话状态），机械拆分会破坏幂等不变量；1401 行由本例外接管，后续新增逻辑优先放入同目录 sibling 模块。
+  - id: mcp-config-source-size
+    rule: max-file-lines
+    paths: [apps/kanbanos-cli/packages/adapters/src/mcp/config-source.ts]
+    reason: MCP 配置来源解析是单一 owner（文件/环境/动态配置多来源合并与优先级共享解析状态），机械拆分会切断来源优先级逻辑；803 行由本例外接管，后续新增逻辑优先放入同目录 sibling 模块。
