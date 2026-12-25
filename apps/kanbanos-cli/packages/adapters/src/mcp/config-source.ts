@@ -108,7 +108,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // so instances stay `instanceof` the original constructor (the cloned
         // own fields shadow, detaching caller mutation of those fields).
         const clonedProtoObj = cloneSnapshotWithFallback(protoDesc.value, seen);
-        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, Object.prototype); } catch { /* keep cloned shape */ } // F-3: sever from the live original prototype so post-clone additions/mutations cannot leak into the pristine clone
+        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, Object.getPrototypeOf(protoDesc.value as object)); } catch { /* keep cloned shape */ } // F-1: keep the real prototype chain (shadowed below) so instanceof holds
         // F-3: shadow ancestor-prototype own props (closest wins) so later
         // grandparent mutation cannot leak through the original-prototype parent.
         try {
@@ -195,7 +195,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
               } catch { /* keep cloned-proto shape for this key */ }
             }
           }
-          Object.setPrototypeOf(clonedProto, Object.prototype); // F-3: sever from live original prototype; clone-time chain props shadowed above
+          Object.setPrototypeOf(clonedProto, proto); // F-4: parent on the real builtin prototype so instanceof Date/Map/Set/... holds; clone-time chain props are shadowed above
           Object.setPrototypeOf(out, clonedProto);
         } catch { try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } }
         return out;
@@ -287,7 +287,11 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // Object.create(proto) copy loses internal slots and #private brands
       // and throws TypeError on normal method/private access. Keep the
       // original by reference so restored values behave like the original.
-      // F-3: fall through to the detached copy below — never keep the live original by reference in a pristine clone
+      // F-1: cannot faithfully detach (internal slots/#private live on the
+      // original identity) — keep by reference so instanceof, constructor
+      // and #private/native methods keep working on restored snapshots.
+      seen.set(value, value);
+      return value;
     }
     // F-5: detached copy parented on a cloned intermediate prototype
     // (every chain level shadowed), never the live original prototype.
@@ -302,7 +306,8 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         } catch { /* keep cloned-proto shape for this key */ }
       }
     }
-    try { Object.setPrototypeOf(clonedProto, Object.prototype); } catch { /* keep cloned-proto shape */ } // F-3: sever from live original prototype so later additions cannot leak into the pristine clone
+    try { Object.setPrototypeOf(clonedProto, proto); } catch { /* keep cloned-proto shape */ } // F-1: parent on the real prototype so instanceof/constructor hold; clone-time chain props are shadowed above
+    try { Object.defineProperty(clonedProto, "constructor", { value: (proto as { constructor?: unknown }).constructor, writable: true, enumerable: false, configurable: true }); } catch { /* keep */ }
     const detached: Record<string, unknown> = Object.create(clonedProto) as Record<string, unknown>;
     seen.set(value, detached);
     for (const k of Reflect.ownKeys(value)) {
@@ -334,11 +339,33 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
   return out;
 }
 function stableSnapshotClone<T>(value: T): T {
+  // F-1: structuredClone succeeds on class instances but degrades them to
+  // plain objects (loses prototype/#private) — route any non-plain node
+  // (except builtins structuredClone faithfully handles) to the fallback.
+  const needsFallback = (v: unknown, seen = new Set<object>()): boolean => {
+    if (typeof v === "function") return true;
+    if (v === null || typeof v !== "object" || seen.has(v)) return false;
+    seen.add(v);
+    try {
+      const ownVals: unknown[] = [];
+      for (const k of Reflect.ownKeys(v)) {
+        const d = Object.getOwnPropertyDescriptor(v, k);
+        if (d !== undefined && !("value" in d)) return true;
+        if (d !== undefined) ownVals.push(d.value);
+      }
+      if (v instanceof Map) { for (const [mk, mv] of v) ownVals.push(mk, mv); }
+      if (v instanceof Set) { for (const sv of v) ownVals.push(sv); }
+      if (ArrayBuffer.isView(v)) ownVals.push(v.buffer);
+      const p = Object.getPrototypeOf(v);
+      const isBuiltin = v instanceof Date || v instanceof RegExp || v instanceof Map || v instanceof Set || v instanceof ArrayBuffer || ArrayBuffer.isView(v) || v instanceof URL || v instanceof URLSearchParams;
+      if (!Array.isArray(v) && p !== Object.prototype && p !== null && !isBuiltin) return true;
+      return ownVals.some((o) => needsFallback(o, seen));
+    } finally { seen.delete(v); }
+  };
   try {
-    return structuredClone(value);
-  } catch {
-    return cloneSnapshotWithFallback(value) as T;
-  }
+    if (!needsFallback(value)) return structuredClone(value);
+  } catch { /* fall through */ }
+  return cloneSnapshotWithFallback(value) as T;
 }
 
 // F-20: mutation fingerprint covering non-plain fields mcpConfigKey drops

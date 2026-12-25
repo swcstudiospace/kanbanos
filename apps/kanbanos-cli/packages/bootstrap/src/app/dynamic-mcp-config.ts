@@ -254,8 +254,13 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       try {
         if (typeof k === "symbol") { nonPlain = true; entry.nonPlain = true; }
         desc = Object.getOwnPropertyDescriptor(value, k);
-        if (desc === undefined || !("value" in desc)) throw new Error("snapshotCallerInput: accessor/missing descriptor is not a single-read data value");
-        const r = snapshotCallerInput(desc.value, seen);
+        if (desc === undefined) throw new Error("snapshotCallerInput: missing descriptor");
+        // F-2: invoke a getter exactly once and materialize its value;
+        // a throwing getter is caught below and preserved as a throwing
+        // accessor on the copy so downstream fails closed to last-good.
+        const rawValue = "value" in desc ? desc.value : (value as unknown as Record<PropertyKey, unknown>)[k];
+        if (!("value" in desc)) { nonPlain = true; entry.nonPlain = true; }
+        const r = snapshotCallerInput(rawValue, seen);
         Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
         nonPlain ||= r.nonPlain;
       } catch (error) {

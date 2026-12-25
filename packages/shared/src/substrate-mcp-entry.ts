@@ -385,10 +385,11 @@ export function isBuiltInSubstrateMcpEntry(
   }
   if (transport === "stdio") return false;
   if (safeBearer()) return true;
+  // F-3: an explicit remote transport reaches the client-defaulted 7410
+  // target — a spurious `command` does not prove a distinct local target.
+  if (transport !== undefined && REMOTE_TRANSPORTS.has(transport)) return true;
   if (commandR.has) return false;
-  // URL-less explicit-remote without a bearer reaches the client-defaulted
-  // 7410 target, so it is fail-closed built-in (header contract).
-  return transport !== undefined && REMOTE_TRANSPORTS.has(transport);
+  return false;
 }
 
 /** Live-projection predicate (fail-closed revocation proof): true when a

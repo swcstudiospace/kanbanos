@@ -611,6 +611,8 @@ export function resolveEffectiveMcpConfiguration(input: {
     // still defaults to port 7410 in the client (7410 squatter risk).
     if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped) && (strippedUrl !== undefined || tokenStrippedNames.has(name) || input.substrateEnabled !== undefined)) { // F-2: URL-less explicit-remote entries are evicted only on a defined substrateEnabled path or after token stripping — on the undefined path a legitimate default/alternate-field entry is kept (no evidence the client defaults it to 7410)
       delete configured[name];
+    } else if (stripped !== undefined && tokenStrippedNames.has(name) && strippedUrl === undefined && remote) {
+      delete configured[name]; // F-3: bearer-stripped URL-less explicit-remote (even with spurious command) defaults to 7410
     }
     } catch { delete configured[name]; } // F-7 fail-closed on throwing getters
   }
