@@ -474,11 +474,16 @@ finally { try { Object.defineProperty(app, 'isPackaged', { value: false, configu
 // GitHub URLs, update-downloaded state, and no credential on the wire.
 let packagedGitHubWireExecution = null;
 let ghOrigExecutor;
+let ghExecutorCaptured = false;
 let ghRequestHeadersBefore;
 try {
+  // F-17 (review): capture before anything that can throw, and flag it —
+  // the finally below must restore the original executor only when capture
+  // actually happened, never delete one that was never replaced.
+  ghOrigExecutor = autoUpdater.httpExecutor;
+  ghExecutorCaptured = true;
   Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
   const ghRequests = [];
-  ghOrigExecutor = autoUpdater.httpExecutor;
   // F-13: inherit the original executor and override only request();
   // downloads go through downloadUpdateFile -> executor.download(), so a
   // plain {request} object made downloadAvailableUpdate throw. Delegate
@@ -531,7 +536,7 @@ try {
   packagedGitHubWireExecution = { state: getAutoUpdaterState().kind, tokenCalls: tokenCalls - ghBeforeTok, downloadError: ghDlErr, requests: ghRequests, wire: wire.slice(ghBeforeWire).map((w) => ({ url: w.url, headers: { ...w.headers } })), logs: [...globalThis.__smokeLogs], initRequestHeaders: ghInitRequestHeaders, initHttpExecutorRequestHeaders: ghInitHttpExecutorRequestHeaders };
 } catch (e) { packagedGitHubWireExecution = { error: String(e?.message ?? e), state: null, tokenCalls: null, downloadError: null, requests: [], wire: [], logs: [], initRequestHeaders: null, initHttpExecutorRequestHeaders: null }; }
 finally {
-  try { if (ghOrigExecutor === undefined) delete autoUpdater.httpExecutor; else autoUpdater.httpExecutor = ghOrigExecutor; } catch {}
+  try { if (ghExecutorCaptured) { if (ghOrigExecutor === undefined) delete autoUpdater.httpExecutor; else autoUpdater.httpExecutor = ghOrigExecutor; } } catch {}
   try { delete autoUpdater.verifyUpdateCodeSignature; if (autoUpdater.verifyUpdateCodeSignature !== nativeVerifyUpdateCodeSignature) Object.defineProperty(autoUpdater, 'verifyUpdateCodeSignature', { value: nativeVerifyUpdateCodeSignature, configurable: true, writable: true }); } catch {}
   try { if (ghRequestHeadersBefore === undefined) delete autoUpdater.requestHeaders; else autoUpdater.requestHeaders = ghRequestHeadersBefore; } catch {}
   try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}

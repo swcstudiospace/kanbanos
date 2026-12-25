@@ -534,28 +534,19 @@ export function trustedWindowsComSpecPath(env = process.env, resolveRealPath = r
 // (realpathSync in production) verifies it exists and the resolved path is
 // exactly that canonical admin-protected shape — a junction out of it, a
 // temp segment, or a %VAR% spelling fails closed (null).
-export function fallbackWindowsSystemToolPath(env = process.env, resolveRealPath = realpathSync, fileName) {
+export function fallbackWindowsSystemToolPath(env = process.env, resolveRealPath = realpathSync, fileName, execPath = process.execPath) {
   if (!resolveRealPath || typeof fileName !== "string") return null;
-  const drives = [];
-  const addDrive = (d) => {
-    if (typeof d === "string" && /^[a-zA-Z]:$/.test(d.trim())) {
-      const dd = d.trim().toLowerCase();
-      if (!drives.includes(dd)) drives.push(dd);
-    }
-  };
-  addDrive(env?.SystemDrive);
-  if (typeof env?.ComSpec === "string") addDrive(/^([a-zA-Z]:)/.exec(env.ComSpec.trim())?.[1]);
-  if (typeof process.execPath === "string") addDrive(/^([a-zA-Z]:)/.exec(process.execPath)?.[1]);
-  addDrive("C:");
+  // F-14 (review): the drive is anchored ONLY to process.execPath — not to
+  // the single attacker-controllable env vars SystemDrive/ComSpec, and not
+  // to a hardcoded C:. A planted <drive>:\Windows\System32\<tool> named via
+  // a spoofed ComSpec/SystemDrive in a stripped env must never be accepted;
+  // `env` is retained for call-site compatibility but no longer consulted.
+  const drive = typeof execPath === "string" ? /^([a-zA-Z]:)/.exec(execPath)?.[1].toLowerCase() : null;
+  if (!drive) return null;
   const candidates = [];
-  if (typeof env?.ComSpec === "string") {
-    const given = normalizeWindowsAbsolutePath(env.ComSpec);
-    if (given && given.toLowerCase().endsWith(`\\${fileName.toLowerCase()}`)) candidates.push(given);
-  }
-  for (const d of drives)
-    for (const dir of ["System32", "SysWOW64"])
-      candidates.push(normalizeWindowsAbsolutePath(`${d}\\Windows\\${dir}\\${fileName}`));
-  const shape = new RegExp(`^[a-z]:\\\\windows\\\\(?:system32|syswow64)\\\\${fileName.replace(".", "\\.")}$`, "i");
+  for (const dir of ["System32", "SysWOW64"])
+    candidates.push(normalizeWindowsAbsolutePath(`${drive}\\Windows\\${dir}\\${fileName}`));
+  const shape = new RegExp(`^${drive}\\\\windows\\\\(?:system32|syswow64)\\\\${fileName.replace(".", "\\.")}$`, "i");
   for (const c of candidates.filter(Boolean)) {
     if (/[%!]/.test(c)) continue;
     const segs = c.slice(3).split("\\");
@@ -572,12 +563,12 @@ export function fallbackWindowsSystemToolPath(env = process.env, resolveRealPath
   return null;
 }
 
-export function fallbackWindowsWhereExePath(env = process.env, resolveRealPath = realpathSync) {
-  return fallbackWindowsSystemToolPath(env, resolveRealPath, "where.exe");
+export function fallbackWindowsWhereExePath(env = process.env, resolveRealPath = realpathSync, execPath = process.execPath) {
+  return fallbackWindowsSystemToolPath(env, resolveRealPath, "where.exe", execPath);
 }
 
-export function fallbackWindowsComSpecPath(env = process.env, resolveRealPath = realpathSync) {
-  return fallbackWindowsSystemToolPath(env, resolveRealPath, "cmd.exe");
+export function fallbackWindowsComSpecPath(env = process.env, resolveRealPath = realpathSync, execPath = process.execPath) {
+  return fallbackWindowsSystemToolPath(env, resolveRealPath, "cmd.exe", execPath);
 }
 
 // F-11 (round-2): a where-resolved pnpm.cmd/pnpm.exe must prove provenance, not
@@ -1665,27 +1656,15 @@ function resolveWindowsSpawnForRunCommand(command, options) {
       command === command.replace(/[. ]+$/, "");
     const comSpecRefusal =
       error instanceof Error && /trusted ComSpec/.test(error.message);
-    if (clean && !isTool && absolute && /\.exe$/i.test(command)) {
-      return { shell: undefined, command, direct: true };
-    }
-    if (
-      clean &&
-      !isTool &&
-      /\.(cmd|bat)$/i.test(command) &&
-      (absolute || comSpecRefusal)
-    ) {
+    // F-13 (review): a trust refusal must never be resurrected here — no
+    // unchecked direct spawn of an absolute non-tool .exe and no bare-name
+    // PATH spawn when no corroborated where.exe exists. The only rescue is
+    // a .cmd/.bat the resolver already trust-vetted but refused solely for
+    // a missing trusted ComSpec, run under the realpath-verified canonical
+    // system cmd.exe fallback on the execPath drive (F-14).
+    if (clean && !isTool && /\.(cmd|bat)$/i.test(command) && comSpecRefusal) {
       const fb = fallbackWindowsComSpecPath(env, (p) => realpathSync(p));
       if (fb) return { shell: fb, command: quoteWindowsShellCommand(command) };
-    }
-    if (
-      clean &&
-      !isTool &&
-      typeof command === "string" &&
-      !/[\\/]/.test(command) &&
-      /^[a-z0-9_+][a-z0-9_+-]*(?:\.exe)?$/i.test(command) &&
-      trustedWindowsWhereExePath(env, (p) => realpathSync(p)) === null
-    ) {
-      return { shell: undefined, command, direct: true };
     }
     throw error;
   }

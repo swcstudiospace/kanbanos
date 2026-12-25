@@ -1382,11 +1382,12 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       if (knownOptionalMembers.has(prop)) {
         return mutatingOptionalMembers.has(prop) ? recordingStub(prop) : undefined;
       }
-      // F-18 (review): unknown members return the cached recording stub
-      // WITHOUT recording on get — a stored reference called later records
-      // at call time instead of throwing a bare TypeError 'not a function'
-      // that a caller's try/catch could swallow as a generic failure.
-      return recordingStub(prop);
+      // F-15 (review): unknown members record ON GET and read as undefined
+      // (like the real app lacking the member) — a truthy stub here would
+      // let a mere probe/typeof capability check take the
+      // capability-present branch with no entry in unexpectedAccesses.
+      recordAccess(prop);
+      return undefined;
     },
     has(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return true;

@@ -172,6 +172,11 @@ describe("process provider registry runtime", () => {
       // F-5 (round-3): diagnostics recorded inside the poll, not re-read in catch.
       let polledSnapshotRevision: string | undefined;
       let polledAccountMismatch = false;
+      // F-16 (review): fatality of the last COMPLETELY captured poll,
+      // decided inside assertObservedExact from that poll's own snapshot.
+      // A later invocation that throws on a momentarily-undefined snapshot
+      // must not reset this (entry resets of the two vars above did).
+      let polledFatalKind: "shape" | "mismatch" | null = null;
       // F-13 (this round): strict full-string revision parse — anchored,
       // no leading zeros, suffix required, and compared as digit strings
       // (never Number(), which loses precision beyond MAX_SAFE_INTEGER
@@ -186,16 +191,17 @@ describe("process provider registry runtime", () => {
         return m && !/^0\d/.test(m[1]) ? m[1] : null;
       };
       const assertObservedExact = (expectedRevision: number) => {
-        polledSnapshotRevision = undefined;
-        polledAccountMismatch = false;
         const next = runtime.runtime.registryService.getSnapshot();
         if (!next) {
-          polledSnapshotRevision = undefined;
+          // F-16: leave the last captured poll's diagnostics/fatality intact.
           throw new Error("snapshot momentarily undefined (mid-republish); retrying poll");
         }
         polledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         polledAccountMismatch = next.account.basedOnKanbanOSBuiltinRevision !== next.config.kanbanosBuiltinRevision;
-        expect(parseBuiltinRevision(next.config.kanbanosBuiltinRevision)).toBe(String(expectedRevision));
+        const parsed = parseBuiltinRevision(next.config.kanbanosBuiltinRevision);
+        polledFatalKind =
+          parsed === null ? "shape" : polledAccountMismatch && parsed === String(expectedRevision) ? "mismatch" : null;
+        expect(parsed).toBe(String(expectedRevision));
         expect(polledAccountMismatch).toBe(false);
       };
       for (let attempt = 0; attempt < 2 && !observed; attempt++) {
@@ -203,6 +209,7 @@ describe("process provider registry runtime", () => {
         // undefined first poll cannot attribute the prior attempt's values.
         polledSnapshotRevision = undefined;
         polledAccountMismatch = false;
+        polledFatalKind = null;
         attempts += 1;
         const issuedRevision = initialRevision + attempts;
         builtin.revision = issuedRevision;
@@ -246,12 +253,15 @@ describe("process provider registry runtime", () => {
           // account mismatch also fails here.
           const snapRev = mm;
           const snapMismatch = currentMismatch;
-          if (currentRevision !== undefined && mm === null) {
+          // F-16 (review): fatality comes from the last completely captured
+          // poll (polledFatalKind, set inside assertObservedExact), not from
+          // re-deriving it from possibly-reset polled vars in this catch.
+          if (polledFatalKind === "shape") {
             throw new Error(
               `builtin snapshot revision shape regression after ${attempts} attempts (snapshot=${String(polledSnapshotRevision)}, latest on disk=${String(lastStaleDiskRevision ?? "unknown")})`,
               { cause: loopError instanceof Error ? loopError : undefined },
             );
-          } else if (snapMismatch && snapRev === String(expectedRev)) {
+          } else if (polledFatalKind === "mismatch") {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? polledSnapshotRevision ?? "none")})`,
               { cause: loopError instanceof Error ? loopError : undefined },

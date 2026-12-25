@@ -1403,12 +1403,19 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // absolute .cmd runs under the canonical system cmd.exe fallback, and
     // a bare generic name with no corroborated trusted where.exe PATH-
     // spawns directly. None of these is a trust-gate refusal.
-    expect(() => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never)).toThrow(/ENOENT/);
-    expect(
-      () => runCommand("C:\\Tools\\evil.cmd", [], { env: {} } as never),
-    ).toThrow(/failed with code|ENOENT/);
+    // F-13/F-14 (review): no legacy resurrection at the runCommand layer on
+    // win32 — untrusted absolute .exe/.cmd and bare names are refused; on
+    // POSIX the windows resolver is not in play and spawn fails ENOENT.
+    const expectedCmdFailure =
+      process.platform === "win32" ? /refusing/ : /ENOENT|failed with code/;
+    expect(() => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never)).toThrow(
+      expectedCmdFailure,
+    );
+    expect(() => runCommand("C:\\Tools\\evil.cmd", [], { env: {} } as never)).toThrow(
+      expectedCmdFailure,
+    );
     expect(() => runCommand("kanbanos-missing-probe-xyz", [], { env: {} } as never)).toThrow(
-      /ENOENT/,
+      expectedCmdFailure,
     );
     for (const bad of [".\\tools\\run.cmd"]) {
       expect(() => runCommand(bad, [], { env: {} } as never)).toThrow(/refusing/);
@@ -1451,13 +1458,38 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
 
   it("F-14 (review): fallback system-tool resolver accepts only the canonical realpath-verified shape", () => {
     const id = (p: string) => p;
-    expect(fallbackWindowsWhereExePath({}, id)).toBe("c:\\windows\\system32\\where.exe");
-    expect(fallbackWindowsComSpecPath({}, id)).toBe("c:\\windows\\system32\\cmd.exe");
-    expect(fallbackWindowsComSpecPath({ ComSpec: "C:\\Temp\\evil\\cmd.exe" }, id)).toBe(
+    const nodeC = "C:\\Program Files\\nodejs\\node.exe";
+    expect(fallbackWindowsWhereExePath({}, id, nodeC)).toBe("c:\\windows\\system32\\where.exe");
+    expect(fallbackWindowsComSpecPath({}, id, nodeC)).toBe("c:\\windows\\system32\\cmd.exe");
+    expect(fallbackWindowsComSpecPath({ ComSpec: "C:\\Temp\\evil\\cmd.exe" }, id, nodeC)).toBe(
       "c:\\windows\\system32\\cmd.exe",
     );
-    expect(fallbackWindowsComSpecPath({}, () => "C:\\Temp\\evil\\cmd.exe")).toBeNull();
-    expect(fallbackWindowsComSpecPath({}, null as never)).toBeNull();
+    expect(fallbackWindowsComSpecPath({}, () => "C:\\Temp\\evil\\cmd.exe", nodeC)).toBeNull();
+    expect(fallbackWindowsComSpecPath({}, null as never, nodeC)).toBeNull();
+    // F-14 (review): drives come only from execPath — spoofed
+    // SystemDrive/ComSpec on another drive, and a driveless execPath with
+    // no hardcoded C: fallback, both fail closed.
+    expect(
+      fallbackWindowsComSpecPath(
+        { SystemDrive: "D:", ComSpec: "D:\\Windows\\System32\\cmd.exe" },
+        id,
+        nodeC,
+      ),
+    ).toBe("c:\\windows\\system32\\cmd.exe");
+    expect(
+      fallbackWindowsComSpecPath(
+        { SystemDrive: "D:", ComSpec: "D:\\Windows\\System32\\cmd.exe" },
+        id,
+        "/usr/local/bin/node",
+      ),
+    ).toBeNull();
+    // F-13 (review): runCommand on win32 must refuse an untrusted absolute
+    // generic .exe instead of resurrecting it as an unchecked direct spawn.
+    if (process.platform === "win32") {
+      expect(() => runCommand("C:\\Temp\\evil\\node.exe", [], { env: {} } as never)).toThrow(
+        /refusing untrusted/,
+      );
+    }
   });
 
   it("F-16 (review): legacy allowEnvExpansionChars/allowWindowsEnvExpansion opt-ins are a deprecated no-op (migration shim), paired expansion still refused at the quoting layer", () => {
