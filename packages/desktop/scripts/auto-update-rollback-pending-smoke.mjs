@@ -250,7 +250,8 @@ async function clickInstall() {
     await settleStartupCheck(() => requests.length >= 1);
     // F-19 (review): second full window before snapshotting tokenCalls, so a
     // lazy resolver call landing just after the first window is not missed.
-    await settleStartupCheck(() => requests.length >= 1);
+    // F-21 (review): predicate is tokenCalls-aware (not monotonic requests>=1) — a resolver call in this window makes the predicate false and fails loud instead of snapshotting vacuously.
+    await settleStartupCheck(() => (globalThis.__smokeTokenCalls || 0) === 0);
     installStubs();
     result = { phaseA: getAutoUpdaterState().kind, pendingPersisted: settings.pendingPostUpdateReleaseNotes?.version ?? null, tokenCalls: globalThis.__smokeTokenCalls || 0 };
   } else {
@@ -483,6 +484,8 @@ for (const scenario of scenarios) {
     // F-26: admitted-path result-B.json patch can race app.exit — cross-check B.tokenCalls against the synchronously-written audit file; a lost patch (stale 0 vs audit>0) fails loud, never vacuous-pass.
     const auditB = await readFile(resolve(root, "token-calls-B.txt"), "utf8").catch(() => null);
     assert.equal(B.tokenCalls, auditB === null ? 0 : Number(auditB.trim()), `${scenario.name}: phase B tokenCalls must match audit file (patch race)`);
+    const auditA = await readFile(resolve(root, "token-calls-A.txt"), "utf8").catch(() => null); // F-21 (review): phase A result must also match its audit file — a late lazy call after the phase-A snapshot/window cannot pass vacuously
+    assert.equal(A.tokenCalls, auditA === null ? 0 : Number(auditA.trim()), `${scenario.name}: phase A tokenCalls must match audit file (patch race)`);
     assert.equal(
       B.tokenCalls,
       0,

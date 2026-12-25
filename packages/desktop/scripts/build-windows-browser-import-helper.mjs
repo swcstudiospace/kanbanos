@@ -109,13 +109,8 @@ const envNamedCsc = isTrustedCscCandidate(process.env.KANBANOS_CSC_PATH);
 // select it preferentially — the well-known-first order above would pick a
 // Framework64 csc that also exists and spuriously fail the arm64 gate even
 // though the env-named candidate passed vetting. x64 keeps well-known-first.
-const cscPath =
-  envNamedCsc ??
-  // F-24 (this round): explicitly vetted env-named candidate preferred on
-  // every arch when present (x64 included) — never silently substitute a
-  // well-known Framework csc for the intended Roslyn compiler.
-  cscCandidates[0];
-if (envNamedCsc && cscPath && cscPath !== envNamedCsc) console.warn(`[browser-import-helper] KANBANOS_CSC_PATH=${envNamedCsc} differs from selected csc ${cscPath}; using selected vetted candidate (explicitly vetted env-named csc preferred when present)`);
+const cscPath = targetArch === "arm64" ? envNamedCsc : (cscCandidates[0] ?? envNamedCsc);
+if (envNamedCsc && cscPath && cscPath !== envNamedCsc) console.warn(`[browser-import-helper] KANBANOS_CSC_PATH=${envNamedCsc} differs from selected csc ${cscPath}; using well-known vetted candidate first on ${targetArch} (env-named csc is last resort)`);
 if (targetArch === "arm64" && (!envNamedCsc || !cscPath || cscPath !== envNamedCsc)) {
   throw new Error(
     "Windows arm64 browser import helper requires KANBANOS_CSC_PATH pointing to a trusted arm64-capable Roslyn csc.exe",

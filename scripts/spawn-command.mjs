@@ -199,10 +199,11 @@ function throwIfLegacyEnvExpansionOptIn(options, values = []) {
   // no-op, never only the generic paired-%VAR% quoting throw), benign
   // callers included. Absent/false opt-ins pass; paired %VAR%/!VAR! args
   // without the opt-in are still refused by the quoting layer below.
-  // F-25 (review): benign callers passing the legacy opt-in no longer
-  // hard-fail — the BREAKING throw fires only when a value actually
-  // carries a paired expansion the opt-in purported to allow.
-  if ((options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) && (values.some((v) => typeof v === "string" && hasWindowsShellExpansion(v)) || hasWindowsShellExpansion(values.filter((v) => typeof v === "string").join(" ")))) {
+  // F-15 (review round): benign callers passing the legacy opt-in ALSO
+  // fail loud — presence of the removed opt-in is the leftover-caller
+  // signal, regardless of whether any value carries a paired expansion.
+  void values;
+  if (options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) {
     throw new Error(
       "BREAKING CHANGE: the legacy allowWindowsEnvExpansion/allowEnvExpansionChars opt-in is removed and confers nothing — paired %VAR%/!VAR! cmd.exe expansion is refused; percent-encode literals (%20 passes), resolve the value in Node, or spawn the executable directly without a shell",
     );
@@ -378,7 +379,11 @@ export function resolveTrustedWindowsSystemRoot(env = process.env) {
     // D:\Windows\System32\cmd.exe on a writable drive must not become a
     // trusted root. A canonical SystemRoot/windir on that drive must
     // corroborate it; without one, fail closed (null).
-    return fromRoot ?? fromWindir;
+    // F-19 (review): SystemDrive + a lone root var is one attacker-
+    // controlled pair (repo .npmrc/CI env) — require SystemRoot AND
+    // windir agreeing on the same canonical root, as when SystemDrive
+    // is absent, before either anchors trust.
+    return fromRoot && fromWindir && fromRoot === fromWindir ? fromRoot : null;
   }
   // F-14: a lone canonical SystemRoot/windir with no corroborating
   // SystemDrive is a single attacker-controlled env var (repo .npmrc/CI
@@ -435,7 +440,7 @@ export function isTrustedWindowsCscCandidate(
   // drive must not pass; anchor solely to trustedWindowsRoot.
   const rootEsc = trustedWindowsRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const m = new RegExp(
-    `^([a-z]:)${rootEsc.slice(2)}\\\\\\\\microsoft\\.net\\\\\\\\framework(64)?\\\\v4\\.0\\.30319\\\\csc\\.exe$`,
+    `^([a-z]:)${rootEsc.slice(2)}\\\\\\\\microsoft\\.net\\\\\\\\framework(64)?\\\\\\\\v4\\.0\\.30319\\\\\\\\csc\\.exe$`,
   ).exec(resolved);
   if (!m) return null;
   if (trustedWindowsRoot) {
@@ -1711,7 +1716,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // F-14: bare-name allowCallerNamedPath migration (see bare .exe above).
     // F-13 (review): same where-resolved, cwd-excluded pinning as bare .exe.
     if (options.allowCallerNamedPath && !options.__trailingDotNormalized) {
-      const cands = matchGenericBare(bareName.toLowerCase(), null) ?? [];
+      const cands = matchGenericBare(stemOf, null) ?? [];
       const cwdReal = tryRealPath(options.cwd || process.cwd())?.replace(/\//g, "\\").toLowerCase();
       for (const c of cands) {
         if (!/^[a-zA-Z]:[\\/]/.test(c)) continue;
@@ -1725,7 +1730,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     }
     // F-15: generic bare names (git, node) resolve via trusted where.exe;
     // .exe spawns directly, .cmd/.bat fall through to the pinned ComSpec.
-    const genericCandidates = matchGenericBare(bareName.toLowerCase(), null) ?? [];
+    const genericCandidates = matchGenericBare(stemOf, null) ?? [];
     // F-14 (review round): no trusted where.exe candidate — keep the
     // pre-trust legacy contract for bare generic names (git/node/tar):
     // spawn the bare spelling via PATH as existing callers expect when
@@ -2014,7 +2019,7 @@ export function runCommand(command, args, options = {}) {
   // the resolver explicitly below — it is never re-added to `options`/
   // spawnOptions, so it cannot leak into spawnSync on POSIX (which
   // never calls the resolver) or past a resolver throw.
-  const { __vettedCscToken: _vettedCscToken, __vettedCscHash: _legacyHash, __vettedCscEnv: _legacyEnv, ..._restOwned } = options;
+  const { __vettedCscToken: _vettedCscToken, __vettedCscHash: _legacyHash, __vettedCscEnv: _legacyEnv, resolveRealPath: _callerResolveRealPath, __trailingDotNormalized: _callerTrailingDotNormalized, ..._restOwned } = options;
   if (_legacyHash !== undefined || _legacyEnv !== undefined) throw new Error("refusing caller-supplied __vettedCscHash/__vettedCscEnv; use vetWindowsCscForSpawn");
   options = { ..._restOwned };
   // F-11/F-16: strip caller `shell`/`allowCallerNamedPath`/`allowWindowsEnvExpansion`
@@ -2119,7 +2124,7 @@ export function runCommand(command, args, options = {}) {
 }
 
 export function runCommandAndReadStdout(command, args, options = {}) {
-  const { __vettedCscToken: _vettedCscToken2, __vettedCscHash: _legacyHash2, __vettedCscEnv: _legacyEnv2, ..._restOwned2 } = options;
+  const { __vettedCscToken: _vettedCscToken2, __vettedCscHash: _legacyHash2, __vettedCscEnv: _legacyEnv2, resolveRealPath: _callerResolveRealPath2, __trailingDotNormalized: _callerTrailingDotNormalized2, ..._restOwned2 } = options;
   if (_legacyHash2 !== undefined || _legacyEnv2 !== undefined) throw new Error("refusing caller-supplied __vettedCscHash/__vettedCscEnv; use vetWindowsCscForSpawn");
   // F-14 (review): token stays in a local only (see runCommand).
   options = { ..._restOwned2 };

@@ -12,7 +12,7 @@
 // never be cited as executed packaged-path or platform evidence.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
 // F-15 (review): this source-text gate runs no platform leg and takes no
@@ -36,6 +36,15 @@ if (unsupportedArgs.length > 0) {
   console.error(`FAIL auto-update-source-security-smoke: unsupported flag(s) ${unsupportedArgs.join(" ")}`);
   process.exit(1);
 }
+// F-22 (review): --text-only standalone must not PASS on text alone —
+// require a fresh behavioral result.json from this chained run (the
+// package.json headline/:generic chains run the behavioral legs first).
+if (textOnly) {
+  let ok = false; let diag = "<no behavioral result.json>";
+  try { const base = resolve(import.meta.dirname, "../.e2e-artifacts"); for (const d of readdirSync(base)) { if (!d.startsWith("update-source-security-")) continue; for (const v of readdirSync(resolve(base, d))) { const p = resolve(base, d, v, "result.json"); try { const s = statSync(p); if (Date.now() - s.mtimeMs < 15 * 60_000) { const j = JSON.parse(readFileSync(p, "utf8")); if (j && !j.error && j.packagedGitHubWireExecution) { ok = true; diag = p; } } } catch {} } } } catch {}
+  if (!ok) { console.error(`FAIL auto-update-source-security-smoke: --text-only requires a fresh behavioral-leg result.json from a preceding chained run (found: ${diag}); invoke via the package.json test:auto-update-source-security-smoke scripts, not --text-only standalone`); process.exit(1); }
+  console.log(`auto-update-source-security-smoke: --text-only chained after behavioral leg (${diag})`);
+}
 // F-20/F-21: delegate to the behavioral leg on EVERY invocation —
 // platform-flagged (its exit code governs) and default (direct
 // `node auto-update-source-security-smoke.mjs` must not vacuous-PASS on
@@ -56,9 +65,12 @@ if (!textOnly) {
   // loud here with the platform cause instead of delegating and failing
   // indirectly off-platform (e.g. missing AppImageUpdater construction).
   // F-17: no duplicated platform guards here (drift source) — behavioral smoke owns --appimage/--nsis platform evidence and fails loud off-platform; delegation propagates its exit.
-  const r = spawnSync(process.execPath, [resolve(import.meta.dirname, "auto-update-source-security-behavioral-smoke.mjs"), ...delegated], { stdio: "inherit", timeout: 480_000 }); // F-21: forward package budget so a hung behavioral leg fails with diagnostic instead of hanging to CI job timeout
-  if (r.error) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation failed to start: ${r.error.message}`); process.exit(1); }
-  if (r.signal) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation terminated by signal ${r.signal}`); process.exit(1); }
+  const smokeEnv = { ...process.env };
+  for (const k of Object.keys(smokeEnv)) if (/^(KANBANOS_UPDATE_FEED_URL|KANBANOS_AUTO_UPDATE_|GH_TOKEN|GITHUB_TOKEN|NODE_OPTIONS)/.test(k)) delete smokeEnv[k];
+  const latestFixtureResult = () => { try { const base = resolve(import.meta.dirname, "../.e2e-artifacts"); let best = null; for (const d of readdirSync(base)) { if (!d.startsWith("update-source-security-")) continue; for (const v of readdirSync(resolve(base, d))) { const p = resolve(base, d, v, "result.json"); try { const s = statSync(p); if (!best || s.mtimeMs > best.s.mtimeMs) best = { p, s }; } catch {} } } return best ? `${best.p} (mtime ${new Date(best.s.mtimeMs).toISOString()}):\n${readFileSync(best.p, "utf8").slice(0, 4000)}` : "<no fixture result.json found>"; } catch (e) { return `<fixture result.json unreadable: ${e?.message ?? e}>`; } };
+  const r = spawnSync(process.execPath, [resolve(import.meta.dirname, "auto-update-source-security-behavioral-smoke.mjs"), ...delegated], { stdio: "inherit", timeout: 540_000, env: smokeEnv, cwd: resolve(import.meta.dirname, "..") }); // F-17 (review): 540s exceeds the behavioral leg's own 480s outer timer plus its 10s Electron-close race (plus buffer), so the fixture's result.json diagnostic surfaces instead of spawnSync killing it silently; env/cwd sanitized explicitly
+  if (r.error) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation failed to start/timed out: ${r.error.message}${r.error.code === "ETIMEDOUT" ? " (exceeded 540s delegation budget)" : ""}; latest fixture result.json:\n${latestFixtureResult()}`); process.exit(1); }
+  if (r.signal) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation terminated by signal ${r.signal}; latest fixture result.json:\n${latestFixtureResult()}`); process.exit(1); }
   if (r.status !== 0) process.exit(r.status ?? 1);
   // F-14 (review): conditional platform flags SKIP+exit 0 off-platform in
   // the behavioral smoke; that SKIP must fail loud here instead of

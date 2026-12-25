@@ -213,7 +213,7 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toThrow(
       /BREAKING CHANGE/,
     );
-    expect(quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: true })).toEqual(["plain"]); // F-15 benign passes
+    expect(() => quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: true })).toThrow(/BREAKING CHANGE/); // F-15: benign opt-in callers also fail loud
     expect(quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: false })).toEqual(["plain"]);
     // F-13 (this round): non-string commands fail closed, never coerced raw.
     expect(() => quoteWindowsShellCommand(42 as never)).toThrow();
@@ -239,6 +239,7 @@ describe("trusted Windows pnpm path (F-11)", () => {
     ProgramFiles: "C:\\Program Files",
     SystemDrive: "C:",
     SystemRoot: "C:\\Windows",
+    windir: "C:\\Windows",
     PNPM_HOME: "C:\\Users\\dev\\pnpm-home",
     USERPROFILE: "C:\\Users\\dev",
   };
@@ -356,7 +357,7 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(
       isTrustedWindowsPnpmPath(
         "D:\\Program Files\\nodejs\\pnpm.cmd",
-        { ...w6432Env, SystemDrive: "D:", SystemRoot: "D:\\Windows" },
+        { ...w6432Env, SystemDrive: "D:", SystemRoot: "D:\\Windows", windir: "D:\\Windows" },
         nodeExe,
       ),
     ).toBe(true);
@@ -650,7 +651,7 @@ describe("trusted Windows pnpm path (F-11)", () => {
       ),
     ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(
-      trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows", SystemDrive: "C:" }, identity),
+      trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:" }, identity),
     ).toBe("c:\\windows\\system32\\where.exe");
     // F-12 (round-2): explicit null resolver -> unverified -> fail closed.
     // (Omitted resolver defaults to fs.realpathSync per contract and is
@@ -666,7 +667,7 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, throwing)).toBeNull();
     expect(trustedWindowsWhereExePath({}, identity)).toBeNull();
     expect(
-      trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", SystemDrive: "C:" }, identity),
+      trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:" }, identity),
     ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(trustedWindowsComSpecPath({}, identity)).toBeNull();
     // F-11 (review): without a corroborated root, a ComSpec-named canonical
@@ -686,7 +687,7 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(
       isTrustedWindowsPnpmPath(
         "D:\\Program Files\\nodejs\\pnpm.cmd",
-        { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
+        { SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:" },
         "D:\\Program Files\\nodejs\\node.exe",
         identity,
       ),
@@ -695,7 +696,7 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(trustedWindowsComSpecPath({ SystemDrive: "C:" }, identity)).toBeNull();
     expect(trustedWindowsComSpecPath({ SystemDrive: "D:" }, identity)).toBeNull();
     expect(
-      trustedWindowsComSpecPath({ SystemDrive: "C:", SystemRoot: "C:\\Windows" }, identity),
+      trustedWindowsComSpecPath({ SystemDrive: "C:", SystemRoot: "C:\\Windows", windir: "C:\\Windows" }, identity),
     ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(
       trustedWindowsComSpecPath(
@@ -707,18 +708,18 @@ describe("trusted Windows pnpm path (F-11)", () => {
     // SystemRoot-derived trusted path instead of failing every shell spawn.
     expect(
       trustedWindowsComSpecPath(
-        { SystemRoot: "C:\\Windows", SystemDrive: "C:", ComSpec: "%SystemRoot%\\System32\\cmd.exe" },
+        { SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:", ComSpec: "%SystemRoot%\\System32\\cmd.exe" },
         identity,
       ),
     ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(
       trustedWindowsComSpecPath(
-        { SystemRoot: "C:\\Windows", SystemDrive: "C:", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+        { SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
         identity,
       ),
     ).toBe("c:\\windows\\system32\\cmd.exe");
     expect(
-      trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", SystemDrive: "C:" }, throwing),
+      trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:" }, throwing),
     ).toBeNull();
     // F-1 (round-2): a System32 junction to an evil target must not pass —
     // the resolved target is checked against the lexical expected set, not
@@ -732,12 +733,12 @@ describe("trusted Windows pnpm path (F-11)", () => {
     expect(trustedWindowsWhereExePath({ SystemRoot: "C:\\Windows" }, junctionToEvil)).toBeNull();
     expect(
       trustedWindowsComSpecPath(
-        { SystemRoot: "C:\\Windows", SystemDrive: "C:", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+        { SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
         junctionToEvil,
       ),
     ).toBeNull();
     expect(
-      trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", SystemDrive: "C:" }, junctionToEvil),
+      trustedWindowsComSpecPath({ SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:" }, junctionToEvil),
     ).toBeNull();
   });
 
@@ -1037,7 +1038,7 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
     ).toBe(true);
   });
   it("F-12: generic Program Files layouts (Git/node deeper, any child) trusted; pnpm strictness unchanged", () => {
-    const e = { ProgramFiles: "C:\\Program Files", SystemDrive: "C:", SystemRoot: "C:\\Windows" };
+    const e = { ProgramFiles: "C:\\Program Files", SystemDrive: "C:", SystemRoot: "C:\\Windows", windir: "C:\\Windows" };
     const id = (p: string) => p;
     const node = "C:\\Program Files\\nodejs\\node.exe";
     expect(
@@ -1249,7 +1250,7 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
       trustedWindowsComSpecPath({ windir: "D:\\Windows", SystemDrive: "C:" }, identity),
     ).toBeNull();
     expect(
-      trustedWindowsComSpecPath({ SystemRoot: "D:\\Windows", SystemDrive: "D:" }, identity),
+      trustedWindowsComSpecPath({ SystemRoot: "D:\\Windows", windir: "D:\\Windows", SystemDrive: "D:" }, identity),
     ).toBe("d:\\windows\\system32\\cmd.exe");
     expect(
       trustedWindowsComSpecPath({ SystemRoot: "D:\\Windows", windir: "C:\\Windows" }, identity),
@@ -1441,7 +1442,7 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     {
       const shortExpand = (p: string) =>
         p.toLowerCase().startsWith("c:\\progra~1\\") ? p.replace(/progra~1/i, "Program Files") : p;
-      const pfEnv = { SystemRoot: "C:\\Windows", SystemDrive: "C:", ProgramFiles: "C:\\Program Files" };
+      const pfEnv = { SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:", ProgramFiles: "C:\\Program Files" };
       const plain = resolveWindowsShellSpawn("C:\\PROGRA~1\\nodejs\\pnpm.exe", { env: pfEnv, resolveRealPath: shortExpand } as never);
       const dotted = resolveWindowsShellSpawn("C:\\PROGRA~1\\nodejs\\pnpm.exe.", { env: pfEnv, resolveRealPath: shortExpand } as never);
       expect(plain.command).toBe(dotted.command);
@@ -1622,7 +1623,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
   it("F-14 (review): fallback system-tool resolver accepts only the canonical realpath-verified shape", () => {
     const id = (p: string) => p;
     const nodeC = "C:\\Program Files\\nodejs\\node.exe";
-    const corroborated = { SystemRoot: "C:\\Windows", SystemDrive: "C:" };
+    const corroborated = { SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:" };
     // F-13 (review): no corroborated root trusts nothing (like the csc
     // gate) — a planted <execPath-drive>:\Windows\System32\<tool> on a
     // writable non-system drive must not be executed on spelling+realpath.
@@ -1639,7 +1640,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // move the anchor off the corroborated root.
     expect(
       fallbackWindowsComSpecPath(
-        { SystemRoot: "C:\\Windows", SystemDrive: "C:", ComSpec: "D:\\Windows\\System32\\cmd.exe" },
+        { SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:", ComSpec: "D:\\Windows\\System32\\cmd.exe" },
         id,
         nodeC,
       ),
@@ -1660,8 +1661,8 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
 
   it("F-14 (review): legacy allowEnvExpansionChars/allowWindowsEnvExpansion opt-ins throw the BREAKING CHANGE migration error — benign callers included, paired expansion without the opt-in still refused at the quoting layer", () => {
     for (const optIn of [{ allowEnvExpansionChars: true }, { allowWindowsEnvExpansion: true }]) {
-      expect(quoteWindowsShellCommand("pnpm", optIn as never)).toBe("pnpm"); // F-15 benign
-      expect(quoteArgsForWindowsShell(["plain"], optIn as never)).toEqual(["plain"]);
+      expect(() => quoteWindowsShellCommand("pnpm", optIn as never)).toThrow(/BREAKING CHANGE/); // F-15: benign opt-in callers also fail loud
+      expect(() => quoteArgsForWindowsShell(["plain"], optIn as never)).toThrow(/BREAKING CHANGE/);
       expect(() => quoteArgsForWindowsShell(["%PATH%"], optIn as never)).toThrow(/BREAKING CHANGE/);
     }
     expect(() => quoteArgsForWindowsShell(["%PATH%"])).toThrow(/paired %VAR%|refusing to quote/);
@@ -1670,7 +1671,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
   });
 
   it("F-15: isTrustedWindowsCscCandidate pins canonical path, corroborated drive, %-spelling and realpath", () => {
-    const envC = { SystemRoot: "C:\\Windows", SystemDrive: "C:" };
+    const envC = { SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:" };
     const id = (p: string) => p;
     const csc64 = "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
     const csc32 = "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe";
@@ -1683,7 +1684,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     }
     // F-11 (review round-2): a corroborated renamed root (D:\winnt) trusts
     // only its own tree — a planted same-drive D:\windows\...\csc.exe rejects.
-    const envWinnt = { SystemRoot: "D:\\winnt", SystemDrive: "D:" };
+    const envWinnt = { SystemRoot: "D:\\winnt", windir: "D:\\winnt", SystemDrive: "D:" };
     const cscWinnt = "D:\\winnt\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
     if (process.platform !== "win32")
       expect(isTrustedWindowsCscCandidate(cscWinnt, envWinnt, id)).toBe(cscWinnt.toLowerCase());
@@ -1711,7 +1712,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     expect(isTrustedWindowsCscCandidate(cscD, envC, id)).toBeNull();
     if (process.platform !== "win32")
       expect(
-        isTrustedWindowsCscCandidate(cscD, { SystemRoot: "D:\\Windows", SystemDrive: "D:" }, id),
+        isTrustedWindowsCscCandidate(cscD, { SystemRoot: "D:\\Windows", windir: "D:\\Windows", SystemDrive: "D:" }, id),
       ).toBe(cscD.toLowerCase());
     // No corroboration (absent or drive-mismatched SystemRoot) trusts nothing.
     expect(isTrustedWindowsCscCandidate(csc64, {}, id)).toBeNull();
@@ -1762,7 +1763,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // deterministically on every host (incl. win32 runners without the
     // .NET csc.exe installed) — asserted above via id; generic-tool
     // layouts that previously spawned via PATH (F-14) stay trusted:
-    const genericEnv = { USERPROFILE: "C:\\Users\\dev", SystemRoot: "C:\\Windows", SystemDrive: "C:" };
+    const genericEnv = { USERPROFILE: "C:\\Users\\dev", SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:" };
     expect(
       isTrustedWindowsPnpmPath(
         "C:\\Users\\dev\\scoop\\apps\\git\\current\\cmd\\git.exe",
@@ -1806,7 +1807,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/refusing/);
-    const envC = { SystemRoot: "C:\\Windows", SystemDrive: "C:" };
+    const envC = { SystemRoot: "C:\\Windows", windir: "C:\\Windows", SystemDrive: "C:" };
     const id = (p: string) => p;
     const nodeExe = "C:\\Program Files\\nodejs\\node.exe";
     expect(

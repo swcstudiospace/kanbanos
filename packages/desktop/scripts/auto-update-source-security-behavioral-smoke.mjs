@@ -607,7 +607,7 @@ try {
       const liveHeadersNow = () => ({ ...(autoUpdater.requestHeaders ?? {}), ...(ghOrigExecutor.requestHeaders ?? {}), ...collectHeaders(downloadOptions) });
       const hasAuth = (h) => Object.keys(h).some((k) => k.toLowerCase() === 'authorization');
       const recorded = { url: rawUrl, headers: { ...liveHeadersNow() }, downloadOptions: snapshotOpts(downloadOptions ?? null) };
-      if (hasAuth(recorded.headers) || findAuthKey(downloadOptions)) throw new Error('credential header rejected at packaged GitHub wire executor (download leg)'); // F-19: not yet recorded — pre-lock/pre-patch throws must not count as wire requests
+      if (hasAuth(recorded.headers) || findAuthKey(downloadOptions)) { ghRequests.push(recorded); ghCredentialRejected = true; throw new Error('credential header rejected at packaged GitHub wire executor (download leg, recorded before throw)'); } // F-16 (review): record BEFORE throwing so a downloadOptions credential appears in packagedGitHubWireExecution.requests for the outer no-credential assertion
       const localPath = ghLocalPath(rawUrl);
       if (!localPath) throw new Error('unexpected packaged GitHub wire URL: ' + rawUrl);
       // F-16 (review): serialise the shared-executor patch — a concurrent
