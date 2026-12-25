@@ -252,7 +252,10 @@ export function credentialEntryResultSync(
     // fs only, see validateGoogleVertexAdcPath), so it must never fabricate
     // a credential from empty placeholders. Synchronous callers for
     // google-vertex are unsupported — use credentialEntryResult.
-    throw new AuthError("protocol_error", "google-vertex credential entry requires the async credentialEntryResult (ADC file validation is asynchronous)");
+    throw new AuthError(
+      "protocol_error",
+      "google-vertex credential entry requires the async credentialEntryResult (ADC file validation is asynchronous)",
+    );
   }
   // F-35: amazon-bedrock region/accountId are validated below with
   // provider-specific messages; skip the generic id pattern for them.
@@ -352,7 +355,9 @@ export function credentialEntryResultSync(
     // Strip a trailing dot like runtime normalizeAzureTenantPin: login,
     // bootstrap materialization (bare-host regex), and the runtime pin
     // must all agree on the stored host shape.
-    const tenantHost = tenantUrl.hostname.endsWith(".") ? tenantUrl.hostname.slice(0, -1) : tenantUrl.hostname;
+    const tenantHost = tenantUrl.hostname.endsWith(".")
+      ? tenantUrl.hostname.slice(0, -1)
+      : tenantUrl.hostname;
     if (
       tenantUrl.protocol !== "https:" ||
       tenantUrl.port !== "" ||
@@ -421,7 +426,11 @@ export async function credentialEntryResultAsync(
 ): Promise<CredentialEntryResult> {
   if (flow.providerId !== "google-vertex") return credentialEntryResultSync(flow, nowMs);
   const spec = CREDENTIAL_ENTRY_SPECS[flow.providerId];
-  if (spec === undefined) throw new AuthError("protocol_error", `Unsupported credential-entry provider: ${flow.providerId}`);
+  if (spec === undefined)
+    throw new AuthError(
+      "protocol_error",
+      `Unsupported credential-entry provider: ${flow.providerId}`,
+    );
   const adcPath = requireField(flow.fields, "adcPath");
   // F-35: reject a whitespace-padded raw path instead of silently
   // canonicalizing it via requireField's trim (same raw-path discipline
@@ -429,12 +438,26 @@ export async function credentialEntryResultAsync(
   if ((flow.fields["adcPath"] ?? "") !== adcPath) invalidAdc();
   const vertexProject = (flow.fields["project"] ?? "").trim();
   const vertexLocation = (flow.fields["location"] ?? "").trim();
-  if (vertexProject.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(vertexProject)) throw new AuthError("invalid_credential", "project is invalid");
-  if (vertexLocation.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(vertexLocation)) throw new AuthError("invalid_credential", "location is invalid");
+  if (vertexProject.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(vertexProject))
+    throw new AuthError("invalid_credential", "project is invalid");
+  if (vertexLocation.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(vertexLocation))
+    throw new AuthError("invalid_credential", "location is invalid");
   const { realPath, sha256 } = await validateGoogleVertexAdcPath(adcPath);
-  const serialized = JSON.stringify({ adcPath: realPath, adcSha256: sha256, ...(vertexProject.length > 0 ? { project: vertexProject } : {}), ...(vertexLocation.length > 0 ? { location: vertexLocation } : {}) });
+  const serialized = JSON.stringify({
+    adcPath: realPath,
+    adcSha256: sha256,
+    ...(vertexProject.length > 0 ? { project: vertexProject } : {}),
+    ...(vertexLocation.length > 0 ? { location: vertexLocation } : {}),
+  });
   return {
-    credential: { kind: "oauth", accessToken: new Secret(serialized), expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000, scopes: [], tokenType: "Bearer", endpoint: JSON.stringify({}) },
+    credential: {
+      kind: "oauth",
+      accessToken: new Secret(serialized),
+      expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000,
+      scopes: [],
+      tokenType: "Bearer",
+      endpoint: JSON.stringify({}),
+    },
     apiKey: new Secret(serialized),
   };
 }

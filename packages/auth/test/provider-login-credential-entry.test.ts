@@ -18,7 +18,11 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...orig, homedir: () => roots.home, tmpdir: () => roots.tmp };
 });
 
-import { credentialEntryResult, credentialEntryResultAsync, credentialEntryResultSync } from "#auth/provider-login-credential-entry";
+import {
+  credentialEntryResult,
+  credentialEntryResultAsync,
+  credentialEntryResultSync,
+} from "#auth/provider-login-credential-entry";
 
 const NOW_MS = 1_700_000_000_000;
 const outsideDirs: string[] = [];
@@ -116,11 +120,46 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
         JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs" }),
       ],
       ["wrong-sa.json", JSON.stringify({ type: "service_account", client_email: "a@b.c" })],
-      ["blank-secret.json", JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "   ", refresh_token: "rt" })],
-      ["blank-refresh.json", JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "\t\n" })],
-      ["empty-secret.json", JSON.stringify({ type: "authorized_user", client_id: "cid", client_secret: "", refresh_token: "rt" })],
-      ["blank-private-key.json", JSON.stringify({ type: "service_account", client_email: "a@b.c", private_key: "   " })],
-      ["blank-private-key-id.json", JSON.stringify({ type: "service_account", client_email: "a@b.c", private_key: "key", private_key_id: " " })],
+      [
+        "blank-secret.json",
+        JSON.stringify({
+          type: "authorized_user",
+          client_id: "cid",
+          client_secret: "   ",
+          refresh_token: "rt",
+        }),
+      ],
+      [
+        "blank-refresh.json",
+        JSON.stringify({
+          type: "authorized_user",
+          client_id: "cid",
+          client_secret: "cs",
+          refresh_token: "\t\n",
+        }),
+      ],
+      [
+        "empty-secret.json",
+        JSON.stringify({
+          type: "authorized_user",
+          client_id: "cid",
+          client_secret: "",
+          refresh_token: "rt",
+        }),
+      ],
+      [
+        "blank-private-key.json",
+        JSON.stringify({ type: "service_account", client_email: "a@b.c", private_key: "   " }),
+      ],
+      [
+        "blank-private-key-id.json",
+        JSON.stringify({
+          type: "service_account",
+          client_email: "a@b.c",
+          private_key: "key",
+          private_key_id: " ",
+        }),
+      ],
     ];
     for (const [name, contents] of cases) {
       const adcPath = await writeAdc(roots.tmp, name, contents);
@@ -134,10 +173,14 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
     const adcPath = await writeAdc(roots.tmp, "adc-relative.json", VALID_ADC);
     const relativePath = relative(process.cwd(), adcPath);
     expect(relativePath.startsWith(".")).toBe(true);
-    await expect(credentialEntryResult(vertexFlow({ adcPath: relativePath }), NOW_MS)).rejects.toMatchObject({
+    await expect(
+      credentialEntryResult(vertexFlow({ adcPath: relativePath }), NOW_MS),
+    ).rejects.toMatchObject({
       code: "invalid_credential",
     });
-    await expect(credentialEntryResult(vertexFlow({ adcPath: "adc.json" }), NOW_MS)).rejects.toMatchObject({
+    await expect(
+      credentialEntryResult(vertexFlow({ adcPath: "adc.json" }), NOW_MS),
+    ).rejects.toMatchObject({
       code: "invalid_credential",
     });
   });
@@ -188,9 +231,9 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
 
   it("rejects an unknown (syntactically valid) AWS region, including non-region mex-central-1", () => {
     for (const region of ["xx-moon-1", "mex-central-1", "us east 1"]) {
-      expect(() =>
-        credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS),
-      ).toThrow(/region is invalid/);
+      expect(() => credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS)).toThrow(
+        /region is invalid/,
+      );
     }
   });
 
@@ -230,9 +273,9 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
       ),
     ).toThrow(/secretAccessKey is invalid/);
     for (const region of [" us-east-1", "us-east-1 "]) {
-      expect(() =>
-        credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS),
-      ).toThrow(/region is invalid/);
+      expect(() => credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS)).toThrow(
+        /region is invalid/,
+      );
     }
   });
 });
@@ -264,7 +307,9 @@ describe("credentialEntryResult — sync back-compat (F-35)", () => {
     expect("credential" in vertexPending).toBe(false);
     expect("apiKey" in vertexPending).toBe(false);
     expect((await vertexPending).credential).toBeDefined();
-    expect((await credentialEntryResultAsync(bedrockFlow(validFields), NOW_MS)).credential).toBeDefined();
+    expect(
+      (await credentialEntryResultAsync(bedrockFlow(validFields), NOW_MS)).credential,
+    ).toBeDefined();
     // F-32: non-vertex validation failure throws synchronously (pre-PR sync contract), not a rejected Promise.
     expect(() =>
       credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS),
@@ -305,7 +350,10 @@ describe("credentialEntryResult — azure validation", () => {
   });
 
   it("strips a trailing dot from the tenantHost like the runtime pin", async () => {
-    for (const tenantHost of ["my-resource.openai.azure.com.", "https://my-resource.openai.azure.com."]) {
+    for (const tenantHost of [
+      "my-resource.openai.azure.com.",
+      "https://my-resource.openai.azure.com.",
+    ]) {
       const result = await credentialEntryResult(azureFlow({ ...validFields, tenantHost }), NOW_MS);
       expect(JSON.parse(result.apiKey.reveal())).toEqual({
         apiKey: "azure-key-123",
@@ -346,10 +394,19 @@ describe("credentialEntryResult — azure validation", () => {
   });
 
   it("rejects whitespace in the apiKey", () => {
-    for (const apiKey of ["azure key", "azure\nkey", "azure\tkey", " azure-key-123", "azure-key-123\r\n", "azure-key-\u00e9", "azure\u0080key", "azure\u007fkey"]) {
-      expect(() =>
-        credentialEntryResult(azureFlow({ ...validFields, apiKey }), NOW_MS),
-      ).toThrow(/apiKey is invalid/);
+    for (const apiKey of [
+      "azure key",
+      "azure\nkey",
+      "azure\tkey",
+      " azure-key-123",
+      "azure-key-123\r\n",
+      "azure-key-\u00e9",
+      "azure\u0080key",
+      "azure\u007fkey",
+    ]) {
+      expect(() => credentialEntryResult(azureFlow({ ...validFields, apiKey }), NOW_MS)).toThrow(
+        /apiKey is invalid/,
+      );
     }
     expect(() =>
       credentialEntryResult(azureFlow({ ...validFields, apiKey: "   " }), NOW_MS),
