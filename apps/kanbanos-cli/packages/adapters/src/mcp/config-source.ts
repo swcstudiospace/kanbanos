@@ -163,41 +163,55 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         }
         return target;
       };
+      // Insert a cloned intermediate prototype (parented on the original
+      // for instanceof) carrying cloned shadows of every proto-chain level,
+      // so later mutation of a builtin SUBCLASS prototype (existing props)
+      // cannot leak into the pristine clone through the shared prototype.
+      const withClonedProto = (out: object): object => {
+        try {
+          const clonedProto: Record<string, unknown> = {};
+          for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+            for (const k of Reflect.ownKeys(p)) {
+              if (k === "constructor" || Object.getOwnPropertyDescriptor(clonedProto, k) !== undefined) continue;
+              const d = Object.getOwnPropertyDescriptor(p, k); if (d === undefined) continue;
+              try {
+                if (!("value" in d)) Object.defineProperty(clonedProto, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true });
+                else Object.defineProperty(clonedProto, k, { value: cloneSnapshotWithFallback(d.value, seen), writable: true, enumerable: d.enumerable, configurable: true });
+              } catch { /* keep cloned-proto shape for this key */ }
+            }
+          }
+          Object.setPrototypeOf(clonedProto, proto);
+          Object.setPrototypeOf(out, clonedProto);
+        } catch { try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } }
+        return out;
+      };
       try {
-        if (value instanceof Date) { const out = new Date(value.getTime()); seen.set(value, out); try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } return copyOwn(out); } // F-31: preserve subclass proto + custom own fields (copyOwn now reachable)
-        if (value instanceof RegExp) { const out = new RegExp(value.source, value.flags); out.lastIndex = value.lastIndex; seen.set(value, out); try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } return copyOwn(out); }
+        if (value instanceof Date) { const out = new Date(value.getTime()); seen.set(value, out); return copyOwn(withClonedProto(out)); }
+        if (value instanceof RegExp) { const out = new RegExp(value.source, value.flags); out.lastIndex = value.lastIndex; seen.set(value, out); return copyOwn(withClonedProto(out)); }
         if (value instanceof Map) {
           const out = new Map<unknown, unknown>(); seen.set(value, out);
           for (const [k, v] of value) out.set(cloneSnapshotWithFallback(k, seen), cloneSnapshotWithFallback(v, seen));
-          try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } return copyOwn(out);
+          return copyOwn(withClonedProto(out));
         }
         if (value instanceof Set) {
           const out = new Set<unknown>(); seen.set(value, out);
           for (const v of value) out.add(cloneSnapshotWithFallback(v, seen));
-          try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } return copyOwn(out);
+          return copyOwn(withClonedProto(out));
         }
-        if (value instanceof ArrayBuffer) { const out = value.slice(0); seen.set(value, out); try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } return copyOwn(out); }
+        if (value instanceof ArrayBuffer) { const out = value.slice(0); seen.set(value, out); return copyOwn(withClonedProto(out)); }
         if (ArrayBuffer.isView(value)) {
           const buf = cloneSnapshotWithFallback(value.buffer, seen) as ArrayBuffer;
           const out = value instanceof DataView
             ? new DataView(buf, value.byteOffset, value.byteLength)
             : new (value.constructor as new (b: ArrayBuffer, o: number, l: number) => object)(buf, value.byteOffset, (value as unknown as { length: number }).length);
           seen.set(value, out);
-          return copyOwn(out);
+          return copyOwn(withClonedProto(out));
         }
-      } catch { /* F-6: failed builtin clone falls through to a detached copy below */ }
-      const detachedBuiltin: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
-      seen.set(value, detachedBuiltin);
-      for (const k of Reflect.ownKeys(value)) {
-        try {
-          const desc = Object.getOwnPropertyDescriptor(value, k);
-          if (desc !== undefined && !("value" in desc)) { Object.defineProperty(detachedBuiltin, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
-          const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
-          Object.defineProperty(detachedBuiltin, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
-        } catch { /* keep prototype behavior for this key */ }
-      }
-      try { Object.freeze(detachedBuiltin); } catch { /* pristine copy */ }
-      return detachedBuiltin;
+      } catch { /* failed builtin clone falls through to the usable original below */ }
+      // Object.create(proto) copies have no internal slots (methods throw
+      // incompatible-receiver, entries lost) — hand out the original.
+      seen.set(value, value);
+      return value;
     }
     // F-40: Object.create(proto) copies lose #private fields and internal
     // slots, so instances whose prototype carries accessors/methods (or a
@@ -214,21 +228,10 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       } catch { return true; }
     })();
     if (unsafeToDetach) {
-      // F-6: never keep the live instance by reference in the pristine clone
-      // (caller mutation would mutate the restore point) — return a frozen
-      // detached same-prototype copy with cloned own fields instead.
-      const detachedUnsafe: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
-      seen.set(value, detachedUnsafe);
-      for (const k of Reflect.ownKeys(value)) {
-        try {
-          const desc = Object.getOwnPropertyDescriptor(value, k);
-          if (desc !== undefined && !("value" in desc)) { Object.defineProperty(detachedUnsafe, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
-          const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
-          Object.defineProperty(detachedUnsafe, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
-        } catch { /* keep prototype behavior for this key */ }
-      }
-      try { Object.freeze(detachedUnsafe); } catch { /* pristine copy */ }
-      return detachedUnsafe;
+      // Object.create(proto) copies lack internal slots/#private state
+      // (methods throw incompatible-receiver) — hand out the usable original.
+      seen.set(value, value);
+      return value;
     }
     const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
     seen.set(value, detached);
@@ -310,17 +313,13 @@ function deepFingerprint(value: unknown): string | null {
     if (seen.has(v)) return `#ref${fpRefId(v)}`;
     seen.add(v);
     try {
-      if (v instanceof Date) return `#date(${v.getTime()}){${ownParts(v).join(",")}}`;
-      if (v instanceof RegExp) return `#regexp(${v.source}/${v.flags}@${v.lastIndex}){${ownParts(v).join(",")}}`;
-      if (v instanceof Map) return `#map{${[...v.entries()].map(([k, val]) => `${fp(k)}=${fp(val)}`).toSorted().join(",")}}[${ownParts(v).join(",")}]`; // F-37: custom own props count too; F-56: sorted — reinsertion order alone must not change the fingerprint
-      if (v instanceof Set) return `#set{${[...v.values()].map((item) => fp(item)).toSorted().join(",")}}[${ownParts(v).join(",")}]`; // F-37; F-56: sorted as above
-      let prefix = "";
-      const proto = Object.getPrototypeOf(v);
-      if (proto === null) prefix = "#nullproto";
-      else if (proto !== Object.prototype) {
-        prefix = `#proto${fpRefId(proto)}`;
-        // Include prototype-chain fields: mutating a prototype (e.g. a
-        // handler's prototype greeting) must change the fingerprint.
+      // Prototype-chain walk shared by every object kind (incl. builtin
+      // Date/RegExp/Map/Set): mutating a builtin subclass prototype must
+      // change the fingerprint, not just own instance fields.
+      const protoChain = (proto: object | null): string => {
+        if (proto === null) return "#nullproto";
+        if (proto === Object.prototype) return "";
+        let prefix = `#proto${fpRefId(proto)}`;
         let p: object | null = proto;
         while (p !== null && p !== Object.prototype) {
           if (seen.has(p)) { prefix += `#pref${fpRefId(p)}`; break; }
@@ -328,8 +327,14 @@ function deepFingerprint(value: unknown): string | null {
           try { prefix += `#p${fpRefId(p)}{${Reflect.ownKeys(p).filter((k) => k !== "constructor").map((k) => { const d = Object.getOwnPropertyDescriptor(p as object, k); if (d !== undefined && !("value" in d)) return `${keyName(k)}=#acc`; let raw: unknown; try { raw = d !== undefined && "value" in d ? d.value : (p as Record<PropertyKey, unknown>)[k]; } catch { return `${keyName(k)}=#throw`; } return `${keyName(k)}=${fp(raw)}`; }).join(",")}}`; } finally { seen.delete(p); }
           p = Object.getPrototypeOf(p);
         }
-      }
-      return `${prefix}{${ownParts(v).join(",")}}`;
+        return prefix;
+      };
+      const chain = protoChain(Object.getPrototypeOf(v));
+      if (v instanceof Date) return `${chain}#date(${v.getTime()}){${ownParts(v).join(",")}}`;
+      if (v instanceof RegExp) return `${chain}#regexp(${v.source}/${v.flags}@${v.lastIndex}){${ownParts(v).join(",")}}`;
+      if (v instanceof Map) return `${chain}#map{${[...v.entries()].map(([k, val]) => `${fp(k)}=${fp(val)}`).toSorted().join(",")}}[${ownParts(v).join(",")}]`;
+      if (v instanceof Set) return `${chain}#set{${[...v.values()].map((item) => fp(item)).toSorted().join(",")}}[${ownParts(v).join(",")}]`;
+      return `${chain}{${ownParts(v).join(",")}}`;
     } finally { seen.delete(v); }
   };
   // F-56: a throwing walk (e.g. a Proxy whose ownKeys trap starts throwing

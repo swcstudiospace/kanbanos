@@ -868,6 +868,13 @@ export class SubstrateSessionRegistry {
     // after 512 newer distinct ids evicted it, and only with fresh
     // authentication above, so exactly-once is preserved for any
     // realistic redelivery window without a lifetime capacity drop.
+    if (record.pending.length >= SUBSTRATE_MAX_PENDING_STEERING_REQUESTS) {
+      // F-31: not accepted/applied — do not mark seen and do not evict
+      // seen ids, so a redelivery after the queue drains can succeed and
+      // an evicted applied id stays duplicate until a NEW admitted id
+      // evicts it (capacity drops must not manufacture eviction).
+      return dropped("capacity");
+    }
     if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) {
       const evictCount = Math.ceil(SUBSTRATE_MAX_SEEN_REQUEST_IDS / 2);
       let evicted = 0;
@@ -876,11 +883,6 @@ export class SubstrateSessionRegistry {
         record.seenRequestIds.delete(oldest);
         evicted += 1;
       }
-    }
-    if (record.pending.length >= SUBSTRATE_MAX_PENDING_STEERING_REQUESTS) {
-      // F-31: not accepted/applied — do not mark seen (like the seen-cap
-      // path above), so a redelivery after the queue drains can succeed.
-      return dropped("capacity");
     }
 
     record.seenRequestIds.add(request.requestId);
