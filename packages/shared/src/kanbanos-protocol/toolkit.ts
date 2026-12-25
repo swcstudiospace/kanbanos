@@ -169,14 +169,59 @@ export const kanbanosSteeringRequestSchema = z
     targetSessionId: nonEmptyString,
     fromAgentId: nonEmptyString,
     message: nonEmptyString.max(8_000),
+    /** Per-attach steering secret of the sender session; token-less external senders fail closed in the production verifier. */
+    fromAgentToken: nonEmptyString.max(256).optional(),
+    // F-24: no `signature`/`expiresAt` fields — a security field the registry
+    // does not verify must not be accepted-and-ignored (strict rejects them);
+    // they land only atomically with a verifying consumer (spec amendment).
   })
   .strict();
 export type KanbanOSSteeringRequest = z.infer<typeof kanbanosSteeringRequestSchema>;
+
+export const kanbanosSteeringReceiveResultSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("accepted"), requestId: nonEmptyString }).strict(),
+  z
+    .object({
+      status: z.literal("dropped"),
+      requestId: nonEmptyString,
+      reason: z.enum([
+        "unknown-session",
+        "detached",
+        "paused",
+        "self",
+        "duplicate",
+        "invalid",
+        "capacity",
+        "unauthenticated",
+      ]),
+    })
+    .strict(),
+]);
+export type KanbanOSSteeringReceiveResult = z.infer<typeof kanbanosSteeringReceiveResultSchema>;
 
 export const kanbanosSteeringPauseParamsSchema = z
   .object({ sessionId: nonEmptyString, paused: z.boolean() })
   .strict();
 export type KanbanOSSteeringPauseParams = z.infer<typeof kanbanosSteeringPauseParamsSchema>;
+
+/** `substrate/steeringPause` 的结果就是暂停后该会话的最新接入状态；未知会话由 handler 返回 typed unknown-session 错误，不新建状态。 */
+export const kanbanosSteeringPauseResultSchema = kanbanosSubstrateAttachStatusSchema;
+export type KanbanOSSteeringPauseResult = z.infer<typeof kanbanosSteeringPauseResultSchema>;
+
+/** `substrate/attachStatus` 查询参数：带 `sessionId` 查单个会话，缺省返回注册表中的全部会话快照。 */
+export const kanbanosSubstrateAttachStatusParamsSchema = z
+  .object({ sessionId: nonEmptyString.optional() })
+  .strict();
+export type KanbanOSSubstrateAttachStatusParams = z.infer<
+  typeof kanbanosSubstrateAttachStatusParamsSchema
+>;
+
+export const kanbanosSubstrateAttachStatusResultSchema = z
+  .object({ sessions: z.array(kanbanosSubstrateAttachStatusSchema) })
+  .strict();
+export type KanbanOSSubstrateAttachStatusResult = z.infer<
+  typeof kanbanosSubstrateAttachStatusResultSchema
+>;
 
 // ── Provider 登录（首次启动引导与设置共用）──
 export const kanbanosProviderAuthKindSchema = z.enum([
@@ -334,6 +379,7 @@ export const KANBANOS_TOOLKIT_METHODS = {
   swarmHealth: "swarm/health",
   substrateAttachStatus: "substrate/attachStatus",
   substrateSteeringPause: "substrate/steeringPause",
+  substrateSteering: "substrate/steering",
   providerLoginCatalog: "provider/loginCatalog",
   providerLoginBegin: "provider/loginBegin",
   providerLoginPoll: "provider/loginPoll",

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
 import {
   REALM_ENV_KEY,
@@ -21,7 +22,8 @@ import { createSharedKanbanOSCredentialStore } from "@kanbanos/adapters/auth";
 import { createCredentialCipherBridge } from "@kanbanos/shared/credential-security";
 import { credentialCipherReplySchema, kanbanosProtocolMethods } from "@kanbanos/shared";
 import { createConfig, resolvePath } from "@kanbanos/adapters/config";
-import type { McpElicitationPort, McpNotificationPort } from "@kanbanos/contracts";
+import { HookEventName, type McpElicitationPort, type McpNotificationPort } from "@kanbanos/contracts";
+import { SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR, SUBSTRATE_TOKEN_ENV_VAR, SubstrateSessionRegistry } from "@kanbanos/connectors";
 import { createNodeModelSelectionFacade } from "@kanbanos/provider-node";
 import { completeNewModelSelection } from "@kanbanos/provider";
 import type { EffectiveModelSelectionResolver } from "@kanbanos/shared/model-selection";
@@ -47,7 +49,7 @@ import {
 import { createNodeSessionDataFiles, type SqliteSessionStore } from "@kanbanos/adapters/storage";
 import { traceContextToLogContext, createRootTraceContext } from "@kanbanos/contracts";
 import type { McpPort, McpToolCatalogPort, ModelSelection } from "@kanbanos/contracts";
-import type { PresentationSurface } from "@kanbanos/core";
+import type { HookRegistration, PresentationSurface } from "@kanbanos/core";
 import type { RunKanbanOSProtocolAgentOptions, KanbanOSAppOptions } from "./app/types.js";
 import { createKanbanOSApp } from "./app/create-app.js";
 import { RESERVED_KANBANOS_SLASH_COMMAND_NAMES } from "./slash-command-surface.js";
@@ -85,6 +87,7 @@ import {
   resolveRuntimeKanbanOSEndpointOrigin,
 } from "@kanbanos/shared";
 import { KanbanOSProtocolAgentServer } from "./kanbanos-protocol/server.js";
+import { createProductionVerifySteeringSender } from "./kanbanos-protocol/steering-auth.js";
 import { KanbanOSProtocolNdjsonConnection } from "./kanbanos-protocol/transport.js";
 import { cleanupProtocolRuntime } from "./kanbanos-protocol/runtime-cleanup.js";
 import { startProtocolResourceSampler } from "./kanbanos-protocol/resource-sampler.js";
@@ -1332,18 +1335,24 @@ export function collectMergedPerSessionDisableAttempts(
   return collectConnectorDisableAttempts({ env: merged as NodeJS.ProcessEnv });
 }
 
-/** F-5: returns a new options object carrying `plugin` (or a copy with no added plugin); never mutates the caller's object, so a reused object cannot leak an earlier session's plugin into a later no-plugin session. */
+/** F-15/F-5: explicit clear sentinel — the ONLY way to delete a plugin.
+ *  `undefined` means 'no per-session plugin to layer on' and PRESERVES any
+ *  host-supplied plugin on `options` (the pre-existing spread-through
+ *  contract), so existing callers relying on that meaning never silently
+ *  lose Realm isolation. Callers that must clear pass the sentinel. */
+export const CLEAR_PER_SESSION_REALM_PLUGIN: unique symbol = Symbol("kanbanos.clearPerSessionRealmPlugin");
+/** Returns a new options object carrying `plugin`; `undefined` preserves
+ *  the options' existing plugin, CLEAR_PER_SESSION_REALM_PLUGIN deletes
+ *  it. Never mutates caller. */
 export function withPerSessionRealmPlugin<T extends object>(
   options: T,
-  plugin: KanbanOSAppOptions["realmPlugin"],
+  plugin: KanbanOSAppOptions["realmPlugin"] | typeof CLEAR_PER_SESSION_REALM_PLUGIN,
 ): T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] } {
-  if (plugin === undefined) {
-    // F-5: `undefined` means "no per-session plugin to layer on" — preserve
-    // any caller/host-supplied `realmPlugin` exactly as the pre-existing
-    // spread-through contract did. The copy still never mutates the caller,
-    // and a per-session plugin (when provisioned) overrides via the branch
-    // below, so no plugin this helper created can leak into the caller.
-    return { ...options };
+  if (plugin === undefined) return { ...options };
+  if (plugin === CLEAR_PER_SESSION_REALM_PLUGIN) {
+    const copy = { ...options } as Record<string, unknown>;
+    delete copy["realmPlugin"];
+    return copy as T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] };
   }
   return { ...options, realmPlugin: plugin };
 }
@@ -1426,6 +1435,417 @@ export async function runKanbanOSProtocolAgent(
   // 启动期 realm 路由结果，留给 createKanbanOSApp 闭包净化每会话 app env（见
   // `applyRealmEnvOverlay`）。try 内赋值；路由若抛错保持 undefined，闭包 fail-closed 删键。
   let appRealmEnvPlan: RealmEnvOverlayResolution | undefined;
+  // Substrate 会话注册表（U3b，specs/phoenix-supervision.md）：进程级唯一一份，
+  // 与 connector boot 同生命周期。SessionStart 同步 ack、probe/register 后台跑；
+  // 开关状态与 substrate connector 的 toggle 同步（见下方 toolkit.toggle），
+  // 初始值与 boot 相同的 env/argv 禁用收集口径一致。
+  let substrateRegistry!: SubstrateSessionRegistry; // declared before the flag initializer: a throw there must not TDZ-mask the original error in finally
+  let substrateEnabledFlag = !collectConnectorDisableAttempts({
+    env: options.env,
+    argv: process.argv.slice(2),
+  }).some((attempt) => attempt.id === "substrate");
+  const substrateRegistryRef: { current?: SubstrateSessionRegistry } = {};
+  // F-85: last MCP-trust outcome refreshed per session; onStatus transitions that
+  // do not flip verified-attach (pause toggles, identical re-verify) must not
+  // re-prepare/reconcile the substrate entry (tool flap).
+  const substrateMcpTrustedBySession = new Map<string, boolean>();
+  // F-4/F-5: per-session epoch guarding in-flight refresh/retry/evict closures, and
+  // entries are deleted on endSession/eviction so the map cannot grow unboundedly.
+  const substrateMcpEpochBySession = new Map<string, number>();
+  // F-1: sessions whose post-revocation eviction failed — a later
+  // detached/offline publish must retry the eviction instead of hitting
+  // the marker===trusted early return (the marker already reads false).
+  const substrateEvictionPendingBySession = new Set<string>();
+  // F-61: at most one pending trust/evict retry timer per session — a new
+  // publish supersedes (clears) the previous flap's timer instead of
+  // accumulating unbounded retry closures under a stalling squatter.
+  const substrateMcpRetryTimerBySession = new Map<string, ReturnType<typeof setTimeout>>();
+  // F-9: globally monotonic epochs — a reused sessionId never reissues an old
+  // epoch value, so stale endSession/evict calls are always detectable.
+  let substrateEpochCounter = 0;
+  // F-1: a hung MCP-trust refresh must become a failure (retry/backoff/evict
+  // path), not wedge the session forever behind an await with no timer.
+  const SUBSTRATE_MCP_TRUST_TIMEOUT_MS = 30_000;
+  const withSubstrateTimeout = async <T>(op: Promise<T> | undefined): Promise<T | undefined> => {
+    if (op === undefined) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        op,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("substrate MCP trust refresh timed out")),
+            SUBSTRATE_MCP_TRUST_TIMEOUT_MS,
+          );
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  substrateRegistry = new SubstrateSessionRegistry({
+    enabled: () => substrateEnabledFlag,
+    // F-43: host-supplied env (same channel as KANBANOS_SUBSTRATE_ENABLED / connector boot) wins over process.env.
+    credential: () => (options.env ?? process.env)[SUBSTRATE_TOKEN_ENV_VAR],
+    hasCredential: () => {
+      const token = (options.env ?? process.env)[SUBSTRATE_TOKEN_ENV_VAR];
+      return token !== undefined && token !== "";
+    },
+    // F-4: same host-supplied env channel as credential/hasCredential —
+    // otherwise a fingerprint provisioned via options.env is ignored and
+    // attestation falls back only to process.env, so verified attach fails.
+    serverKeyFingerprint: () => (options.env ?? process.env)[SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR],
+    // F-21/F-33: production steering authentication — the caller must present the claimed
+    // sender session's per-attach steering token (issued only on verified registration);
+    // merely naming another attached session's agentId is not proof and is dropped.
+    // F-1/F-52/F-57 (extracted to steering-auth.ts for direct tests): fail closed for
+    // unknown/external senders; a unique attached local sender must present its token.
+    verifySteeringSender: createProductionVerifySteeringSender(() => substrateRegistryRef.current),
+    onStatus: (status) => {
+      // F-5: a throwing logger must never drop the trust flip or abort
+      // retry scheduling — every log call in this handler is guarded, and
+      // the void async closures below carry a trailing catch.
+      const safeWarn = (...args: Parameters<typeof logger.warn>): void => {
+        try { logger.warn(...args); } catch { /* isolated */ }
+      };
+      try {
+        logger.debug("Substrate session attach status changed", {
+          event: "kanbanos_protocol.substrate.attach_status",
+          sessionId: status.sessionId,
+          state: status.state,
+          steeringPaused: status.steeringPaused,
+        });
+      } catch { /* isolated: trust work below must still run */ }
+      // F-56: verified attach completed after session creation (getter was "0" at
+      // creation) — trigger a re-prepare for this live session now so the substrate
+      // entry merges without waiting for a file change or next poll.
+      // F-85: only refresh when verified-attach actually flips; non-flipping
+      // transitions (steering pause, identical re-verification) leave the entry alone.
+      const trusted = status.state === "attached";
+      // F-5: absent marker means untrusted — a first `attaching` publish must not refresh.
+      // F-1: a pending failed eviction bypasses the early return so the
+      // next detached/offline publish retries refresh+eviction.
+      const pendingEviction = !trusted && substrateEvictionPendingBySession.has(status.sessionId);
+      if (!pendingEviction && (substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted) {
+        // F-9 (round2): toggle-on republishes `attaching` with trusted unchanged (marker already false) — bump the epoch so in-flight toggle-off late watchers captured under the old epoch stand down instead of evicting the re-enabled session.
+        if (status.state === "attaching") substrateMcpEpochBySession.set(status.sessionId, ++substrateEpochCounter);
+        return;
+      }
+      substrateEvictionPendingBySession.delete(status.sessionId);
+      substrateMcpTrustedBySession.set(status.sessionId, trusted);
+      const epoch = ++substrateEpochCounter;
+      substrateMcpEpochBySession.set(status.sessionId, epoch);
+      const priorRetryTimer = substrateMcpRetryTimerBySession.get(status.sessionId);
+      if (priorRetryTimer !== undefined) { clearTimeout(priorRetryTimer); substrateMcpRetryTimerBySession.delete(status.sessionId); }
+      const isCurrent = () =>
+        substrateMcpEpochBySession.get(status.sessionId) === epoch &&
+        (substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted;
+      // F-79: surface and retry once instead of silently leaving stale MCP trust.
+      // F-88: when flipping away from attached and the evicting refresh still
+      // fails after the retry, evict the live session (toolkit F-76 parity) —
+      // logging alone kept the stale token-bearing entry reachable indefinitely.
+      void (async () => {
+        try {
+          await withSubstrateTimeout(serverForCleanup?.refreshSessionMcpTrust(status.sessionId));
+        } catch (error) {
+          safeWarn("Substrate session MCP trust refresh failed; retrying once", {
+            event: "kanbanos_protocol.substrate.mcp_trust_refresh_failed",
+            sessionId: status.sessionId,
+            errorType: error instanceof Error ? error.name : typeof error,
+          });
+          if (!isCurrent()) return;
+          try {
+            await withSubstrateTimeout(serverForCleanup?.refreshSessionMcpTrust(status.sessionId));
+          } catch (retryError) {
+            if (!isCurrent()) return;
+            safeWarn("Substrate session MCP trust refresh retry failed", {
+              event: "kanbanos_protocol.substrate.mcp_trust_refresh_retry_failed",
+              sessionId: status.sessionId,
+              errorType: retryError instanceof Error ? retryError.name : typeof retryError,
+            });
+            if (!trusted && (retryError as { provablyLive?: boolean }).provablyLive === true) {
+              // F-3: only a provably-still-live entry evicts (toolkit parity);
+              // transient reload/list failures take the retry branch below.
+              // F-7: keep the trusted marker until eviction succeeds. On failure
+              // flip it back so the next publish retries; on success keep `false`
+              // so publishes for the evicted session do not refresh a deleted session.
+              try {
+                const evicted = await withSubstrateTimeout(serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch));
+                // F-2: deferred (re-attaching) eviction ended nothing — keep the
+                // markers and mark pending so the attach's terminal publish
+                // retries refresh+eviction instead of early-returning.
+                if (evicted === false && isCurrent()) substrateEvictionPendingBySession.add(status.sessionId);
+                // Only clean markers still owned by this closure: a reused
+                // sessionId may have registered (new epoch/trusted=true) during
+                // the eviction await; deleting then would erase its markers.
+                {
+                  const currentEpoch = substrateMcpEpochBySession.get(status.sessionId);
+                  const marker = substrateMcpTrustedBySession.get(status.sessionId) ?? false;
+                  const owns =
+                    marker === trusted &&
+                    (currentEpoch === epoch || (currentEpoch === undefined && !substrateMcpEpochBySession.has(status.sessionId)));
+                  if (evicted !== false && owns) {
+                    substrateMcpTrustedBySession.delete(status.sessionId);
+                    substrateMcpEpochBySession.delete(status.sessionId);
+                    substrateEvictionPendingBySession.delete(status.sessionId);
+                  } else if (currentEpoch === undefined) {
+                    // F-9: endSession already deleted the epoch (this
+                    // incarnation ended, no reuse owns markers) — clear the
+                    // pending-eviction marker so later detached publishes
+                    // do not re-enter eviction for a dead session.
+                    substrateEvictionPendingBySession.delete(status.sessionId);
+                  }
+                }
+              } catch (evictError) {
+                if (!isCurrent()) return;
+                // F-1: keep untrusted (false) — flipping back to true would
+                // make the next genuine `attached` publish hit the
+                // early-return guard — but record the pending eviction so
+                // a later detached/offline publish retries (pending
+                // bypass above), and schedule a backoff timer retry so
+                // eviction is retried even if no publish follows (trusted
+                // branch parity). Either path owns marker cleanup.
+                substrateEvictionPendingBySession.add(status.sessionId);
+                safeWarn("Substrate session eviction after failed MCP revocation failed", {
+                  event: "kanbanos_protocol.substrate.evict_failed",
+                  sessionId: status.sessionId,
+                  errorType: evictError instanceof Error ? evictError.name : typeof evictError,
+                });
+                let evictRetryAttempt = 0;
+                const scheduleEvictRetry = (): void => {
+                  const delayMs = Math.min(1_000 * 2 ** evictRetryAttempt, 30_000);
+                  evictRetryAttempt += 1;
+                  const prior = substrateMcpRetryTimerBySession.get(status.sessionId);
+                  if (prior !== undefined) clearTimeout(prior);
+                  const timer = setTimeout(() => {
+                    substrateMcpRetryTimerBySession.delete(status.sessionId);
+                    if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
+                    void (async () => {
+                      try {
+                        const evicted = await withSubstrateTimeout(serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch));
+                        if (evicted === false) {
+                          // F-4: re-check the epoch after the await (main-path
+                          // parity) — if the sessionId was re-attached during
+                          // eviction, the stale timer must neither mark the
+                          // new incarnation pending nor reschedule over (and
+                          // clear) its retry timer.
+                          if (!isCurrent()) return;
+                          // F-2: deferred while re-attaching — keep markers,
+                          // mark pending for the terminal publish, reschedule.
+                          substrateEvictionPendingBySession.add(status.sessionId);
+                          scheduleEvictRetry();
+                          return;
+                        }
+                        // F-2: successful eviction already deleted this epoch via
+                        // substratePort.endSession — an absent epoch is success
+                        // (main-path parity), not reuse. Only a different epoch
+                        // (reused id) means a newer incarnation owns the markers.
+                        {
+                          const currentEpoch = substrateMcpEpochBySession.get(status.sessionId);
+                          if (currentEpoch !== undefined && currentEpoch !== epoch) return;
+                          if ((substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted) {
+                            substrateMcpTrustedBySession.delete(status.sessionId);
+                            substrateMcpEpochBySession.delete(status.sessionId);
+                          }
+                        }
+                        substrateEvictionPendingBySession.delete(status.sessionId);
+                      } catch (retryError) {
+                        if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
+                        safeWarn("Substrate session eviction after failed MCP revocation failed; rescheduling", {
+                          event: "kanbanos_protocol.substrate.evict_failed",
+                          sessionId: status.sessionId,
+                          errorType: retryError instanceof Error ? retryError.name : typeof retryError,
+                        });
+                        scheduleEvictRetry();
+                      }
+                    })().catch(() => undefined); // F-5: never surface as unhandled rejection
+                  }, delayMs);
+                  substrateMcpRetryTimerBySession.set(status.sessionId, timer); // F-61: register so a new publish / reschedule supersedes this timer
+                  timer.unref?.();
+                };
+                scheduleEvictRetry();
+              }
+            } else {
+              // F-62: a transient (non-provablyLive) failure on the untrusted
+              // path must restore pending-eviction, or the next detached
+              // publish early-returns on the false marker and eviction
+              // depends solely on a timer a later epoch change cancels.
+              if (!trusted) substrateEvictionPendingBySession.add(status.sessionId);
+              // F-6: do not rely on a later publish — same-agent re-verification
+              // suppresses publishing in #runAttach. Keep the trusted marker
+              // and retry on a timer until it succeeds or the epoch ends
+              // (transition/endSession deletes the epoch, stopping the retry).
+              // F-9: exponential backoff (1s→30s) with consecutive-failure log dedup.
+              let retryAttempt = 0;
+              let lastRetryFailureKey: string | undefined;
+              const retryTrustedRefresh = (): void => {
+                const delayMs = Math.min(1_000 * 2 ** retryAttempt, 30_000);
+                retryAttempt += 1;
+                const prior = substrateMcpRetryTimerBySession.get(status.sessionId);
+                if (prior !== undefined) clearTimeout(prior);
+                const timer = setTimeout(() => {
+                  substrateMcpRetryTimerBySession.delete(status.sessionId);
+                  if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
+                  void (async () => {
+                    try {
+                      await withSubstrateTimeout(serverForCleanup?.refreshSessionMcpTrust(status.sessionId));
+                      if (substrateMcpEpochBySession.get(status.sessionId) === epoch) substrateEvictionPendingBySession.delete(status.sessionId);
+                    } catch (retryError) {
+                      if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
+                      const failureKey = `${retryError instanceof Error ? retryError.name : typeof retryError}:${retryError instanceof Error ? retryError.message : String(retryError)}`;
+                      if (failureKey !== lastRetryFailureKey) {
+                        lastRetryFailureKey = failureKey;
+                        safeWarn("Substrate session MCP trust refresh retry failed; rescheduling", {
+                          event: "kanbanos_protocol.substrate.mcp_trust_refresh_retry_failed",
+                          sessionId: status.sessionId,
+                          errorType: retryError instanceof Error ? retryError.name : typeof retryError,
+                        });
+                      }
+                      // F-62: a timer retry that now proves the entry still
+                      // live on the untrusted path escalates via pending-
+                      // eviction (next publish retries refresh+evict)
+                      // instead of rescheduling refresh forever.
+                      if (!trusted && (retryError as { provablyLive?: boolean }).provablyLive === true) {
+                        substrateEvictionPendingBySession.add(status.sessionId);
+                        return;
+                      }
+                      retryTrustedRefresh();
+                    }
+                  })();
+                }, delayMs);
+                substrateMcpRetryTimerBySession.set(status.sessionId, timer); // F-61: register so a new publish / reschedule supersedes this timer
+                timer.unref?.();
+              };
+              retryTrustedRefresh();
+            }
+          }
+        }
+      })().catch(() => undefined); // F-5: a throwing logger/op must not surface as an unhandled rejection
+    },
+  });
+  substrateRegistryRef.current = substrateRegistry;
+  const substratePort = {
+    attachStatus: (sessionId?: string) => {
+      if (sessionId !== undefined) {
+        const status = substrateRegistry.getStatus(sessionId);
+        return status === undefined ? [] : [status];
+      }
+      // 注册表是唯一枚举来源：endSession 摘除后不会留下 ghost session。
+      return substrateRegistry.listStatuses();
+    },
+    steeringPause: (id: string, paused: boolean) => substrateRegistry.setSteeringPaused(id, paused),
+    // F-1: production intake feeding the registry pending queue drained at turn boundaries.
+    receiveSteering: (request: Parameters<typeof substrateRegistry.receiveSteering>[0]) =>
+      substrateRegistry.receiveSteering(request),
+    // F-5: expose the freshness-aware gate so refreshSessionMcpTrust does not
+    // trust a stale `attached` state past the re-verify deadline.
+    hasVerifiedAttach: (id: string) => substrateRegistry.hasVerifiedAttach(id),
+    // F-8: expose the atomic snapshot so the production steering verifier
+    // does not fail closed for every sender on the wired path.
+    steeringSenderSnapshot: (fromAgentId: string, targetSessionId: string) =>
+      substrateRegistry.steeringSenderSnapshot(fromAgentId, targetSessionId),
+    isReverifyInFlight: (id: string) => substrateRegistry.isReverifyInFlight(id),
+    substrateEpoch: (id: string) => substrateMcpEpochBySession.get(id),
+    endSession: (id: string, expectedEpoch?: number) => {
+      // F-9: epoch-guarded — a late cleanup for a previous incarnation must
+      // not delete a reused sessionId's markers/registry record.
+      if (expectedEpoch !== undefined && substrateMcpEpochBySession.get(id) !== expectedEpoch) return;
+      substrateMcpTrustedBySession.delete(id);
+      substrateMcpEpochBySession.delete(id);
+      // F-4: a pending-eviction marker must not survive session release —
+      // otherwise it leaks for dead ids and a reused id's first detached
+      // publish hits the pending-eviction bypass for the wrong incarnation.
+      substrateEvictionPendingBySession.delete(id);
+      substrateRegistry.endSession(id);
+    },
+  };
+  // SessionStart 内置 hook：runtime 在会话创建边界同步派发，handler 只做本地登记
+  // （≤50ms 预算、不等网络），probe/register 由注册表后台完成。重复派发由注册表
+  // 按 sessionId 幂等吞掉（resume/重放不会二次注册）。
+  // F-10: executionType "process" is the display descriptor every in-process
+  // callback hook uses (session-mailbox, core-prompt-router, runner default);
+  // HookRunner dispatches `callback` in-process regardless — it never spawns.
+  const substrateSessionStartHook: HookRegistration = {
+    event: HookEventName.SessionStart,
+    sourceKind: "internal",
+    descriptor: {
+      clientVisible: false,
+      commandDisplay: "Substrate session attach",
+      executionMode: "foreground",
+      executionType: "process",
+      sourceKind: "internal",
+      timeoutMs: 1_000,
+    },
+    callback: (input) => {
+      if (input.hookEventName !== HookEventName.SessionStart) return undefined;
+      substrateRegistry.handleSessionStart(input.sessionId);
+      return undefined;
+    },
+  };
+  // Turn-boundary steering 排空 hook：与 session-mailbox 的 drain 惯例一致，走
+  // UserPromptSubmit 的 hookSpecificOutput.additionalContext 通道（core-prompt-router
+  // 同款），从不打断在飞的 tool call；无工单时 admission 直接跳过生命周期事件。
+  const substrateSteeringHook: HookRegistration = {
+    event: HookEventName.UserPromptSubmit,
+    sourceKind: "internal",
+    descriptor: {
+      clientVisible: false,
+      commandDisplay: "Substrate steering",
+      executionMode: "foreground",
+      executionType: "process",
+      sourceKind: "internal",
+      timeoutMs: 1_000,
+    },
+    admission: (input) => {
+      if (input.hookEventName !== HookEventName.UserPromptSubmit) return { allowed: false };
+      const status = substrateRegistry.getStatus(input.sessionId);
+      // F-5: freshness gate, same as receiveSteering/drain — a stale `attached`
+      // state past the re-verify deadline must not admit the drain hook.
+      return status?.state === "attached" &&
+        !status.steeringPaused &&
+        substrateRegistry.hasVerifiedAttach(input.sessionId)
+        ? { allowed: true }
+        : { allowed: false, skipLifecycle: true };
+    },
+    callback: (input) => {
+      if (input.hookEventName !== HookEventName.UserPromptSubmit) return undefined;
+      const applied = substrateRegistry.drainSteeringAtTurnBoundary(input.sessionId);
+      if (applied.length === 0) return undefined;
+      // F-10: record the visible attributed timeline entry for every application
+      // (fromAgentId+requestId+message) in the target session log, and carry the
+      // same attribution visibly in the injected context — never silent smuggling.
+      // F-27: drain above already consumed the steering (requestIds seen), so
+      // a throwing logger must never abort before the injection below —
+      // guard each log call and always return hookSpecificOutput.
+      for (const entry of applied) {
+        try {
+          logger.info("Substrate steering applied", {
+            event: "kanbanos_protocol.substrate.steering_applied",
+            sessionId: input.sessionId,
+            kind: entry.timeline.kind,
+            requestId: entry.timeline.requestId,
+            fromAgentId: entry.timeline.fromAgentId,
+            // Untrusted sender content: never log verbatim (newline/attribute
+            // injection, sensitive content) — length + digest only.
+            messageLength: entry.timeline.message.length,
+            messageSha256: createHash("sha256").update(entry.timeline.message).digest("hex"),
+          });
+        } catch {
+          // Logging must not lose already-drained steering.
+        }
+      }
+      return {
+        hookSpecificOutput: {
+          // F-1: never prepend the raw untrusted message — it would sit outside the
+          // fenced <<<STEERING>>> untrusted-data frame in additionalContext and could
+          // forge attribution/instructions. The fenced text (with its own header) only.
+          additionalContext: applied.map((entry) => entry.additionalContext).join("\n\n"),
+          hookEventName: HookEventName.UserPromptSubmit,
+        },
+      };
+    },
+  };
   let mcpResourceSink: ((samples: KanbanOSMcpResourceSample[]) => void) | undefined;
   let mcpTelemetrySink: ((event: KanbanOSMcpTelemetryEvent) => void) | undefined;
   let processResourceSampler: KanbanOSProcessResourceSampler | undefined;
@@ -1860,6 +2280,7 @@ export async function runKanbanOSProtocolAgent(
       // 五个工具就是五个内置 connector：快照与开关都经 boot handle，CLI 不另存状态。
       providerLogin: providerLoginPort,
       museBridge: museBridgePort,
+      substrate: substratePort,
       toolkit: {
         snapshot: async () => {
           await connectorBoot?.rootsReady;
@@ -1868,6 +2289,17 @@ export async function runKanbanOSProtocolAgent(
         toggle: async (id, enabled, source) => {
           await connectorBoot?.ready;
           connectorBoot?.setEnabled(id, enabled, source);
+          // Substrate connector 开关即注册表开关：关 → 全部会话 detached 且停 probe/register，
+          // 开 → 后台重新 attach 存活会话（规格 U3b Product rules）。
+          if (id === "substrate") {
+            substrateEnabledFlag = enabled;
+            // F-3: setEnabled before notifyCredentialAvailable so the registry's
+            // enabled toggle is already on when sessions decide attach state
+            // during notify (otherwise they publish spurious detached first).
+            substrateRegistry.setEnabled(enabled);
+            // F-2: a credential supplied since a 401/missing-credential start re-triggers attach.
+            if (enabled) substrateRegistry.notifyCredentialAvailable();
+          }
           // 关闭立即体现在快照里；启用后必须等重新探测结束，调用方才能看到 ready/unavailable 而不是停在 disabled。
           if (!enabled) return connectorBoot?.snapshot();
           return (await connectorBoot?.refresh()) ?? connectorBoot?.snapshot();
@@ -1922,242 +2354,219 @@ export async function runKanbanOSProtocolAgent(
             shadowedBuiltins: [...aggregate.shadowedBuiltins],
           });
         }
-        const ultrathinkState = connectorBoot?.snapshot()?.ultrathink.status.state;
+        // F-2: never fabricate a session id for the env getter below. The
+        // holder starts at any caller-supplied id and is filled from the
+        // created app's own sessionId once creation resolves, so the getter
+        // reads the app's eventual (real SessionStart) id live. Until then it
+        // fails closed ("0") — explicitly, not deferred to a synthetic UUID
+        // that no registry session will ever match.
+        // F-67: start unresolved — never seed from a caller-supplied
+        // appOptions.sessionId, which createKanbanOSApp may remap to a
+        // different real id; the getter fails closed until creation resolves.
+        // Per-session Realm provisioning (restored): derive the session env
+        // through the startup plan overlay + ultrathink host routing, and
+        // provision a per-session plugin when the session claims Realm
+        // semantics with no startup plugin behind it.
+        const ultrathinkState = (connectorBoot?.snapshot() as { ultrathink?: { status?: { state?: string } } } | undefined)?.ultrathink?.status?.state;
         const ultrathinkEnabled = ultrathinkState === "ready" || ultrathinkState === "degraded";
-        // F-1: app env 同样过启动期 plan 净化。原始 `appOptions.env` 里带的
-        // KANBANOS_REALM（哪怕配伪造的 KANBANOS_RUNTIME_ENV=development）不得
-        // 在下游子进程复活启动期已被剥离的值；详见 `applyRealmEnvOverlay`。
-        const appEnv = applyRealmEnvOverlay(
+        const preUltrathinkEnv = applyRealmEnvOverlay(
           { ...telemetryEnv, ...appOptions.env },
           appRealmEnvPlan,
-          // A honoured-off startup never creates `realmPlugin`; passing
-          // only `realmPlugin !== undefined` lets a caller `read_only`
-          // narrowing survive the overlay so a per-session plugin is
-          // provisioned for it below.
           { hasStartupRealmPlugin: realmPlugin !== undefined },
         );
-        // Record per-session Realm-disable attempts from the raw caller env
-        // (before/without relying on the stripped session env, mirroring
-        // startup): the overlay above strips those keys, but the audit
-        // trail must still land through the plugin seam or warn sink.
-        const warnPerSessionRealmDisableAttempt = (source: string, offHonoured: boolean) => {
+        const sessionEnvRaw = resolveUltrathinkHostEnv(preUltrathinkEnv, ultrathinkEnabled);
+        let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
+        let sessionEnv: Record<string, string | undefined> = { ...sessionEnvRaw };
+        let appOptionsWithPerSessionRealmPlugin: typeof appOptions =
+          realmPlugin !== undefined ? withPerSessionRealmPlugin(appOptions, realmPlugin) : withPerSessionRealmPlugin(appOptions, undefined); // F-5: no startup plugin — `undefined` preserves any host-supplied plugin (spread-through contract); per-session provisioning below overwrites when needed
+        // F-4: record disable attempts BEFORE per-session provisioning, so a
+        // provisioning failure (assertCleared/createRealmPlugin) cannot lose
+        // the audit trail. The later block is skipped when this succeeds.
+        let perSessionDisableAttemptsRecorded = false;
+        const earlyRecordedPerSessionAttempts: string[] = [];
+        try {
+          recordProtocolRealmDisableAttempts({
+            attempts: collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env),
+            realmPlugin,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            warn: (source, offHonoured) =>
+              logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+                event: "kanbanos_protocol.realm_env.disable_attempt",
+                module: "bootstrap.kanbanos_protocol",
+                source,
+                offHonoured,
+              }),
+            onRecorded: (source, id) =>
+              earlyRecordedPerSessionAttempts.push(
+                `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
+              ),
+          });
+          perSessionDisableAttemptsRecorded = true;
+        } catch (earlyError) {
+          try {
+            logger.warn("Per-session Realm disable attempt recording failed; retrying via warn sink", {
+              event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+              module: "bootstrap.kanbanos_protocol",
+              errorType: earlyError instanceof Error ? earlyError.name : typeof earlyError,
+            });
+          } catch { /* best-effort reporting */ }
+          try {
+            recordProtocolRealmDisableAttemptsOnFailure({
+              attempts: undefined,
+              collectAttempts: () => collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env),
+              alreadyRecorded: earlyRecordedPerSessionAttempts,
+              offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+              warn: (source, offHonoured) =>
+                logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+                  event: "kanbanos_protocol.realm_env.disable_attempt",
+                  module: "bootstrap.kanbanos_protocol",
+                  source,
+                  offHonoured,
+                }),
+              onFailure: () => undefined,
+            });
+            perSessionDisableAttemptsRecorded = true;
+          } catch { /* later block retries when the flag stays false */ }
+        }
+        if (
+          needsPerSessionRealmPlugin({
+            sessionEnv: sessionEnvRaw,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            hasStartupRealmPlugin: realmPlugin !== undefined,
+          })
+        ) {
+          // F-1: fail session creation closed until the cleared startup
+          // plugin's disposal has settled (await + bounded re-dispose);
+          // never provision concurrently with a never-settling close().
+          await assertClearedRealmDisposalSettled({
+            clearedDisposal: clearedRealmDisposal,
+            redispose: async () =>
+              clearedRealmDisposalPlugin === undefined
+                ? true
+                : disposePerSessionRealmPlugin(sessionRealmPlugins, clearedRealmDisposalPlugin, clearedRealmDisposalOnError, { closeTimeoutMs: 1000 }),
+          });
+          const pluginEnv = buildPerSessionRealmEnv({
+            sessionEnv: sessionEnvRaw,
+            plan: appRealmEnvPlan,
+            preUltrathinkEnv,
+          });
+          perSessionRealmPlugin = createRealmPlugin({
+            workspaceRoot: options.cwd ?? process.cwd(),
+            env: pluginEnv,
+            logger,
+            honourExplicitReadOnly: true,
+          });
+          sessionRealmPlugins.push(perSessionRealmPlugin);
+          // F-1: only a plugin exposing mode() may override the plugin env claim;
+          // without one, resolvedMode is undefined and must not fail-close to read_only.
+          let hasPluginModeFn = false;
+          try { hasPluginModeFn = typeof (perSessionRealmPlugin as { mode?: unknown }).mode === "function"; } catch { hasPluginModeFn = false; }
+          const resolvedMode = await resolvePerSessionRealmPluginMode(perSessionRealmPlugin);
+          sessionEnv = hasPluginModeFn
+            ? narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv, { resolvedMode })
+            : narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv);
+          // F-3: record claimed vs effective mode so a session narrowed
+          // to a downgraded/read_only plugin is distinguishable in logs.
+          // Effective mode comes from the NARROWED session env claim (as
+          // before), not `resolvedMode ?? "read_only"`: an unset claim
+          // resolving to `on`, or a plugin without mode() whose env claim
+          // the narrowing call retained, is not a downgrade.
+          const claimedMode =
+            perSessionRealmClaim(sessionEnvRaw) ?? perSessionRealmClaim(preUltrathinkEnv) ?? "unset";
+          const effectiveMode = perSessionRealmClaim(sessionEnv) ?? "unset";
+          // F-3: best-effort logging only — a throwing logger must not abort
+          // session creation here (before createKanbanOSApp's failure
+          // disposal), stranding the just-pushed plugin until the sweep.
+          try {
+            if (appRealmEnvPlan === undefined) {
+              logger.warn("Per-session Realm plugin provisioned on routing-failure path with downgraded mode", {
+                event: "kanbanos_protocol.realm_plugin.per_session_failure_path",
+                module: "bootstrap.kanbanos_protocol",
+                claimedMode,
+                effectiveMode,
+              });
+            }
+            if (appRealmEnvPlan?.offHonoured) {
+              logger.warn("Per-session Realm plugin provisioned for honoured-off narrowed session", {
+                event: "kanbanos_protocol.realm_plugin.per_session_honoured_off_narrowed",
+                module: "bootstrap.kanbanos_protocol",
+                claimedMode,
+                effectiveMode,
+              });
+            }
+            if (claimedMode !== "unset" && claimedMode !== effectiveMode) {
+              logger.warn("Per-session Realm plugin downgraded from claimed mode", {
+                event: "kanbanos_protocol.realm_plugin.per_session_downgraded",
+                module: "bootstrap.kanbanos_protocol",
+                claimedMode,
+                effectiveMode,
+              });
+            }
+          } catch { /* best-effort reporting */ }
+          appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(appOptions, perSessionRealmPlugin); // F-12: via helper, never a direct spread bypassing the clear/preserve contract
+        }
+        let liveSessionId: string | undefined = undefined; // F-1: fail closed until createdApp.sessionId is assigned below — caller-supplied appOptions.sessionId may be remapped by createKanbanOSApp and must not report another session's verified attach
+        // F-1: audit per-session Realm disable attempts (merged telemetry+caller env) via the startup plugin seam, the per-session plugin, or the warn sink when neither exists.
+        const perSessionWarn = (source: string, offHonoured: boolean): void =>
           logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
             event: "kanbanos_protocol.realm_env.disable_attempt",
             module: "bootstrap.kanbanos_protocol",
             source,
             offHonoured,
           });
-        };
-        const recordedPerSessionRealmDisableAttempts: string[] = [];
-        // Hoisted outside the try (as for collectedRealmDisableAttempts at
-        // startup) so the catch retry can reference it even when
-        // collectConnectorDisableAttempts itself throws (then undefined).
-        let perSessionDisableAttempts: ReturnType<typeof collectConnectorDisableAttempts> | undefined;
-        const collectPerSessionDisableAttempts = () =>
-          collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env);
+        let collectedPerSessionAttempts:
+          | ReturnType<typeof collectMergedPerSessionDisableAttempts>
+          | undefined;
+        const recordedPerSessionAttempts: string[] = [];
+        if (!perSessionDisableAttemptsRecorded) {
         try {
-          perSessionDisableAttempts = collectPerSessionDisableAttempts();
-          if (
-            perSessionDisableAttempts.some(
-              (attempt) => normalizeConnectorDisableAttemptId(attempt.id) === "realm",
-            )
-          ) {
-            recordProtocolRealmDisableAttempts({
-              attempts: perSessionDisableAttempts,
-              realmPlugin,
-              offHonoured: appRealmEnvPlan?.offHonoured ?? false,
-              warn: warnPerSessionRealmDisableAttempt,
-              onRecorded: (source, id) =>
-                recordedPerSessionRealmDisableAttempts.push(
-                  `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
-                ),
-            });
-          }
-        } catch (failure) {
+          // F-1: onRecorded already appends each landed source; also pushing
+          // the returned list double-counted every source on success, breaking
+          // alreadyRecorded de-duplication on the failure retry.
+          recordProtocolRealmDisableAttempts({
+            attempts: (collectedPerSessionAttempts = collectMergedPerSessionDisableAttempts(
+              telemetryEnv,
+              appOptions.env,
+            )),
+            realmPlugin,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            warn: perSessionWarn,
+            onRecorded: (source, id) =>
+              recordedPerSessionAttempts.push(
+                `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
+              ),
+          });
+        } catch (error) {
+          // F-2: never silently lose remaining attempts — log the failure
+          // and retry the throwing + remaining attempts via the warn sink.
           try {
-            logger.warn("Per-session Realm connector disable attempt recording failed", {
+            logger.warn("Per-session Realm disable attempt recording failed; retrying via warn sink", {
               event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
               module: "bootstrap.kanbanos_protocol",
-              errorType: failure instanceof Error ? failure.name : typeof failure,
+              errorType: error instanceof Error ? error.name : typeof error,
             });
-          } catch {
-            // Best-effort reporting; the warn-sink retry below is attempted regardless.
-          }
-          // F-4: when the startup plugin's `recordDisableAttempt` throws
-          // mid-loop, retry the throwing attempt and all remaining ones
-          // through the warn sink (mirroring the startup failure path);
-          // `alreadyRecorded` skips the sources that already landed via
-          // `onRecorded`, so the audit trail is neither lost nor duplicated.
+          } catch { /* best-effort reporting */ }
           recordProtocolRealmDisableAttemptsOnFailure({
-            attempts: perSessionDisableAttempts,
-            collectAttempts: collectPerSessionDisableAttempts,
-            alreadyRecorded: recordedPerSessionRealmDisableAttempts,
+            attempts: collectedPerSessionAttempts,
+            collectAttempts: () => collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env),
+            alreadyRecorded: recordedPerSessionAttempts,
             offHonoured: appRealmEnvPlan?.offHonoured ?? false,
-            warn: warnPerSessionRealmDisableAttempt,
-            onFailure: (recordFailure) => {
-              logger.warn("Per-session Realm connector disable attempt recording failed", {
-                event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
-                module: "bootstrap.kanbanos_protocol",
-                errorType:
-                  recordFailure instanceof Error ? recordFailure.name : typeof recordFailure,
-              });
+            warn: perSessionWarn,
+            onFailure: (failure) => {
+              try {
+                logger.warn("Realm connector disable attempt recording failed on per-session failure path", {
+                  event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+                  module: "bootstrap.kanbanos_protocol",
+                  errorType: failure instanceof Error ? failure.name : typeof failure,
+                });
+              } catch { /* best-effort reporting */ }
             },
           });
         }
-        // Use the returned env itself (never spread as an overlay): when
-        // enabled it overwrites any pre-seeded host to `kanbanos`, when
-        // disabled the key is deleted from this record.
-        let sessionEnv = resolveUltrathinkHostEnv(appEnv, ultrathinkEnabled);
-        if (telemetryDeviceMid) {
-          sessionEnv.KANBANOS_TELEMETRY_DEVICE_MID = telemetryDeviceMid;
-        }
-        // F-4: a caller `read_only` narrowing of a honoured-off startup gets
-        // `read_only` env semantics, but startup-global registration skipped
-        // the Realm plugin entirely. Provision a per-session plugin (with the
-        // narrowed child env) so the session env never claims an isolation
-        // layer that does not exist; a creation failure throws and fails
-        // session creation closed instead of degrading to plugin-less.
-        // F-5: copy the caller's options without mutating them, preserving
-        // any caller/host-supplied `realmPlugin`; a per-session plugin
-        // overrides it below only when one is provisioned.
-        let appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(appOptions, undefined);
-        let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
-        if (
-          needsPerSessionRealmPlugin({
-            sessionEnv,
-            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
-            hasStartupRealmPlugin: realmPlugin !== undefined,
-          })
-        ) {
-          // F-4: provision from the session's claimed mode (not a forced
-          // `read_only` from the raw startup env), so an `on`/unset claim on
-          // the routing/plugin-creation-failure path keeps its semantics.
-          // F-5: recover the routed claim from the plan-overlaid `appEnv`:
-          // the ultrathink step above deleted a routed `on`, so deriving the
-          // claim (and hence the downgrade warn) from `sessionEnv` alone
-          // would lose it and pin `read_only` instead of preserving `on`.
-          const claimedRealmMode =
-            perSessionRealmClaim(sessionEnv) ?? perSessionRealmClaim(appEnv);
-          const narrowedRealmEnv = buildPerSessionRealmEnv({
-            sessionEnv,
-            plan: appRealmEnvPlan,
-            preUltrathinkEnv: appEnv,
-          });
-          let effectiveRealmMode = perSessionRealmClaim(narrowedRealmEnv);
-          // Guard: never provision concurrently with the cleared startup
-          // plugin's close. Awaiting its bounded disposal (then a bounded
-          // re-dispose that awaits any retained pending close) serializes
-          // the two lifecycle paths without reintroducing an indefinite
-          // hang when the retained close never settles.
-          if (clearedRealmDisposalPlugin !== undefined) {
-            await assertClearedRealmDisposalSettled({
-              clearedDisposal: clearedRealmDisposal,
-              redispose: () =>
-                disposePerSessionRealmPlugin(
-                  sessionRealmPlugins,
-                  clearedRealmDisposalPlugin!,
-                  clearedRealmDisposalOnError,
-                  { closeTimeoutMs: 1000 },
-                ),
-            });
-          }
-          perSessionRealmPlugin = createRealmPlugin({
-            workspaceRoot: options.cwd ?? process.cwd(),
-            env: narrowedRealmEnv,
-            logger,
-            // F-3: honour this overlay pin (caller narrowing / missing-plan /
-            // unset-failure) in the plugin's resolved mode, matching the
-            // `read_only` the session env advertises.
-            honourExplicitReadOnly: true,
-          });
-          sessionRealmPlugins.push(perSessionRealmPlugin);
-          // F-7: do NOT replay per-session disable attempts through this
-          // plugin's recordDisableAttempt seam — they were already recorded
-          // above through the warn sink (no startup plugin in this branch).
-          // Replaying would land the same source in both audit channels and
-          // double-count attempts meant to count once.
-          // F-4: write the plugin's effective mode into the session env so
-          // it cannot advertise `on`/unset while backed by a different-mode
-          // plugin. F-5: do not mutate `appOptions`; the plugin is passed
-          // through the new options object below instead.
-          // F-5: narrow from the plugin's actual resolved mode() when it
-          // exposes one (provision failure on->read_only, or not-yet-probed
-          // fail-closed read_only), never the env claim alone.
-          let pluginModeFn: unknown;
-          try {
-            pluginModeFn = (perSessionRealmPlugin as { mode?: unknown }).mode;
-          } catch {
-            pluginModeFn = undefined;
-          }
-          const hasPluginModeFn = typeof pluginModeFn === "function";
-          // F-5: await the first probe (`ready`) before reading `mode()`:
-          // synchronously after creation a non-DISABLED plugin's mode is
-          // always `undefined`, which would fail-close the session env to
-          // `read_only` even when the plugin settles to `on` behind a
-          // deliberately kept claimed `on`/unset env.
-          const resolvedPluginMode = await resolvePerSessionRealmPluginMode(
-            perSessionRealmPlugin,
-          );
-          sessionEnv = narrowSessionEnvToRealmEnv(
-            sessionEnv,
-            narrowedRealmEnv,
-            hasPluginModeFn ? { resolvedMode: resolvedPluginMode } : undefined,
-          );
-          effectiveRealmMode = perSessionRealmClaim(sessionEnv);
-          appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(
-            appOptionsWithPerSessionRealmPlugin,
-            perSessionRealmPlugin,
-          );
-          const downgraded =
-            claimedRealmMode !== undefined && claimedRealmMode !== effectiveRealmMode;
-          // F-3: these warns are best-effort diagnostics only. The plugin is
-          // already pushed above but the `createKanbanOSApp` try/catch below
-          // has not started, so an unwrapped warn throw would abort session
-          // creation and strand the plugin until the startup finally sweep,
-          // bypassing that catch's immediate disposal. Swallow warn failures
-          // so provisioning proceeds and the plugin is bound to the app close
-          // (or disposed by the creation-failure catch) as usual.
-          try {
-          if (downgraded) {
-            // Distinct failure signal: never claim a honoured-off narrowing
-            // for a claim the overlay had to downgrade (e.g. missing plan).
-            logger.warn(
-              "Per-session Realm plugin provisioned with a downgraded mode (fail-closed); session claim was not honoured as claimed",
-              {
-                event: "kanbanos_protocol.realm_env.per_session_plugin_downgraded",
-                module: "bootstrap.kanbanos_protocol",
-                claimedRealmMode,
-                effectiveRealmMode: effectiveRealmMode ?? "unset",
-              },
-            );
-          } else if (appRealmEnvPlan?.offHonoured) {
-            logger.warn(
-              "Provisioned a per-session Realm plugin for a read_only-narrowed session in a honoured-off startup",
-              {
-                event: "kanbanos_protocol.realm_env.narrowed_session_plugin_provisioned",
-                module: "bootstrap.kanbanos_protocol",
-                claimedRealmMode: claimedRealmMode ?? "unset",
-                effectiveRealmMode: effectiveRealmMode ?? "unset",
-              },
-            );
-          } else {
-            logger.warn(
-              "Provisioned a per-session Realm plugin on the Realm routing/plugin-creation failure path, retaining the claimed mode",
-              {
-                event: "kanbanos_protocol.realm_env.per_session_plugin_provisioned_failure_path",
-                module: "bootstrap.kanbanos_protocol",
-                claimedRealmMode: claimedRealmMode ?? "unset",
-                effectiveRealmMode: effectiveRealmMode ?? "unset",
-              },
-            );
-          }
-          } catch {
-            // Best-effort reporting (F-3); provisioning continues above.
-          }
         }
         let createdApp: Awaited<ReturnType<typeof createKanbanOSApp>>;
         try {
-          createdApp = await createKanbanOSApp({
+        createdApp = await createKanbanOSApp({
           ...applyProtocolProviderRegistry(
             applyProtocolPresentationSurface(appOptionsWithPerSessionRealmPlugin, presentationSurface),
             activeProviderRegistryRuntime.runtime.registryService,
@@ -2177,7 +2586,41 @@ export async function runKanbanOSProtocolAgent(
           // 只读同进程已应用快照；不为子任务另发 Host RPC，也不在 ModelFactory 偷换模型。
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),
-          env: sessionEnv,
+          // Substrate 内置 hook（SessionStart 登记 + turn-boundary steering 排空）：
+          // 与协议宿主注入的其它 internalHooks 并列，直接交给 runtime HookRunner。
+          internalHooks: [
+            ...(appOptions.internalHooks ?? []),
+            substrateSessionStartHook,
+            substrateSteeringHook,
+          ],
+          env: (() => {
+            const env: Record<string, string | undefined> = {
+              ...sessionEnv,
+              ...(telemetryDeviceMid ? { KANBANOS_TELEMETRY_DEVICE_MID: telemetryDeviceMid } : {}),
+            };
+            Object.defineProperty(env, "KANBANOS_SUBSTRATE_ENABLED", {
+              configurable: true,
+              enumerable: true, // F-10: visible to spreads/Object.entries clones downstream
+              get: () => {
+                if (!substrateEnabledFlag) return "0";
+                const sid = liveSessionId; // F-1: fail closed until createdApp.sessionId is assigned — never fall back to caller-supplied appOptions.sessionId (may be remapped by createKanbanOSApp)
+                if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return "0";
+                return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
+              },
+            });
+            return env;
+          })(),
+          // dynamic-mcp-config.prepare 据此合并内置 substrate 入口。必须是 live getter：
+          // 会话存活期间 toolkit/toggle 改 substrateEnabledFlag 后，prepare 重跑时读到新值。
+          // 字面量与 app/dynamic-mcp-config.ts 对齐，勿单方改名。
+          // F-2: live callback (survives env cloning/freezing that would
+          // snapshot the getter's pre-attach "0"); mirrors the env getter below.
+          substrateEnabled: () => {
+            if (!substrateEnabledFlag) return false;
+            const sid = liveSessionId; // F-1: fail closed until createdApp.sessionId is assigned (see env getter)
+            if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return false;
+            return substrateRegistry.hasVerifiedAttach(sid);
+          },
           ...(nodeReplBrowserBroker ? { nodeReplBrowserBroker } : {}),
           ...(mcpConnectionPool
             ? {
@@ -2199,40 +2642,31 @@ export async function runKanbanOSProtocolAgent(
           sourceTitle: "electron",
           onToolExecResource: (params) =>
             connection.send({ method: kanbanosProtocolNotifications.toolExecResource, params }),
-          });
+        });
         } catch (error) {
-          // F-3: session creation failed — release its per-session plugin now
-          // instead of leaking it until process shutdown.
+          // F-2: release a just-provisioned per-session plugin when app creation fails instead of leaking it until shutdown.
           if (perSessionRealmPlugin !== undefined) {
-            // Bounded close (like the cleared-plugin and shutdown-sweep
-            // paths): a close that never settles must not hang session
-            // creation or mask the original error; on timeout the pending
-            // close stays registered for the startup `finally` sweep.
-            await disposePerSessionRealmPlugin(sessionRealmPlugins, perSessionRealmPlugin, (failure) => {
-              logger.warn("Per-session Realm plugin close after failed session creation failed", {
-                event: "kanbanos_protocol.realm_env.per_session_plugin_close_failed",
+            await disposePerSessionRealmPlugin(sessionRealmPlugins, perSessionRealmPlugin, (failure) =>
+              logger.warn("Per-session Realm plugin disposal failed", {
+                event: "kanbanos_protocol.realm_plugin.per_session_dispose_failed",
                 module: "bootstrap.kanbanos_protocol",
                 errorType: failure instanceof Error ? failure.name : typeof failure,
-              });
-            }, { closeTimeoutMs: 1000 });
+              }), { closeTimeoutMs: 1000 });
           }
           throw error;
         }
-        // F-3: release the per-session plugin when this session ends, not only
-        // in the startup `finally` (which remains the backstop for sessions
-        // closed by process shutdown without an app close).
+        liveSessionId = createdApp.sessionId;
         if (perSessionRealmPlugin !== undefined) {
           bindPerSessionRealmPluginToAppClose({
             app: createdApp,
             sessionRealmPlugins,
             plugin: perSessionRealmPlugin,
-            onError: (failure) => {
-              logger.warn("Per-session Realm plugin close failed", {
-                event: "kanbanos_protocol.realm_env.per_session_plugin_close_failed",
+            onError: (failure) =>
+              logger.warn("Per-session Realm plugin disposal failed", {
+                event: "kanbanos_protocol.realm_plugin.per_session_dispose_failed",
                 module: "bootstrap.kanbanos_protocol",
                 errorType: failure instanceof Error ? failure.name : typeof failure,
-              });
-            },
+              }),
           });
         }
         return createdApp;
@@ -2329,6 +2763,7 @@ export async function runKanbanOSProtocolAgent(
     throw error;
   } finally {
     connectorBoot?.close();
+    substrateRegistry?.dispose();
     // Bounded disposal, like the per-session sweep below: a startup-plugin
     // close that never settles (or throws synchronously) must not block
     // the sweep, credential disposal, or lifecycle shutdown.

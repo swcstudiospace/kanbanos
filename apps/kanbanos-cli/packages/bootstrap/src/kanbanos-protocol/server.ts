@@ -94,7 +94,17 @@ import {
   updatePluginMarketplace,
   validatePlugin,
 } from "./plugins.js";
-import { getToolkitSnapshot, toggleToolkitTool } from "./toolkit.js";
+import {
+  getSubstrateAttachStatus,
+  getToolkitSnapshot,
+  hasLiveSubstrateMcpEntry,
+  hasProvablyLiveSubstrateMcpEntry,
+  liveSubstrateMcpEntryNames,
+  provablyLiveSubstrateMcpEntryNames,
+  pauseSubstrateSteering,
+  receiveSubstrateSteering,
+  toggleToolkitTool,
+} from "./toolkit.js";
 import {
   beginProviderLogin,
   cancelProviderLogin,
@@ -330,6 +340,401 @@ export class KanbanOSProtocolAgentServer {
     return this.context;
   }
 
+  /** F-56: re-prepare one live session's MCP config (substrate verified-attach just flipped). */
+  async refreshSessionMcpTrust(sessionId: string): Promise<void> {
+    // F-18: dedupe per session — concurrent callers (timeout retry) share one
+    // attempt; the entry clears only when that attempt actually settles.
+    // F-2: dedupe by incarnation (record identity), not sessionId alone —
+    // a released/recreated id must start its own refresh, not join the old.
+    const recordAtCall = this.context.sessions.get(sessionId);
+    const inFlight = this.substrateRefreshInFlight.get(sessionId);
+    if (inFlight !== undefined && recordAtCall !== undefined && inFlight.record === recordAtCall) return inFlight.promise;
+    const pending = this.#refreshSessionMcpTrustOnce(sessionId, recordAtCall);
+    const entry = { record: recordAtCall, promise: pending };
+    this.substrateRefreshInFlight.set(sessionId, entry);
+    const clear = () => {
+      if (this.substrateRefreshInFlight.get(sessionId) === entry) this.substrateRefreshInFlight.delete(sessionId);
+    };
+    void pending.then(clear, clear);
+    return pending;
+  }
+
+  async #refreshSessionMcpTrustOnce(sessionId: string, expectedRecord?: KanbanOSProtocolSessionRecord): Promise<void> {
+    // F-79: fail loudly (caller logs/retries) instead of optional-chaining away a
+    // missing session/reload and silently leaving stale MCP trust.
+    const record = this.context.sessions.get(sessionId);
+    if (record === undefined || (expectedRecord !== undefined && record !== expectedRecord)) throw new Error(`refreshSessionMcpTrust: unknown session ${sessionId}`);
+    // F-2: re-check incarnation before acting after every await; a reused
+    // id must throw (retry) instead of reporting success on the old record.
+    const assertCurrent = () => {
+      if (this.context.sessions.get(sessionId) !== record) throw new Error(`refreshSessionMcpTrust: session ${sessionId} released or recreated; retry`);
+    };
+    if (typeof record.app.reloadWorkspaceMcpTrust !== "function") {
+      throw new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust unavailable for session ${sessionId}`);
+    }
+    // F-3/F-5/F-18: fail closed. Trusted = attached AND fresh HMAC proof
+    // (absent checker = untrusted), judged BEFORE the reload await. When
+    // untrusted, start disconnecting the pooled substrate entry
+    // immediately — before awaiting reloadWorkspaceMcpTrust, which a
+    // stalling responder can hold open — so the live connection is dropped
+    // at expiry instead of remaining usable throughout the reload/retry
+    // window. Revocation must still be proved post-reload: a provably live
+    // substrate entry (7410-targeting or SUBSTRATE_TOKEN-bearing, via
+    // isLiveSubstrate) throws so the entrypoint retry/evict path fires
+    // instead of treating it as success. Fail closed: URL-less
+    // connected/connecting projections are still-live by
+    // isLiveSubstrateMcpEntryStillPresent.
+    const substrate = this.context.substrate;
+    const isTrustedNow = () =>
+      substrate !== undefined &&
+      (substrate.attachStatus(sessionId) ?? []).some((status) => status.state === "attached") &&
+      substrate.hasVerifiedAttach?.(sessionId) === true;
+    // Attached but proof expired: wait (bounded) for the in-flight/scheduled
+    // re-verify to land fresh instead of judging untrusted at an expired
+    // moment, reloading the untrusted snapshot, and reporting success while
+    // the entry is absent with no further publish scheduled.
+    if (substrate !== undefined && !isTrustedNow() && (substrate.attachStatus(sessionId) ?? []).some((s) => s.state === "attached")) {
+      const deadline = Date.now() + 10_000;
+      while (!isTrustedNow() && (substrate.attachStatus(sessionId) ?? []).some((s) => s.state === "attached") && Date.now() < deadline) {
+        await new Promise((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
+      }
+      if ((substrate.attachStatus(sessionId) ?? []).some((s) => s.state === "attached") && !isTrustedNow()) {
+        throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+      }
+    }
+    const trustedAtEntry = isTrustedNow();
+    // F-63: await the disconnect before the reload and surface its failure —
+    // fire-and-forget could leave the pooled connection usable through the
+    // reload window with the error discarded. The reload/live-check below
+    // still prove (or fail) revocation; a stored disconnect error is thrown
+    // after that proof so the caller retry/evict path fires instead of
+    // reporting success over a connection that was never dropped.
+    // F-3: bound list/disconnect awaits too — an unbounded stall would leave
+    // this promise unsettled, wedging the substrateRefreshInFlight dedupe
+    // entry forever and never reaching the final revocation proof.
+    const boundedApp = async <T>(op: () => Promise<T> | T | undefined, label: string): Promise<T> => {
+      assertCurrent();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          Promise.resolve().then(op),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`refreshSessionMcpTrust: ${label} timed out for session ${sessionId}`)), 5_000);
+            timer.unref?.();
+          }),
+        ]);
+      } finally { if (timer !== undefined) clearTimeout(timer); }
+    };
+    // F-4: the trusted path must prove the spec's absent-entry state — until
+    // the §7 Main proxy entry lands, resolveEffectiveMcpConfiguration removes
+    // built-in 7410 entries whenever substrateEnabled is defined (true on
+    // verified attach) and no production code merges a replacement, so a
+    // correct trusted reload leaves NO live substrate entry. A still-live
+    // entry (e.g. prepare-failure strip serving last-good, or a stale pooled
+    // connection not yet disconnected) is a failure the caller retries,
+    // not a success; requiring a live entry here could only pass on that
+    // stale connection and would wedge the entrypoint in reload retries.
+    let disconnectError: unknown;
+    // F-57: a disconnect that was actually needed (discovered entry, or
+    // discovery itself failed) is never discarded on the list projection
+    // alone — reconnect lag can render the projection absent/terminal
+    // while the pooled connection is still usable.
+    let disconnectUnproven = false;
+    const assertDisconnectProved = (): void => {
+      if (!disconnectUnproven) return;
+      throw disconnectError instanceof Error ? disconnectError : new Error(`refreshSessionMcpTrust: substrate disconnect unproven for session ${sessionId}; retry`);
+    };
+    const verifyTrustedLive = async (): Promise<void> => {
+      if (typeof record.app.listMcpServers !== "function") {
+        throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate enrollment for session ${sessionId}`);
+      }
+      let liveNow = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
+      assertCurrent();
+      if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+      // F-2(rev): trusted verification counts only provable 7410/bearer
+      // evidence — a URL-less connected projection under `substrate` may be
+      // a legitimate user-defined server at a distinct URL (same shape), so
+      // it must neither be disconnected here nor fail trusted verification.
+      let stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
+      // F-3: a correct trusted reload leaves NO entry (resolveEffective removes
+      // built-in 7410 even when enabled), so a still-reported entry here is
+      // disconnect-lag in the pooled projection until proven otherwise —
+      // retry disconnect+relist a bounded number of times (even when no
+      // provably-live names are reported, and even after a transient
+      // disconnect/relist failure) instead of failing trusted verification
+      // on the first lagging projection.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (!stillBuiltIn && !disconnectUnproven) break;
+        assertCurrent();
+        if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+        const provablyNames = provablyLiveSubstrateMcpEntryNames(liveNow, this.context.deps.env);
+        // Trusted path disconnects only provably loopback-7410 names — never fall
+        // back to liveSubstrateMcpEntryNames (URL-less `substrate` may be a
+        // legitimate user server at a distinct URL) even when disconnectUnproven.
+        const disconnectNames = provablyNames;
+        let attemptUnproven = false;
+        for (const name of disconnectNames) {
+          if (typeof record.app.disconnectMcpServer !== "function") { disconnectError ??= new Error(`refreshSessionMcpTrust: disconnectMcpServer unavailable for session ${sessionId}`); disconnectUnproven = true; attemptUnproven = true; continue; }
+          try { await boundedApp(() => record.app.disconnectMcpServer!(name), "disconnectMcpServer"); } catch (error) { disconnectError ??= error; disconnectUnproven = true; attemptUnproven = true; }
+        }
+        assertCurrent();
+        if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+        let relisted: typeof liveNow;
+        try {
+          relisted = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
+        } catch (error) {
+          // Transient relist failure: retry the disconnect+relist cycle
+          // (bounded by the loop) instead of failing verification outright.
+          disconnectError ??= error; disconnectUnproven = true; attemptUnproven = true;
+          continue;
+        }
+        assertCurrent();
+        if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+        liveNow = relisted;
+        stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(relisted, this.context.deps.env);
+        if (!stillBuiltIn && !attemptUnproven) { disconnectUnproven = false; disconnectError = undefined; }
+      }
+      // F-3: untagged transient retry — never `provablyLive` on the trusted
+      // path, so a lagging projection cannot drive eviction of a legitimately
+      // verified-attached session (the entrypoint only evicts on the
+      // untrusted path, and a trust flip during the awaits above must not be
+      // misread as failed revocation).
+      if (stillBuiltIn) throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`);
+      assertDisconnectProved();
+    };
+    let noLiveFallbackProvenPending = false;
+    if (substrate !== undefined && !trustedAtEntry) {
+      // F-4: disconnect every live substrate-shaped entry (any key), discovered
+      // best-effort from the pre-reload live map; fall back to 'substrate'.
+      let names = ["substrate"];
+      let discovered = false;
+      let discoveryFailed = false;
+      try {
+        if (typeof record.app.listMcpServers === "function") {
+          const found = liveSubstrateMcpEntryNames(await boundedApp(() => record.app.listMcpServers!(), "listMcpServers"), this.context.deps.env); // F-35
+          if (found.length > 0) { names = found; discovered = true; }
+        }
+      } catch (error) { /* fall back to the literal key; discovery failure itself is unproven (F-57) */ discoveryFailed = true; disconnectError ??= error; disconnectUnproven = true; }
+      // F-2: a successful fallback disconnect of the literal 'substrate' key does NOT prove revocation when no live entry was discovered — a renamed pooled 7410 entry may still be live under its real name (reconnect-lag projection can hide it post-reload), so keep the disconnect unproven on the revocation path.
+      if (!discovered && discoveryFailed) { disconnectError ??= new Error(`refreshSessionMcpTrust: substrate disconnect unproven (no live entry discovered) for session ${sessionId}; retry`); disconnectUnproven = true; }
+      let disconnectFailed = false;
+      for (const name of names) {
+        try {
+          if (typeof record.app.disconnectMcpServer !== "function") throw new Error(`refreshSessionMcpTrust: disconnectMcpServer unavailable for session ${sessionId}`); // F-1: absent disconnect resolves undefined in boundedApp and silently proved revocation — treat as unproven (F-57)
+          await boundedApp(() => record.app.disconnectMcpServer!(name), "disconnectMcpServer");
+        } catch (error) {
+          disconnectFailed = true;
+          disconnectError ??= error;
+          // F-2: a failed fallback disconnect (no live names discovered)
+          // is equally unproven — the pooled 7410 connection may never
+          // have been dropped, so never discard it on the absent
+          // projection alone (F-57/F-63 fail-closed).
+          disconnectUnproven = true;
+        }
+      }
+      // No live entry discovered (list succeeded) + fallback disconnect
+      // succeeded: pending the post-reload absent projection below, that
+      // proves revocation (resolveEffective leaves no live direct-7410
+      // entry, so this is the common case) — clear the unproven flag
+      // there instead of retrying forever.
+      if (!discovered && !discoveryFailed && !disconnectFailed) noLiveFallbackProvenPending = true;
+    }
+    // F-37: bound the reload at this layer so a hung reload cannot wedge the
+    // dedup map entry forever (caller timeout races keep stacking otherwise).
+    const reloadBounded = async () => {
+      assertCurrent();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const result = await Promise.race([
+          record.app.reloadWorkspaceMcpTrust(),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust timed out for session ${sessionId}`)), 25_000);
+            timer.unref?.();
+          }),
+        ]);
+        assertCurrent();
+        return result;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+    await reloadBounded();
+    if (substrate === undefined) return;
+    // F-46: trust flipped back to attached during that reload (the attached-
+    // flip caller joins this same in-flight promise via the dedupe above), so
+    // the reload just completed ran with the untrusted snapshot and the
+    // substrate entry is absent. Reload again with the trusted snapshot
+    // before returning instead of leaving it absent until a later read.
+    // F-8: a trust flip whose re-verify is still in flight must not early-return
+    // success on a reload taken with the pre-flip snapshot — fall through to the
+    // re-verify wait below, which reloads again once the attempt settles.
+    if (isTrustedNow() && substrate.isReverifyInFlight?.(sessionId) !== true) {
+      if (!trustedAtEntry) await reloadBounded();
+      await verifyTrustedLive(); // F-4: prove the entry is actually enrolled/live
+      return;
+    }
+    // F-3: trust flipped to untrusted during the first reload — that reload ran
+    // with the trusted snapshot, so reload again with the untrusted snapshot
+    // before the live-entry proof below judges revocation.
+    if (trustedAtEntry && !isTrustedNow() && substrate.isReverifyInFlight?.(sessionId) !== true) {
+      await reloadBounded();
+      if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-4
+    }
+    // F-12: an expiry-flap flip (attached -> attaching at the 1s deadline)
+    // fires this refresh while the #runAttach re-verification is still in
+    // flight. The reload above already dropped the entry from the new
+    // snapshot, but the pooled connection may still report connected until
+    // it reconciles — judging that as failed revocation would retry+evict
+    // a session whose re-verify is about to succeed. Wait (bounded, well
+    // under caller timeouts) for the in-flight attempt to settle: success
+    // returns here and the attached-flip refresh re-trusts; failure falls
+    // through to the live-entry check below (no longer in flight) so a
+    // terminal detach still retry/evicts.
+    if (substrate.isReverifyInFlight?.(sessionId) === true) {
+      const deadline = Date.now() + 10_000;
+      while (substrate.isReverifyInFlight?.(sessionId) === true && Date.now() < deadline) {
+        if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-46+F-4: re-trust needs a fresh, verified reload
+        // F-64: unref the poll timer so a stalled re-verification cannot
+        // keep an otherwise-idle shutting-down process alive for the wait.
+        await new Promise((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
+      }
+      if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-38+F-4: re-trust needs a fresh, verified reload so the entry is re-prepared, not absent/stale
+      // F-5: re-verify still in flight after the bounded wait — transient retry, never fall through to the still-live check that would evict a session whose re-verify may yet succeed.
+      if (substrate.isReverifyInFlight?.(sessionId) === true) {
+        throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+      }
+    }
+    if ((substrate.attachStatus(sessionId) ?? []).some((s) => s.state === "attached") && !isTrustedNow()) {
+      throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+    }
+    if (typeof record.app.listMcpServers !== "function") {
+      throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate revocation for session ${sessionId}`);
+    }
+    const live = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
+    assertCurrent();
+    // F-4: scan every key — a renamed 7410/token-bearing entry still live fails proof.
+    if (hasLiveSubstrateMcpEntry(live, this.context.deps.env)) { // F-35: union host+process tokens
+      // F-8: a re-verify may have started/flipped trust to attached after the
+      // checks above but during the listMcpServers await — never evict a
+      // now-trusted session on the stale untrusted judgement.
+      if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-4
+      if (substrate.isReverifyInFlight?.(sessionId) === true) {
+        const deadline = Date.now() + 10_000;
+        while (substrate.isReverifyInFlight?.(sessionId) === true && Date.now() < deadline) {
+          if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-4
+          await new Promise((resolve) => { const t = setTimeout(resolve, 25); t.unref?.(); });
+        }
+        if (isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); return; } // F-4
+        // F-5: still in flight after the wait — retry transiently instead of evicting via still-live.
+        if (substrate.isReverifyInFlight?.(sessionId) === true) {
+          throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+        }
+      }
+      throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after revocation reload for session ${sessionId}`), { provablyLive: true as const });
+    }
+    // F-57: revocation via the list projection alone does not prove a
+    // needed disconnect landed (reconnect lag) — surface it as a transient
+    // retry instead of discarding disconnectError after the proof.
+    if (noLiveFallbackProvenPending) { disconnectUnproven = false; disconnectError = undefined; }
+    assertDisconnectProved();
+    // F-46: trust flipped back during the live check — reload trusted snapshot.
+    if (!trustedAtEntry && isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); } // F-4: flipped back during the live check — prove enrollment
+  }
+
+  /** F-88: evict a live session whose substrate MCP trust could not be revoked
+   *  (mirrors toolkit toggle-off F-76): deregister substrate, drop the record so
+   *  it cannot reach the stale 7410 entry again this boot, then close the app.
+   *  Unknown sessions are a no-op — there is no live session to evict. */
+  /** Returns false when eviction was deferred (session re-attaching) or the
+   *  caller epoch is stale — the entrypoint must keep its trusted/epoch
+   *  markers (and pending-eviction state) so the attach's terminal publish
+   *  retries refresh+eviction instead of early-returning on absent markers. */
+  async evictSessionForFailedMcpRevocation(sessionId: string, expectedEpoch?: number): Promise<boolean> {
+    const record = this.context.sessions.get(sessionId);
+    if (record === undefined) return true;
+    // F-9: a stale caller (epoch from a previous incarnation of this id) must
+    // not evict the session that now owns the id.
+    if (expectedEpoch !== undefined && this.context.substrate?.substrateEpoch?.(sessionId) !== expectedEpoch) return false;
+    // F-3: epoch alone cannot distinguish a stale eviction from a session
+    // re-enabling and re-attaching (attaching publish, trusted=false, epoch
+    // unchanged) — defer to the pending attach instead of ending it.
+    const reattachingNow = (): boolean => {
+      try {
+        const sub = this.context.substrate;
+        return typeof sub?.attachStatus === "function" && (sub.attachStatus(sessionId) ?? []).some((s) => s.state === "attaching");
+      } catch { return false; }
+    };
+    if (reattachingNow()) return false;
+    const epoch = this.context.substrate?.substrateEpoch?.(sessionId);
+    // F-8: revocation first — deregister substrate and drop the record before
+    // closing, so even a throwing close() cannot leave the stale token-bearing
+    // 7410 entry reachable via the live record (or the last-good MCP snapshot
+    // serving it) with no retry scheduled.
+    if (reattachingNow()) return false; // F-3: re-checked synchronously before ending the session
+    try { epoch === undefined ? this.context.substrate?.endSession?.(sessionId) : this.context.substrate?.endSession?.(sessionId, epoch); } catch { /* eviction continues */ }
+    this.context.sessions.delete(sessionId);
+    // F-8: abort/clear MCP-UI calls+tools keyed by sessionId (toolkit toggle-off /
+    // releaseSessionRecord parity) so they cannot bleed into a reused sessionId.
+    try {
+      abortMcpUiToolCallsForSession(sessionId);
+      clearMcpUiAppToolsForSession(this.context, sessionId);
+    } catch { /* eviction continues */ }
+    // Release the v4 gateway projection like releaseSessionRecord, so no
+    // gateway residue keyed by sessionId survives eviction/reuse. F-3: re-check
+    // identity before each awaited gateway call — if the id was released and
+    // reused during a prior await, the call must not touch the new record.
+    const reused = () => {
+      const current = this.context.sessions.get(sessionId);
+      if (current !== undefined) return current !== record;
+      // F-5: absent from the map is also reuse if a new substrate epoch for
+      // this id exists (re-attached before insertion into sessions) — mirrors
+      // the toolkit toggle-off path.
+      const nowEpoch = this.context.substrate?.substrateEpoch?.(sessionId);
+      return nowEpoch !== undefined && nowEpoch !== epoch;
+    };
+    // F-6: bound each gateway await so a hanging release cannot wedge the
+    // eviction (and the entrypoint marker cleanup gated on it) forever;
+    // two 5s bounds settle well inside the caller's 30s race. Identity is
+    // re-checked before each call (above) and after each bounded settle.
+    const boundedGateway = async (op: () => Promise<unknown> | undefined): Promise<void> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve().then(op),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error("substrate revocation gateway release timed out")), 5_000);
+          }),
+        ]);
+      } catch { /* eviction continues */ } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+    if (!reused()) await boundedGateway(() => (reused() ? undefined : this.context.v4Gateway?.releaseSessionProjection(sessionId)));
+    if (!reused()) await boundedGateway(() => (reused() ? undefined : this.context.v4Gateway?.finishSessionRelease(sessionId)));
+    // F-4: bound close (5s, toolkit boundedClose parity) so a hanging close
+    // cannot outlive the caller's 30s race and wedge marker cleanup.
+    {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve().then(() => record.app.close?.()),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error("substrate revocation session close timed out")), 5_000);
+          }),
+        ]);
+      } catch (error) {
+      this.logger?.warn("Substrate revocation eviction: session close failed", {
+        event: "kanbanos_protocol.substrate.evict_close_failed",
+        sessionId,
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
+    return true;
+  }
+
   private messageSink?: (message: KanbanOSProtocolOutboundMessage) => void;
   private clientDisconnectError?: Error;
   private readonly context: KanbanOSProtocolAgentServerContext;
@@ -347,6 +752,9 @@ export class KanbanOSProtocolAgentServer {
     KanbanOSProtocolPostResponseBatch
   >();
   private nextClientRequestId = 1;
+  /** F-18: in-flight substrate MCP-trust refresh per session — a retry after a
+   *  caller-side timeout reuses the same attempt instead of racing a second reload. */
+  private readonly substrateRefreshInFlight = new Map<string, { record: KanbanOSProtocolSessionRecord | undefined; promise: Promise<void> }>();
 
   constructor(deps: KanbanOSProtocolAgentDependencies) {
     this.runtimeResources = new ProtocolRuntimeResources((options) =>
@@ -372,6 +780,7 @@ export class KanbanOSProtocolAgentServer {
       toolkit: deps.toolkit,
       providerLogin: deps.providerLogin,
       museBridge: deps.museBridge,
+      substrate: deps.substrate,
       deps: resolvedDeps,
       logger: this.logger,
       appRuntimePreferences: {
@@ -543,6 +952,12 @@ export class KanbanOSProtocolAgentServer {
           event: "kanbanos_protocol.session.unsubscribe.failed",
         });
       }
+      // F-53: non-ready records never reach releaseSessionRecord; still drop substrate state.
+      try {
+        this.context.substrate?.endSession?.(record.app.sessionId);
+      } catch {
+        // Cleanup failure must not block shutdown.
+      }
     }
     void Promise.allSettled([closingResources, ...closingSessions]).then((results) => {
       const errors = results.flatMap((result) =>
@@ -558,6 +973,15 @@ export class KanbanOSProtocolAgentServer {
   /** app drain 有界结束后释放投影；即使某个 app.close 挂起也必须执行。 */
   disposeProjections(): void {
     this.context.v4Gateway?.dispose();
+    // F-53: records cleared here bypass releaseSessionRecord; drop substrate state first
+    // so steering tokens/ghosts cannot outlive the session (or a reused sessionId).
+    for (const sessionId of this.context.sessions.keys()) {
+      try {
+        this.context.substrate?.endSession?.(sessionId);
+      } catch {
+        // Cleanup failure must not block disposal.
+      }
+    }
     this.context.sessions.clear();
   }
 
@@ -956,6 +1380,12 @@ export class KanbanOSProtocolAgentServer {
         return await getToolkitSnapshot(this.context, request.params);
       case kanbanosProtocolMethods.toolkitToggle:
         return await toggleToolkitTool(this.context, request.params);
+      case kanbanosProtocolMethods.substrateAttachStatus:
+        return await getSubstrateAttachStatus(this.context, request.params);
+      case kanbanosProtocolMethods.substrateSteeringPause:
+        return await pauseSubstrateSteering(this.context, request.params);
+      case kanbanosProtocolMethods.substrateSteering:
+        return await receiveSubstrateSteering(this.context, request.params);
       case kanbanosProtocolMethods.providerLoginCatalog:
         return await listProviderLoginCatalog(this.context, request.params);
       case kanbanosProtocolMethods.providerLoginBegin:

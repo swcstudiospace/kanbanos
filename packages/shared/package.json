@@ -41,7 +41,8 @@
     "./preinstalled-tools": "./src/preinstalled-tools/contract.ts",
     "./preinstalled-tools/node": "./src/preinstalled-tools/node.ts",
     "./credential-security": "./src/credential-security/module.ts",
-    "./providerLoginRules": "./src/providerLoginRules.ts"
+    "./providerLoginRules": "./src/providerLoginRules.ts",
+    "./substrate-mcp-entry": "./src/substrate-mcp-entry.ts"
   },
   "scripts": {
     "lint": "oxlint",
