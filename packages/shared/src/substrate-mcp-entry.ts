@@ -253,6 +253,10 @@ function isSubstrateBearer(
   // F-4: only credential-carrying subtrees count — a description/prose field
   // merely mentioning substrate_token or an alias word is not a bearer.
   // Literal token values still count in credential contexts (headers/env/bearer*).
+  // F-3: completed-clean memo + budget — a shared DAG node must not be re-walked on every sibling branch (exponential), and unbounded walks fail closed (true)
+  let bearerBudget = 8192;
+  const bearerDoneCredentialClean = new Set<object>();
+  const bearerDonePlainClean = new Set<object>();
   const visit = (value: unknown, seen: Set<object>, credential: boolean): boolean => {
     // Expansions/literal values count in any field (args/url/command included);
     // a bare substrate_token word counts only in a credential context.
@@ -263,7 +267,10 @@ function isSubstrateBearer(
         (credential && /substrate_token/i.test(value))
       );
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
+    if (bearerDoneCredentialClean.has(value)) return false; // F-3: completed clean even in a credential context — clean in every context
+    if (!credential && bearerDonePlainClean.has(value)) return false; // F-3: completed clean in a non-credential context
     if (seen.has(value)) return false;
+    if (--bearerBudget < 0) return true; // F-3: budget exhausted — fail closed instead of re-walking a shared DAG indefinitely
     seen.add(value);
     try {
       if (value instanceof String) { // F-3(rev): boxed String carries its full text — the own-key walk below sees only single-character indices and misses the token/URL text
@@ -372,6 +379,7 @@ function isSubstrateBearer(
       return false;
     } finally {
       seen.delete(value);
+      (credential ? bearerDoneCredentialClean : bearerDonePlainClean).add(value); // F-3: completed-node memo — a true verdict unwinds straight to the top call, so only clean completions are ever reused
     }
   };
   return visit(entry, new Set(), false);

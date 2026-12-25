@@ -471,10 +471,13 @@ export function resolveEffectiveMcpConfiguration(input: {
   // Maps/Sets, nested live handles) via their own enumerable fields — a
   // non-plain entry carrying a reference must be evicted, not handed to the
   // MCP client unscrubbed by reference.
+  const ctrBudgets = new WeakMap<Set<object>, { n: number }>(); // F-3: per-walk budget keyed by the walk's seen set (shared across its recursive calls)
   const containsTokenReference = (value: unknown, detectionSeen: Set<object>): boolean => {
     if (typeof value === "string") return referencesSubstrateToken(value, true);
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
-    if (detectionSeen.has(value)) return false;
+    if (detectionSeen.has(value)) return false; // F-3: ancestor cycle OR completed-clean node (kept in the set on exit below) — shared DAG nodes are walked once per top call
+    let ctrBudget = ctrBudgets.get(detectionSeen); if (ctrBudget === undefined) { ctrBudget = { n: 8192 }; ctrBudgets.set(detectionSeen, ctrBudget); }
+    if (--ctrBudget.n < 0) return true; // F-3: budget exhausted — fail closed (token-bearing verdict) instead of an unbounded walk
     detectionSeen.add(value);
     try {
       if (value instanceof String) { // F-3(rev): boxed String carries its full text — the index walk below sees only single characters and would miss the token, then JSON serialization to the client emits it whole
@@ -525,10 +528,24 @@ export function resolveEffectiveMcpConfiguration(input: {
         } finally { detectionSeen.delete(p); }
       }
       return false;
-    } finally { detectionSeen.delete(value); }
+    } finally { /* F-3: keep value in detectionSeen as a completed-clean memo (a true verdict unwinds to the top call, so reuse only ever hits clean nodes) — shared DAG nodes are walked once per top call instead of exponentially */ }
   };
   type Scrub = { keep: true; value: unknown; changed: boolean; lost: boolean } | { keep: false; changed: true; lost: boolean };
+  // F-3: completed-result memo + budget for scrubValue — a shared DAG node is scrubbed once per (node, credential-context) instead of on every sibling branch; budget exhaustion drops fail-closed
+  let scrubBudget = 8192;
+  const scrubCompleted = new Map<object, Map<boolean, Scrub>>();
   const scrubValue = (value: unknown, seen: Set<object>, inCredentialMap = false): Scrub => {
+    if (value !== null && (typeof value === "object" || typeof value === "function")) {
+      const hit = scrubCompleted.get(value)?.get(inCredentialMap);
+      if (hit !== undefined) return hit;
+      if (--scrubBudget < 0) return { keep: false, changed: true, lost: true };
+      const r = scrubValueInner(value, seen, inCredentialMap);
+      if (!seen.has(value)) { let byCred = scrubCompleted.get(value); if (byCred === undefined) { byCred = new Map(); scrubCompleted.set(value, byCred); } byCred.set(inCredentialMap, r); } // never memoize a cycle back-edge drop (value still an ancestor in seen)
+      return r;
+    }
+    return scrubValueInner(value, seen, inCredentialMap);
+  };
+  const scrubValueInner = (value: unknown, seen: Set<object>, inCredentialMap = false): Scrub => {
     if (typeof value === "string") return referencesSubstrateToken(value, inCredentialMap) ? { keep: false, changed: true, lost: true } : { keep: true, value, changed: false, lost: false };
     if (value === null || (typeof value !== "object" && typeof value !== "function")) return { keep: true, value, changed: false, lost: false };
     if (typeof value === "function") {
@@ -706,7 +723,9 @@ export function resolveEffectiveMcpConfiguration(input: {
     // survivor evicts here.
     const bearerStrippedUrllessRemote = tokenStrippedNames.has(name) && strippedUrl === undefined && remote;
     const has7410Url = stripped !== undefined && (typeof stripped === "string" ? [stripped as unknown as string] : entryUrls(stripped as Record<string, unknown>)).some((u) => urlTargets7410(u));
-    if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped) && (input.substrateEnabled !== undefined || has7410Url || bearerStrippedUrllessRemote)) {
+    if (stripped !== undefined && input.substrateEnabled !== undefined && strippedUrl === undefined && remote) {
+      delete configured[name]; // F-2: toggle-defined eviction — a URL-less explicit-remote entry with no bearer (nothing scrubbed, canonical predicate keeps it as a legitimate user entry standalone) still defaults to the client 7410 target on the defined-toggle path, so evict it here regardless of name/token-stripping (undefined path keeps it above)
+    } else if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped) && (input.substrateEnabled !== undefined || has7410Url || bearerStrippedUrllessRemote)) {
       delete configured[name];
     } else if (stripped !== undefined && bearerStrippedUrllessRemote) {
       delete configured[name]; // F-3: bearer-stripped URL-less explicit-remote (even with spurious command) defaults to 7410

@@ -364,24 +364,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // snapshot-time own fields below overwrite public state with the
       // pristine values. Native/internal-slot types (Promise/WeakMap/…)
       // cannot be soundly reconstructed and keep the by-reference fallback.
-      try {
-        const ctor = (proto as { constructor?: unknown } | null)?.constructor;
-        if (typeof ctor === "function" && !/\[native code\]/.test(Function.prototype.toString.call(ctor)) && !(value instanceof Promise) && !(value instanceof WeakMap) && !(value instanceof WeakSet)) {
-          const fresh = Reflect.construct(ctor as new (...a: unknown[]) => object, []);
-          if (fresh !== null && typeof fresh === "object") {
-            seen.set(value, fresh);
-            for (const k of Reflect.ownKeys(value)) {
-              const desc = Object.getOwnPropertyDescriptor(value, k);
-              try {
-                if (desc !== undefined && !("value" in desc)) { Object.defineProperty(fresh, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
-                const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
-                Object.defineProperty(fresh, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
-              } catch { /* keep constructor-initial field */ }
-            }
-            return fresh;
-          }
-        }
-      } catch { /* constructor needs args / side effects failed — fall through to by-reference */ }
+      // F-5: never Reflect.construct a fresh instance — #private state set from constructor arguments cannot be copied via own keys, so the clone would restore constructor-default private state, and every adoption/restore would re-run constructor side effects. Keep the original by reference (preserves actual private state and identity).
       seen.set(value, value);
       return value;
     }
@@ -1095,6 +1078,14 @@ function createConfigView(
         try { restoredElse = stableSnapshotClone(pristineClone); } catch { restoredElse = undefined; }
         if (restoredElse !== undefined) {
           current = restoredElse; syncFingerprint(); notifyGen += 1;
+          if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
+        }
+      } else if (pristineClone !== undefined && curJsonKey !== null && curJsonKey === nextKey && driftedElse && (fpUnknownElse || nextFpElse === null || nextFpElse.startsWith("#unfingerprintable"))) {
+        // F-4: an over-budget deepFingerprint is unproven (sentinel) — when prepare merely re-derived the handed-out content (nextKey === mutated current's key), adopting next would legitimize a caller-mutated handler/plain entry as the new trusted baseline and refresh pristine from it. Fail closed to the pristine restore instead; legitimate JSON changes (nextKey !== curJsonKey) fall through to adoption below.
+        let restoredSentinel: typeof current | undefined;
+        try { restoredSentinel = stableSnapshotClone(pristineClone); } catch { restoredSentinel = undefined; }
+        if (restoredSentinel !== undefined) {
+          current = restoredSentinel; syncFingerprint(); notifyGen += 1;
           if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
         }
       } else if (nextKey !== currentKey || driftedElse || nextDriftedElse) { // F-3: sentinel-unknown drift lands here too — adopt the fresh (prepare-derived) snapshot, never the possibly caller-mutated handed-out one
