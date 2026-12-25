@@ -66,7 +66,9 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       try {
         const baseProto = (Base as { prototype: object }).prototype;
         const clonedProto = cloneSnapshotWithFallback(baseProto, seen) as Record<PropertyKey, unknown>;
-        try { Object.setPrototypeOf(wrapper["prototype"] as object, Object.getPrototypeOf(baseProto)); } catch { /* keep chain */ }
+        // F-36: keep wrapper.prototype's chain (Base.prototype, from `extends
+        // Base`) intact — instances must stay `instanceof Base`; cloned own
+        // keys below shadow on wrapper.prototype instead of reparenting it.
         for (const k of Reflect.ownKeys(clonedProto)) {
           if (k === "constructor") continue;
           const d = Object.getOwnPropertyDescriptor(clonedProto, k);
@@ -83,7 +85,12 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // a `constructor` back-reference resolves to it) — assigning it by
         // reference let caller mutation leak into the pristine clone.
         seen.set(value, wrapper);
-        try { Object.defineProperty(wrapper, "prototype", { value: cloneSnapshotWithFallback(protoDesc.value, seen), writable: true, enumerable: false, configurable: true }); } catch { /* functions without writable prototype */ }
+        // F-36: parent the cloned prototype object on the ORIGINAL prototype
+        // so instances stay `instanceof` the original constructor (the cloned
+        // own fields shadow, detaching caller mutation of those fields).
+        const clonedProtoObj = cloneSnapshotWithFallback(protoDesc.value, seen);
+        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, protoDesc.value); } catch { /* keep cloned shape */ }
+        try { Object.defineProperty(wrapper, "prototype", { value: clonedProtoObj, writable: true, enumerable: false, configurable: true }); } catch { /* functions without writable prototype */ }
       }
     }
     seen.set(value, wrapper);
@@ -222,8 +229,8 @@ function deepFingerprint(value: unknown): string | null {
     try {
       if (v instanceof Date) return `#date(${v.getTime()}){${ownParts(v).join(",")}}`;
       if (v instanceof RegExp) return `#regexp(${v.source}/${v.flags}@${v.lastIndex}){${ownParts(v).join(",")}}`;
-      if (v instanceof Map) return `#map{${[...v.entries()].map(([k, val]) => `${fp(k)}=${fp(val)}`).join(",")}}`;
-      if (v instanceof Set) return `#set{${[...v.values()].map((item) => fp(item)).join(",")}}`;
+      if (v instanceof Map) return `#map{${[...v.entries()].map(([k, val]) => `${fp(k)}=${fp(val)}`).join(",")}}[${ownParts(v).join(",")}]`; // F-37: custom own props count too
+      if (v instanceof Set) return `#set{${[...v.values()].map((item) => fp(item)).join(",")}}[${ownParts(v).join(",")}]`; // F-37
       let prefix = "";
       const proto = Object.getPrototypeOf(v);
       if (proto === null) prefix = "#nullproto";

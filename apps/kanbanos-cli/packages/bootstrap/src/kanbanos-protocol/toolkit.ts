@@ -111,8 +111,18 @@ export async function receiveSubstrateSteering(
  * instead of reporting success. URL-less entries with no live status, and
  * terminal statuses, prove unreachable and return false.
  */
-export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
-  if (isProvablyLiveSubstrateMcpEntry(entry)) return true;
+type SubstrateLiveEnv = Record<string, string | undefined>;
+
+/** F-35: union host-env and process-env tokens (either channel can hold the
+ * rotated token, matching the resolve/strip paths) — never a single winner. */
+function substrateLiveTokenOpts(hostEnv?: SubstrateLiveEnv): { tokenValues: string[]; envVarValues: Record<string, string | undefined> } {
+  const merged = hostEnv !== undefined && hostEnv !== process.env ? { ...process.env, ...hostEnv } : process.env;
+  const tokenValues = [...new Set([hostEnv?.["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
+  return { tokenValues, envVarValues: merged };
+}
+
+export function isLiveSubstrateMcpEntryStillPresent(entry: unknown, hostEnv?: SubstrateLiveEnv): boolean {
+  if (isProvablyLiveSubstrateMcpEntry(entry, substrateLiveTokenOpts(hostEnv))) return true;
   if (entry === null || typeof entry !== "object") return false;
   const rec = entry as Record<string, unknown>;
   // A supplied URL that is not provably 7410/bearer proves a distinct target.
@@ -148,9 +158,10 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
  * 7410-targeting or SUBSTRATE_TOKEN-bearing entries count — an unrelated
  * connected HTTP server must not fail revocation/evict the session.
  */
-function has7410OrSubstrateBearer(entry: unknown, seen = new Set<object>()): boolean {
-  // F-11: canonical bearer check first (literal token via env opts; string/callable included).
-  if (isSubstrateBearerEntry(entry, { tokenValues: [process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""), envVarValues: process.env })) return true;
+function has7410OrSubstrateBearer(entry: unknown, hostEnv?: SubstrateLiveEnv, seen = new Set<object>()): boolean {
+  // F-11/F-35: canonical bearer check first (literal host- or process-channel
+  // token via unioned env opts; string/callable included).
+  if (isSubstrateBearerEntry(entry, substrateLiveTokenOpts(hostEnv))) return true;
   if (typeof entry === "string") {
     const s = entry.replace(/\u0000/g, "");
     void s; // F-11: string case handled by canonical check above
@@ -209,7 +220,7 @@ function has7410OrSubstrateBearer(entry: unknown, seen = new Set<object>()): boo
   };
   return visit(entry, false, seen);
 }
-export function liveSubstrateMcpEntryNames(live: unknown): string[] {
+export function liveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiveEnv): string[] {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return [];
   // F-1: under the canonical `substrate` key, a URL-less connected/connecting
   // remote projection is exactly the real pooled projection and revocation
@@ -218,13 +229,13 @@ export function liveSubstrateMcpEntryNames(live: unknown): string[] {
   // other key require provable 7410/bearer evidence.
   return Object.entries(live as Record<string, unknown>)
     .filter(([name, entry]) =>
-      isLiveSubstrateMcpEntryStillPresent(entry) &&
-      (name === "substrate" || has7410OrSubstrateBearer(entry)))
+      isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) &&
+      (name === "substrate" || has7410OrSubstrateBearer(entry, hostEnv)))
     .map(([name]) => name);
 }
 
-export function hasLiveSubstrateMcpEntry(live: unknown): boolean {
-  return liveSubstrateMcpEntryNames(live).length > 0;
+export function hasLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveEnv): boolean {
+  return liveSubstrateMcpEntryNames(live, hostEnv).length > 0;
 }
 
 /** F-30: provably-built-in only — URL-less connected projections carry no
@@ -232,10 +243,10 @@ export function hasLiveSubstrateMcpEntry(live: unknown): boolean {
  * user server named `substrate` on a distinct port (kept by
  * resolveEffectiveMcpConfiguration). Trusted verification must not treat
  * them as provably live, or it throws on every attempt forever. */
-export function hasProvablyLiveSubstrateMcpEntry(live: unknown): boolean {
+export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveEnv): boolean {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return false;
   return Object.values(live as Record<string, unknown>).some(
-    (entry) => isLiveSubstrateMcpEntryStillPresent(entry) && has7410OrSubstrateBearer(entry),
+    (entry) => isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv),
   );
 }
 
@@ -320,7 +331,7 @@ export async function toggleToolkitTool(
           } catch { return; }
           if (context.sessions.get(sessionId) !== record) return;
           if (context.substrate?.substrateEpoch?.(sessionId) !== capturedEpoch) return;
-          if (!hasLiveSubstrateMcpEntry(live)) return;
+          if (!hasLiveSubstrateMcpEntry(live, context.deps?.env)) return; // F-35: union host+process tokens
           // F-4: a late reload settling after toggle-on re-enabled substrate and
           // legitimately re-merged the entry (verified attach fresh again) must
           // not evict the now-trusted session.
@@ -365,10 +376,10 @@ export async function toggleToolkitTool(
           if (typeof record.app.listMcpServers !== "function") {
             throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
           }
-          const live = await boundedApp(() => record.app.listMcpServers!(), 5_000, "listMcpServers timed out", (lateLive) => { if (hasLiveSubstrateMcpEntry(lateLive)) void evictLateIfLive(); });
+          const live = await boundedApp(() => record.app.listMcpServers!(), 5_000, "listMcpServers timed out", (lateLive) => { if (hasLiveSubstrateMcpEntry(lateLive, context.deps?.env)) void evictLateIfLive(); }); // F-35
           if (context.sessions.get(sessionId) !== record) throw Object.assign(new Error("substrate session reused during list; revocation unproven"), { provablyLive: true as const }); // F-11
           // F-4: scan every key — a renamed 7410/token-bearing entry is live too.
-          if (hasLiveSubstrateMcpEntry(live)) {
+          if (hasLiveSubstrateMcpEntry(live, context.deps?.env)) { // F-35: union host+process tokens
             throw Object.assign(new Error("substrate MCP entry still live after toggle-off reload"), {
               provablyLive: true as const,
             });

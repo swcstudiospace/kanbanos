@@ -601,3 +601,71 @@ it("F-20: handler-prototype-only mutation (prepareRevision) restores pristine wi
     watchers.length = 0;
   }
 });
+
+it("F-36: restored class/non-class handlers stay instanceof the original constructor", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-handler-instanceof-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  class Handler { mode = "pristine"; greet() { return "hi"; } }
+  (Handler.prototype as unknown as Record<string, string>).label = "pristine";
+  function Ctor(this: { mode?: string }) { this.mode = "pristine"; }
+  (Ctor.prototype as unknown as Record<string, string>).label = "pristine";
+  const memoized = { enabled: true, servers: { a: { type: "stdio", command: "node", handler: Handler } as never, b: { type: "stdio", command: "node", handler: Ctor } as never } };
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: () => memoized as never,
+  });
+  try {
+    source.getSnapshot();
+    (Handler.prototype as unknown as Record<string, string>).label = "mutated";
+    (Ctor.prototype as unknown as Record<string, string>).label = "mutated";
+    (memoized.servers as unknown as Record<string, unknown>).extra = { type: "stdio", command: "x" };
+    const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: never }> };
+    const cls = new (restored.servers.a!.handler as unknown as new () => { mode: string; greet(): string; label: string })();
+    expect(cls).toBeInstanceOf(Handler);
+    expect(cls.greet()).toBe("hi");
+    expect(cls.label).toBe("pristine");
+    const inst = new (restored.servers.b!.handler as unknown as new () => { mode: string; label: string })();
+    expect(inst).toBeInstanceOf(Ctor);
+    expect(inst.label).toBe("pristine");
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
+it("F-37: Map/Set custom-prop mutation restores pristine (prepareRevision fast path)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-mapset-fingerprint-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  const fn = () => "ok";
+  const map = Object.assign(new Map([["k", "v"]]), { mode: "pristine" });
+  const set = Object.assign(new Set(["v"]), { mode: "pristine" });
+  const memoized = { enabled: true, servers: { a: { type: "stdio", command: "node", handler: fn, data: map } as never, b: { type: "stdio", command: "node", handler: fn, data: set } as never } };
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: () => memoized as never,
+    prepareRevision: () => "rev",
+  });
+  try {
+    source.getSnapshot();
+    map.mode = "mutated";
+    set.mode = "mutated";
+    const restored = source.getSnapshot() as unknown as { servers: Record<string, { data: { mode?: string } }> };
+    expect(restored.servers.a!.data.mode).toBe("pristine");
+    expect(restored.servers.b!.data.mode).toBe("pristine");
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});

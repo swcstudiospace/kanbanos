@@ -1,7 +1,7 @@
 import { CONNECTOR_IDS, type ConnectorId, type ConnectorSnapshot, type ConnectorStatus } from "@kanbanos/connectors";
 import { kanbanosToolkitSnapshotSchema } from "@kanbanos/shared";
 import { describe, expect, it, vi } from "vitest";
-import { getToolkitSnapshot, hasLiveSubstrateMcpEntry, isLiveSubstrateMcpEntryStillPresent, receiveSubstrateSteering, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
+import { getToolkitSnapshot, hasLiveSubstrateMcpEntry, hasProvablyLiveSubstrateMcpEntry, isLiveSubstrateMcpEntryStillPresent, receiveSubstrateSteering, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
 import { KanbanOSProtocolAgentServer } from "../src/kanbanos-protocol/server.js";
 import type {
   KanbanOSProtocolAgentServerContext,
@@ -89,6 +89,14 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://127.0.0.1:7410/" } })).toBe(true);
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://[::ffff:127.0.0.1]:7410/" } })).toBe(true); // F-1: mapped-IPv6 loopback is provably live per canonical isLoopbackHost
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://localhost..:7410/" } })).toBe(true); // F-1: trailing-dot localhost likewise
+  });
+  it("F-35: renamed entry bearing only the host-channel literal token (or an alias holding it) is live", () => {
+    const hostEnv = { SUBSTRATE_TOKEN: "host-only-token-value", HOST_ALIAS: "host-only-token-value" };
+    const literal = { renamed: { type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: "Bearer host-only-token-value" } } };
+    expect(hasLiveSubstrateMcpEntry(literal, hostEnv)).toBe(true);
+    expect(hasProvablyLiveSubstrateMcpEntry(literal, hostEnv)).toBe(true);
+    const aliased = { renamed: { type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: "Bearer ${HOST_ALIAS}" } } };
+    expect(hasLiveSubstrateMcpEntry(aliased, hostEnv)).toBe(true);
   });
 });
 
@@ -323,8 +331,8 @@ describe("refreshSessionMcpTrust trusted reload (F-1)", () => {
     await expect(trustedServer(live).refreshSessionMcpTrust("s1")).rejects.toThrow(/still live after trusted reload/);
   });
 
-  it("F-1: retries when the URL-less pooled projection (or a callable 7410 entry) survives the trusted reload", async () => {
-    await expect(trustedServer({ substrate: { status: "connected", transport: "http", toolCount: 3 } }).refreshSessionMcpTrust("s1")).rejects.toThrow(/still live after trusted reload/);
+  it("F-34/F-30: URL-less connected projection under `substrate` does not fail the trusted reload (may be a legitimate distinct-port user server); a callable 7410 entry still retries", async () => {
+    await expect(trustedServer({ substrate: { status: "connected", transport: "http", toolCount: 3 } }).refreshSessionMcpTrust("s1")).resolves.toBeUndefined();
     const callable = Object.assign(() => undefined, { type: "http", url: "http://127.0.0.1:7410/" });
     await expect(trustedServer({ renamed: callable }).refreshSessionMcpTrust("s1")).rejects.toThrow(/still live after trusted reload/);
   });

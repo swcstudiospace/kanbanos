@@ -443,7 +443,7 @@ export class KanbanOSProtocolAgentServer {
       // F-1: reuse the canonical live check — JSON.stringify drops callable
       // entries and misses the URL-less pooled {status:'connected',transport:'http'}
       // projection under `substrate`, which hasLiveSubstrateMcpEntry treats as live.
-      const stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow); // F-30: URL-less `substrate` projection may be a legitimate distinct-port user server — not provably built-in
+      const stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env); // F-30+F-35: URL-less `substrate` projection may be a legitimate distinct-port user server — not provably built-in; union host+process tokens
       if (stillBuiltIn) throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`), { provablyLive: true as const });
     };
     let disconnectError: unknown;
@@ -453,7 +453,7 @@ export class KanbanOSProtocolAgentServer {
       let names = ["substrate"];
       try {
         if (typeof record.app.listMcpServers === "function") {
-          const found = liveSubstrateMcpEntryNames(await boundedApp(() => record.app.listMcpServers!(), "listMcpServers"));
+          const found = liveSubstrateMcpEntryNames(await boundedApp(() => record.app.listMcpServers!(), "listMcpServers"), this.context.deps.env); // F-35
           if (found.length > 0) names = found;
         }
       } catch { /* fall back to the literal key */ }
@@ -539,7 +539,7 @@ export class KanbanOSProtocolAgentServer {
     const live = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
     assertCurrent();
     // F-4: scan every key — a renamed 7410/token-bearing entry still live fails proof.
-    if (hasLiveSubstrateMcpEntry(live)) {
+    if (hasLiveSubstrateMcpEntry(live, this.context.deps.env)) { // F-35: union host+process tokens
       // F-8: a re-verify may have started/flipped trust to attached after the
       // checks above but during the listMcpServers await — never evict a
       // now-trusted session on the stale untrusted judgement.
