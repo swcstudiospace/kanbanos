@@ -450,12 +450,14 @@ export class KanbanOSProtocolAgentServer {
       const liveNow = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
       assertCurrent();
       if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
-      // F-5: trusted reload must prove the absent-entry state — a URL-less
-      // connected/connecting projection under `substrate` may be the still-
-      // pooled 7410 connection during reconcile lag, so include it via
-      // hasLiveSubstrateMcpEntry (substrate-key fail-closed), not only
-      // provably-live entries.
-      const stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env) || hasLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
+      // F-3/F-30: trusted reload must prove the absent-entry state using
+      // only provably-built-in entries (7410 target or substrate bearer).
+      // A URL-less connected/connecting projection under `substrate` is
+      // indistinguishable from a legitimate distinct-port user `substrate`
+      // server kept by resolveEffectiveMcpConfiguration, so treating it as
+      // still-built-in via hasLiveSubstrateMcpEntry would throw on every
+      // trusted refresh forever.
+      const stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
       if (stillBuiltIn) throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`), { provablyLive: true as const });
       assertDisconnectProved();
     };

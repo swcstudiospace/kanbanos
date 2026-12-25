@@ -494,6 +494,19 @@ it("F-97: renamed 7410 entry is evicted on toggle-off and url-less token-bearing
     servers: { renamed: { type: "http" as const, bearerTokenEnvVar: "SUBSTRATE_TOKEN" } as never },
   });
   expect(survivor.configuredServers["renamed"]).toBeUndefined();
+  // F-2: token only inside an args array (or headers tuple array) — scrub
+  // drops the element/pair, array `lost` must propagate so the renamed
+  // URL-less explicit-remote survivor is evicted, not kept for 7410.
+  const argsSurvivor = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { renamed: { type: "http" as const, args: ["Bearer ${SUBSTRATE_TOKEN}"] } as never },
+  });
+  expect(argsSurvivor.configuredServers["renamed"]).toBeUndefined();
+  const headersTupleSurvivor = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { renamed: { type: "http" as const, headers: [["Authorization", "Bearer ${SUBSTRATE_TOKEN}"]] } as never },
+  });
+  expect(headersTupleSurvivor.configuredServers["renamed"]).toBeUndefined();
   const distinctOff = resolveEffectiveMcpConfiguration({
     enabled: true,
     servers: { renamed: { type: "http" as const, url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } as never },

@@ -85,23 +85,12 @@ export function verifyProductionSteeringSender(
     if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
     return tokenMatches(request.fromAgentToken, trustedToken);
   }
-  // F-8: no atomic snapshot => fall back to separate reads, but only for a
-  // known local sender presenting its token (unique attached+verified
-  // sender, verified attached target, not self/paused). Unknown/external
-  // token-less senders still fail closed.
-  if (request.fromAgentToken === undefined || request.fromAgentToken === "") return false;
-  const statuses = registry.listStatuses();
-  const target = statuses.find((s) => s.sessionId === request.targetSessionId);
-  if (target === undefined || target.state !== "attached" || target.steeringPaused) return false;
-  if (!registry.hasVerifiedAttach(request.targetSessionId)) return false;
-  if (target.agentId !== undefined && target.agentId === request.fromAgentId) return false;
-  const senders = statuses.filter((s) => s.sessionId !== request.targetSessionId && s.state === "attached" && s.agentId === request.fromAgentId);
-  if (senders.length !== 1) return false;
-  const sender = senders[0]!;
-  if (!registry.hasVerifiedAttach(sender.sessionId)) return false;
-  const expected = registry.steeringTokenFor(sender.sessionId);
-  if (expected === undefined || expected === "") return false;
-  return tokenMatches(request.fromAgentToken, expected);
+  // F-1: no atomic snapshot => fail closed. Separate listStatuses /
+  // hasVerifiedAttach / steeringTokenFor reads would reintroduce the TOCTOU
+  // window (freshness/token changing between reads) the snapshot path
+  // exists to remove, so a registry without steeringSenderSnapshot never
+  // authenticates — even for a unique verified sender presenting its token.
+  return false;
 }
 
 export function createProductionVerifySteeringSender(

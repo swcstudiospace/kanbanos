@@ -473,19 +473,21 @@ export function resolveEffectiveMcpConfiguration(input: {
       if (Array.isArray(value)) {
         const out: unknown[] = [];
         let changed = false;
+        let lost = false;
         for (const item of value) {
           const r = scrubValue(item, seen, inCredentialMap);
-          if (!r.keep) { changed = true; continue; }
+          if (!r.keep) { changed = true; lost = true; continue; }
           // F-21: [name, value] tuple pairs scrubbed to fewer elements (value
           // leaf dropped inside) must drop whole, not push a malformed
           // single-element tuple to the client.
-          if (Array.isArray(item) && item.length >= 2 && typeof item[0] === "string" && Array.isArray(r.value) && r.value.length < item.length) { changed = true; continue; }
+          if (Array.isArray(item) && item.length >= 2 && typeof item[0] === "string" && Array.isArray(r.value) && r.value.length < item.length) { changed = true; lost = true; continue; }
           // headers/env pair whose value leaf was scrubbed: drop the pair.
-          if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && ((("name" in (item as Record<string, unknown>)) || ("key" in (item as Record<string, unknown>))) && (("value" in (item as Record<string, unknown>)) || ("val" in (item as Record<string, unknown>)))) || (r.lost && r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))))) { changed = true; continue; }
+          if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && ((("name" in (item as Record<string, unknown>)) || ("key" in (item as Record<string, unknown>))) && (("value" in (item as Record<string, unknown>)) || ("val" in (item as Record<string, unknown>)))) || (r.lost && r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))))) { changed = true; lost = true; continue; }
           out.push(r.value);
           changed ||= r.changed;
+          lost ||= r.lost;
         }
-        return { keep: true, value: changed ? out : value, changed, lost: false };
+        return { keep: true, value: changed ? out : value, changed, lost };
       }
       const proto = Object.getPrototypeOf(value);
       if (proto !== Object.prototype && proto !== null) {
