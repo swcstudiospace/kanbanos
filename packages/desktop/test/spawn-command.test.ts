@@ -1470,17 +1470,22 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // F-15 (review): resolver refusals are not resurrected at the
     // runCommand layer — untrusted absolute .exe/.cmd and bare names
     // without a trusted where candidate throw `refusing`.
-    expect(() => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never)).toThrow(
-      /refusing/,
-    );
-    expect(() => runCommand("C:\\Tools\\evil.cmd", [], { env: {} } as never)).toThrow(
-      /refusing/,
-    );
-    expect(() => runCommand("kanbanos-missing-probe-xyz", [], { env: {} } as never)).toThrow(
-      /refusing/,
-    );
-    for (const bad of [".\\tools\\run.cmd"]) {
-      expect(() => runCommand(bad, [], { env: {} } as never)).toThrow(/refusing/);
+    // F-13 (review): stripped-env legacy contract restored at runCommand —
+    // failure is the spawn itself (ENOENT/exit), never a trust refusal.
+    for (const cmd of [
+      "C:\\Tools\\node.exe",
+      "C:\\Tools\\evil.cmd",
+      "kanbanos-missing-probe-xyz",
+      ".\\tools\\run.cmd",
+    ]) {
+      let msg = "";
+      try {
+        runCommand(cmd, [], { env: {} } as never);
+      } catch (e) {
+        msg = String((e as Error)?.message ?? e);
+      }
+      expect(msg, cmd).not.toMatch(/refusing/);
+      expect(msg, cmd).not.toBe("");
     }
   });
   it("F-12: runCommand bare generic fallback does not PATH-spawn when where.exe found only untrusted candidates (win32)", () => {
@@ -1550,11 +1555,12 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
         "/usr/local/bin/node",
       ),
     ).toBeNull();
-    // F-13 (review): runCommand on win32 must refuse an untrusted absolute
-    // generic .exe instead of resurrecting it as an unchecked direct spawn.
+    // F-13 (review): stripped-env runCommand restores the legacy direct
+    // spawn for a caller-named absolute generic .exe — failure is the
+    // spawn (ENOENT), never a trust refusal.
     if (process.platform === "win32") {
       expect(() => runCommand("C:\\Temp\\evil\\node.exe", [], { env: {} } as never)).toThrow(
-        /refusing/,
+        /ENOENT|failed with code/,
       );
     }
   });

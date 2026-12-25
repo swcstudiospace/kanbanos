@@ -521,11 +521,22 @@ try {
   // is rejected instead of being masked as 200 + latest-gh.yml body.
   const ghLocalPath = (u) => u.includes('api.github.com') ? '/__api__-gh' : u.includes('.AppImage') ? '/KanbanOS-3.19.9.AppImage' : /\/latest[^/]*\.yml$/.test(u) ? '/latest-gh.yml' : null;
   const ghExecutor = Object.create(ghOrigExecutor ?? {});
-  ghExecutor.request = (options) => new Promise((resolveReq, rejectReq) => {
+  // F-15 (review): deep credential scan like the download leg — reject any
+  // Authorization key at any depth, any credential-named header under any
+  // name (api-key/token/secret/cookie/...), and any Bearer-valued header,
+  // before anything is forwarded to the loopback fixture.
+  const findCredential = (v, seen = new Set()) => { if (!v || typeof v !== 'object' || seen.has(v)) return false; seen.add(v); return Object.entries(v).some(([k, val]) => { const lk = k.toLowerCase(); if (lk === 'authorization' || /(^|[-_])(auth|api[-_]?key|token|secret|credential|cookie|password)([-_]|$)/.test(lk) || lk.includes('apitoken') || lk.includes('access-token') || lk.includes('accesstoken')) return true; if (typeof val === 'string' && /^Bearer\s+/i.test(val.trim())) return true; return findCredential(val, seen); }); };
+  // F-16 (review): serialize check/download wire use on one lock — during a
+  // download ghOrigExecutor.request is patched to the impl below, and a
+  // concurrent checkForUpdates request must queue behind the patch/restore
+  // instead of interleaving and being misrecorded. Download-internal calls
+  // (patch active) bypass the lock to avoid self-deadlock.
+  let ghWireLock = Promise.resolve(); let ghPatchDepth = 0;
+  const withGhWireLock = async (fn) => { const prev = ghWireLock; let release; ghWireLock = new Promise((r) => { release = r; }); await prev; try { return await fn(); } finally { release(); } };
+  const ghRequestImpl = (options) => new Promise((resolveReq, rejectReq) => {
     const rawUrl = String(options?.href ?? options?.url ?? ((options?.host ?? '') + (options?.path ?? '')) ?? '');
     ghRequests.push({ url: rawUrl, headers: { ...(options?.headers ?? {}) } });
-    // F-13 (round-4): never forward a credential to the loopback fixture — recorded above, reject loud so the leg fails instead of leaking it onward.
-    if (Object.keys(options?.headers ?? {}).some((k) => k.toLowerCase() === 'authorization')) { rejectReq(new Error('credential header rejected at packaged GitHub wire executor (request leg)')); return; }
+    if (findCredential(options?.headers ?? {}) || findCredential(options ?? {})) { rejectReq(new Error('credential header rejected at packaged GitHub wire executor (request leg)')); return; }
     // F-13: route to the distinct-version (3.19.9) endpoints so this leg
     // cannot reuse the 3.19.1 package cached by earlier legs.
     const localPath = ghLocalPath(rawUrl);
@@ -536,6 +547,7 @@ try {
     const req = httpGet(feedUrl.replace(/\/$/, '') + localPath, { headers: options?.headers ?? {} }, (resp) => { const sc = resp.statusCode ?? 0; if (sc >= 400) { resp.resume(); rejectReq(new Error(`fixture ${localPath} responded ${sc} for ${rawUrl}`)); return; } resolveReq(resp); });
     req.on('error', rejectReq);
   });
+  ghExecutor.request = (options) => (ghPatchDepth > 0 ? ghRequestImpl(options) : withGhWireLock(() => ghRequestImpl(options)));
   if (typeof ghOrigExecutor?.download === 'function') {
     ghExecutor.download = async (url, destination, downloadOptions) => {
       const rawUrl = String(url?.href ?? url ?? '');
@@ -546,7 +558,7 @@ try {
       // executor runs (it may mutate options/add headers internally;
       // internal request() calls also record via ghExecutor.request).
       const collectHeaders = (opts) => ({ ...(opts?.headers ?? {}), ...(opts?.requestHeaders ?? {}), ...(opts?.headersList ?? {}) });
-      const findAuthKey = (v, seen = new Set()) => { if (!v || typeof v !== 'object' || seen.has(v)) return false; seen.add(v); return Object.entries(v).some(([k, val]) => k.toLowerCase() === 'authorization' || findAuthKey(val, seen)); };
+      const findAuthKey = (v) => findCredential(v);
       const snapshotOpts = (v, seen = new Map()) => { if (v === null || typeof v !== 'object') return typeof v === 'function' ? '[function]' : v; if (seen.has(v)) return '[cycle]'; const out = {}; seen.set(v, out); for (const k of Object.keys(v)) out[k] = snapshotOpts(v[k], seen); return out; };
       const liveHeadersNow = () => ({ ...(autoUpdater.requestHeaders ?? {}), ...(ghOrigExecutor.requestHeaders ?? {}), ...collectHeaders(downloadOptions) });
       const hasAuth = (h) => Object.keys(h).some((k) => k.toLowerCase() === 'authorization');
@@ -565,9 +577,10 @@ try {
       const ghPrevLock = ghDownloadLock;
       let releaseGhLock; ghDownloadLock = new Promise((r) => { releaseGhLock = r; });
       await ghPrevLock;
+      const prevWireLock = ghWireLock; let releaseWireLock; ghWireLock = new Promise((r) => { releaseWireLock = r; }); await prevWireLock;
       const prevRequest = ghOrigExecutor.request;
       try {
-        ghOrigExecutor.request = ghExecutor.request;
+        ghOrigExecutor.request = ghExecutor.request; ghPatchDepth += 1;
         const dlResult = await ghOrigExecutor.download(new URL(feedUrl.replace(/\/$/, '') + localPath), destination, downloadOptions);
         // F-16: do NOT refresh from live autoUpdater.requestHeaders (may
         // have been restored to the pre-leg copy by an earlier finally,
@@ -576,7 +589,7 @@ try {
         recorded.downloadOptions = snapshotOpts(downloadOptions ?? null);
         if (hasAuth(recorded.headers) || findAuthKey(downloadOptions)) throw new Error('credential header rejected at packaged GitHub wire executor (download leg, post-call)');
         return dlResult;
-      } finally { try { ghOrigExecutor.request = prevRequest; } catch {} releaseGhLock(); }
+      } finally { try { ghOrigExecutor.request = prevRequest; } catch {} ghPatchDepth -= 1; releaseWireLock(); releaseGhLock(); }
     };
   }
   autoUpdater.httpExecutor = ghExecutor;

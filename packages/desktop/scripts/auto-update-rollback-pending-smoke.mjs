@@ -138,16 +138,14 @@ ipcMain.handle = (channel, handler) => { handlers.set(channel, handler); origina
 // 等状态连续 1500ms 不变，视为在途的检查/下载结果处理都已收口。
 // 产品不暴露「检查收口」信号，这里用状态稳定代替固定延时点击。
 async function settleStartupCheck(predicate) {
-  // F-20 (review): signature is updater state + finished responses +
-  // in-flight count only. requests/wireHeaders/tokenCalls are appended
-  // by this harness/server on every request settle is waiting for, so
-  // including them reset the 1500ms window on harness-observed traffic
-  // even when updater state was quiescent (deadline spins). The held-
-  // manifest early-click path relies on the constant in-flight count;
-  // predicate() still observes request counts. lastResponseFinishedAt
-  // stays out (responsesFinished counts its finishes); the separate
-  // finish-fresh gate below requires a full window since last finish.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + serverInFlight;
+  // F-17 (review): signature includes requests/wireHeaders/tokenCalls —
+  // a late resolver call with no state change and no finished response
+  // must reset the stability clock, otherwise the monotonic
+  // () => requests.length >= 1 predicate (true forever after first
+  // request) lets phase A snapshot tokenCalls vacuously after two
+  // windows. lastResponseFinishedAt stays out (responsesFinished counts
+  // its finishes); the finish-fresh gate requires a full window since it.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + serverInFlight + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0);
   let last = null;
   const deadline = Date.now() + 15000;
   // F-17 (this round): evaluate signature/predicate ONCE per iteration and

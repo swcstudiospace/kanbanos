@@ -9,11 +9,19 @@ const windowsShellCommandNames = new Set(["npm", "pnpm"]);
 const windowsShellToolExePattern = /(?:^|[\\/])(?:npm|pnpm)\.exe$/i;
 
 export function resolveSpawnRuntimeOptions(command, platform = process.platform) {
+  // F-14 (review): fail closed on non-strings at this entry point (like the
+  // quote helpers) — RegExp.test/String() would otherwise coerce
+  // null/numbers/objects and make inconsistent shell decisions.
+  if (typeof command !== "string") {
+    throw new TypeError(
+      `refusing non-string spawn command of type ${typeof command}: ${String(command)}`,
+    );
+  }
   if (
     platform === "win32" &&
     (windowsShellCommandPattern.test(command) ||
       windowsShellToolExePattern.test(command) ||
-      windowsShellCommandNames.has(String(command).toLowerCase()))
+      windowsShellCommandNames.has(command.toLowerCase()))
   ) {
     return {
       // Windows runner 上 bare `pnpm` / `npm` 实际也是通过 cmd shim 提供。
@@ -1790,13 +1798,39 @@ function resolveWindowsSpawnForRunCommand(command, options) {
         if (fb) return { shell: fb, command: quoteWindowsShellCommand(vetted) };
       }
     }
-    // F-15 (review): no resurrection of resolver refusals — clean
-    // absolute non-tool .exe, absolute .cmd/.bat under fallback-or-
-    // shell:true, and bare names PATH-spawning without a trusted
-    // where.exe all negated the trusted-root/realpath checks above
-    // (e.g. C:\Tools\evil\node.exe, planted earlier-PATH binaries).
-    // The only rescue is the vetted-ComSpec path handled above.
-    void clean; void isTool; void absolute;
+    // F-13 (review): restore the pre-trust legacy contract at the
+    // runCommand layer for legitimate spawns the resolver now refuses
+    // whenever no corroborated SystemRoot pair / trusted where.exe
+    // candidate exists (common stripped CI envs), instead of breaking
+    // existing callers that were never migrated to allowCallerNamedPath:
+    // - absolute/relative non-tool .exe: caller named the concrete file;
+    //   direct spawn involves no PATH search and no shell interpretation.
+    // - absolute/relative non-tool .cmd/.bat: legacy shell spawn, quoted
+    //   (the vetted-ComSpec rescue above still wins when it applies).
+    // - bare generic names (git/node/7z, extensionless or .exe): legacy
+    //   PATH direct spawn ONLY when no trusted where.exe exists at all;
+    //   when a corroborated where.exe exists, a refusal means candidates
+    //   were untrusted and stays fail-closed (planted earlier-PATH).
+    // Tool basenames (pnpm/npm), paired-%/trailing-dot spellings, bare
+    // .cmd/.bat, UNC/rooted-relative and extension tricks stay refused.
+    if (clean && !isTool && typeof command === "string") {
+      const isRooted = /^[a-zA-Z]:/.test(command) || /^[\\/]/.test(command);
+      const hasSeparator = /[\\/]/.test(command);
+      const relativePath = hasSeparator && !isRooted;
+      if (/\.exe$/i.test(command) && (absolute || relativePath))
+        return { shell: undefined, command, direct: true };
+      if (/\.(cmd|bat)$/i.test(command) && (absolute || relativePath))
+        return { shell: true, command: quoteWindowsShellCommand(command) };
+      if (
+        !hasSeparator &&
+        /^[a-z0-9_+][a-z0-9_+-]*(?:\.exe)?$/i.test(command)
+      ) {
+        const hasTrustedWhere =
+          trustedWindowsWhereExePath(env, (p) => realpathSync(p)) ??
+          fallbackWindowsWhereExePath(env, (p) => realpathSync(p));
+        if (!hasTrustedWhere) return { shell: undefined, command, direct: true };
+      }
+    }
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32
