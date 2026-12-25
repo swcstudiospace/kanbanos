@@ -136,26 +136,13 @@ const hasWindowsShellExpansion = (value) => {
       // F-12 (review): a digit before the opener confers no exemption —
       // `100%PATH: =%` / `100%PATH:\=%` are genuine expansions cmd.exe
       // performs, so digit-prefixed pairs refuse like any other pair.
-      // F-13/F-14 (this round): NO %20 carve-out for paired forms — a lone
-      // unpaired %20 passes, but any paired inner (a%20b%20c -> "20b",
-      // %200%, %20a%) rejects under the all-digit/digit+letter rules below.
-      // F-20 (review): paired %20 URL escapes (a%20b%20c, %200%) are legitimate
-      // percent-encodings on the non-batch cmd /c path, not %2 positionals —
-      // inners starting "20" pass the digit rules below.
-      if (inner !== "" && !inner.startsWith("20") && /^[0-9]+$/.test(inner)) return true;
-      // F-11 (review): digit-start paired inners with a letter (%12foo%)
-      // are %1-style positional expansions, not benign literals; only the
-      // %20 URL-escape carve-out (inner starting "20") still passes.
-      // F-15 (review round-4): %20 URL-escape carve-out promised above but
-      // never implemented — a%20b%20c (inner "20b") is two legitimate %20
-      // escapes, not a %1 positional. Inners starting "20" pass this rule
-      // (all-digit inners like %200% still reject above; %12foo% rejects).
-      // F-18: no %20 carve-out for paired forms — on the .cmd-shim batch
-      // path cmd.exe expands %2 in a%20b%20c, so a paired digit-start
-      // inner rejects everywhere (per-arg and joined line alike); a lone
-      // unpaired %20 (no second %) still passes above.
-      if (inner !== "" && !inner.startsWith("20") && /^[0-9]+[A-Za-z_]/.test(inner))
-        return true;
+      // F-14: NO %20 carve-out for paired forms — a lone unpaired %20
+      // passes, but any paired inner (a%20b%20c -> "20b", %200%, %20a%)
+      // rejects under the all-digit/digit+letter rules below, per-arg
+      // and on the joined line (cmd.exe expands %2 on the .cmd-shim
+      // batch path).
+      if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
+      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner)) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -1729,27 +1716,9 @@ function resolveWindowsSpawnForRunCommand(command, options) {
         if (fb) return { shell: fb, command: quoteWindowsShellCommand(vetted) };
       }
     }
-    // F-19 (review): restore pre-trust runCommand contract for caller-named
-    // concrete paths and bare generic tools — previous callers
-    // (runCommand('git'), runCommand('C:\\Tools\\node.exe'),
-    // runCommand('.\\node_modules\\.bin\\tsc.exe/.cmd')) worked without
-    // migrating to allowCallerNamedPath/trusted roots. Direct .exe involves
-    // no shell/cwd search for absolute-or-relative concrete spellings;
-    // bare generic names take the legacy PATH direct contract (no shell).
-    // Tool basenames, paired-%, trailing-dot, rooted/UNC, temp-segment
-    // absolute, and bare .cmd/.bat stay fail-closed above/below.
-    const isBareGeneric =
-      typeof command === "string" && /^[a-z0-9_+][a-z0-9_+-]*(\.exe)?$/i.test(command);
-    const isConcreteExe =
-      !isTool && /\.exe$/i.test(command) && /[\\/]/.test(command);
-    const segs = typeof command === "string" ? command.split(/[\\/]/).map((s) => s.toLowerCase()) : [];
-    const inTemp = segs.includes("temp") || segs.includes("tmp");
-    if (clean && !isTool && !inTemp && isBareGeneric) return { shell: undefined, command, direct: true };
-    if (clean && !isTool && !inTemp && isConcreteExe) return { shell: undefined, command, direct: true };
-    if (clean && !isTool && !inTemp && /\.(cmd|bat)$/i.test(command) && /[\\/]/.test(command) && !/^[a-zA-Z]:/.test(command) && !/^[\\/]/.test(command)) {
-      const fb2 = trustedWindowsComSpecPath(env, (p) => realpathSync(p)) ?? fallbackWindowsComSpecPath(env, (p) => realpathSync(p));
-      if (fb2) return { shell: fb2, command: quoteWindowsShellCommand(command) };
-    }
+    // F-13: no legacy rescue — bare generic names and concrete (absolute
+    // or relative) .exe/.cmd paths refused above stay refused; they run
+    // only via a trusted candidate or explicit allowCallerNamedPath.
     void absolute;
     throw error;
   }

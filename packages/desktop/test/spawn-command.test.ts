@@ -202,9 +202,10 @@ describe("Windows shell command quoting", () => {
     // SystemRoot) does not corroborate a system root — fail closed.
     expect(trustedWindowsComSpecPath({ windir: "C:\\Windows" }, (p: string) => p)).toBeNull();
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
-    // F-15 (round-4): each lone %20 passes per-arg and on the joined line (one contract; inner starts "20").
+    // F-14: a lone unpaired %20 passes per-arg; two %20 args pair on the
+    // joined line (inner "20a https://x/") and reject like paired forms.
     expect(quoteArgsForWindowsShell(["https://x/%20a"])).toEqual(["https://x/%20a"]);
-    expect(quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toEqual(["https://x/%20a", "https://x/%20b"]);
+    expect(() => quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toThrow();
     // F-13 (review): %0 batch script-name positional forms reject.
     for (const bad of ["%0", "%0foo%", "%0%"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
