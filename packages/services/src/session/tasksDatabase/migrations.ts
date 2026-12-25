@@ -137,6 +137,17 @@ const definitions = [
       BEGIN SELECT RAISE(ABORT, 'task.permanently-deleted'); END;
     `),
   },
+  {
+    id: "0008_off_peak_dispatch_retry",
+    touchedTables: ["off_peak_tasks"],
+    checksumInput: ["off-peak-dispatch-retry-v1"],
+    // attempt_count 此后表示"连续派发失败次数"，旧的累计值必须清零，否则升级后首次失败即被挂起。
+    apply: (db: DatabaseSync) =>
+      db.exec(`
+      ALTER TABLE off_peak_tasks ADD COLUMN retry_at INTEGER;
+      UPDATE off_peak_tasks SET attempt_count = 0;
+    `),
+  },
 ] as const;
 
 export type TasksDatabaseMigrationScope = "base" | "controller-remote" | "source-server";
