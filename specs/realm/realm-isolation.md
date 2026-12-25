@@ -63,7 +63,8 @@ per `AGENTS.md` ("spec first").
   `workspaceIdentity?.trim() || workspacePath` (the `AGENTS.md` identity key rule),
   session id, and workspace path.
 - Lease truth: the injected `LeaseStore` (`src/lease.ts`); one row per live Realm, owned by
-  the Window Host (pid + start time), renewed every 30 s, expired after 90 s.
+  the Window Host (pid + start time), renewed every 30 s, expired after 90 s. A row whose
+  worktree GC retained stays as a **held** row (`heldAt`) with no live Realm.
 - Daemon lifecycle truth: the Realm daemon itself, read through `RealmCliClient.status()`.
   KanbanOS session state (below) is a projection, never a second writer.
 
@@ -99,10 +100,13 @@ Daemon-state projection (`mapDaemonState`): `connecting → provisioning`,
 - **No `down` at app quit** (per `specs/five-tools-boot-runtime.md`); reconciliation happens at next boot.
 - **Boot reconcile + GC** (`planReconciliation`, pure): fresh lease → keep (adopt after an
   idempotent `up`); expired lease + terminal session → `down` the Realm, remove the
-  worktree unless the user kept it, drop the lease; expired lease + non-terminal session →
-  `down` the Realm and drop the lease but **retain** the worktree (unmerged work is never
-  deleted by GC); a worktree directory with no lease row is an orphan → removed. GC never
-  touches the user's own workspace tree, only `<workspace>.kanbanos-worktrees/*` siblings.
+  worktree and drop the lease; expired lease + non-terminal session, or a worktree the user
+  kept → `down` the Realm, **retain** the worktree and hold the row (`heldAt`) instead of
+  dropping it (unmerged work is never deleted by GC); a held row is not downed or removed
+  again. A resumed or ended session is written without `heldAt`, and a heartbeat newer than
+  `heldAt` supersedes it. A failed `down` leaves the row unheld for the next pass. A worktree
+  directory with no lease row is an orphan → removed. GC never touches the user's own
+  workspace tree, only `<workspace>.kanbanos-worktrees/*` siblings.
 
 ## Ports (seam S1)
 
