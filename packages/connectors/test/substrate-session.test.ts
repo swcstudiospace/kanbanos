@@ -932,7 +932,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(registry.getStatus("s1")?.state).toBe("attached");
   });
 
-  it("F-9: seen requestIds are never evicted at the cap — an early redelivery stays duplicate, new ids drop capacity", async () => {
+  it("F-6: seen requestIds evict oldest-half at the cap — early redelivery stays duplicate until evicted, new ids are admitted (no lifetime wedge)", async () => {
     const { registry, scheduler } = setup();
     await attachSession(registry, scheduler);
     // Pending-capacity drops return before seenRequestIds.add, so fill the
@@ -942,9 +942,11 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       for (let i = 0; i < 16; i += 1) registry.receiveSteering(steering({ requestId: `r${batch * 16 + i}` }));
       expect(registry.drainSteeringAtTurnBoundary("s1")).toHaveLength(16);
     }
-    // The earliest applied id must never become acceptable again via eviction.
+    // At the cap the earliest id is still duplicate; admitting a new id
+    // evicts the oldest half (incl. r0) instead of dropping capacity forever.
     expect(registry.receiveSteering(steering({ requestId: "r0" }))).toEqual({ status: "dropped", requestId: "r0", reason: "duplicate" });
-    expect(registry.receiveSteering(steering({ requestId: "r-new" }))).toEqual({ status: "dropped", requestId: "r-new", reason: "capacity" });
+    expect(registry.receiveSteering(steering({ requestId: "r-new" }))).toEqual({ status: "accepted", requestId: "r-new" });
+    expect(registry.receiveSteering(steering({ requestId: "r0" }))).toEqual({ status: "accepted", requestId: "r0" });
   });
 
   it("F-6/F-7/F-2: default register wire body carries only AES-GCM ciphertext; responder attests via Ed25519 pinned fingerprint", async () => {

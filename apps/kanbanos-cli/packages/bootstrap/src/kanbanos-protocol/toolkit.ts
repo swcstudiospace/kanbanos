@@ -2,7 +2,7 @@
 // 工具 id 就是内置 connector id，状态唯一来源是 ConnectorBootHandle 的快照；这里只做映射与严格校验，
 // 不持有状态、不持久化（持久化归 Host 偏好，Host 启动时用 toolkit/toggle 重放）。
 import { isProvablyLiveSubstrateMcpEntry, SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
-import { isSubstrateBearerEntry, urlTargetsLoopback7410 } from "@kanbanos/shared/substrate-mcp-entry";
+import { entryUrls, isSubstrateBearerEntry, urlTargets7410, urlTargetsLoopback7410 } from "@kanbanos/shared/substrate-mcp-entry";
 import {
   kanbanosProtocolErrorCodes,
   kanbanosSteeringPauseParamsSchema,
@@ -226,9 +226,23 @@ export function hasLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveE
  * them as provably live, or it throws on every attempt forever. */
 export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveEnv): boolean {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return false;
-  return Object.values(live as Record<string, unknown>).some(
-    (entry) => isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv),
-  );
+  return Object.values(live as Record<string, unknown>).some((entry) => {
+    if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
+    // F-2: any-host 7410 (e.g. attacker.example:7410) is built-in for the
+    // trusted path — canonical removal treats it as such because the host
+    // may resolve to loopback, so a surviving direct-7410 entry of any
+    // spelling must fail trusted verification. URL-less projections are
+    // unaffected (no URL proves nothing, F-30 above); terminal statuses
+    // prove unreachable, as in isProvablyLiveSubstrateMcpEntry.
+    try {
+      if (typeof entry === "string") return urlTargets7410(entry.replace(/\u0000/g, ""));
+      if (entry === null || typeof entry !== "object") return false;
+      const rec = entry as Record<string, unknown>;
+      const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
+      if (status !== undefined && status !== "connected" && status !== "connecting") return false;
+      return entryUrls(rec).some(urlTargets7410);
+    } catch { return true; } // F-39: unreadable entry fail-closes to still-live
+  });
 }
 
 export async function toggleToolkitTool(

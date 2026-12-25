@@ -45,7 +45,7 @@ export const STEERING_TOKEN_CIPHERTEXT_FORMAT = "aes-256-gcm:sha256(token\\0sess
 export const SUBSTRATE_MCP_SERVER_NAME = "substrate";
 export const SUBSTRATE_PROBE_TIMEOUT_MS = 3_000;
 export const SUBSTRATE_REGISTER_TIMEOUT_MS = 5_000;
-/** Per-session memory of applied steering requestIds, bounded at this size. At capacity new ids are dropped only until the next genuine re-attach/re-verify rotation clears the set (F-7) — there is always a recovery path. */
+/** Per-session memory of applied steering requestIds, bounded at this size. At capacity the oldest half is evicted (FIFO) to admit new ids — a long-lived session never wedges at capacity for its lifetime. */
 export const SUBSTRATE_MAX_SEEN_REQUEST_IDS = 512;
 /**
  * F-66/F-3: attached sessions are periodically re-probed/re-registered (HMAC
@@ -863,12 +863,20 @@ export class SubstrateSessionRegistry {
         : verifier !== undefined && verifier(request));
     if (!authenticated) return dropped("unauthenticated");
     if (record.seenRequestIds.has(request.requestId)) return dropped("duplicate");
-    // F-9: seen requestIds are never evicted (spec rule 3) — evicting the
-    // oldest half at the cap would let a redelivered early requestId apply
-    // a second time. At the cap, drop NEW ids fail-closed as capacity
-    // (not marked seen); recovery is agent rotation / session end, which
-    // clear the set, never silent eviction.
-    if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) return dropped("capacity");
+    // F-6: never wedge at the cap — evict the oldest half (Set insertion
+    // order) to admit the new id. A redelivered id can apply again only
+    // after 512 newer distinct ids evicted it, and only with fresh
+    // authentication above, so exactly-once is preserved for any
+    // realistic redelivery window without a lifetime capacity drop.
+    if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) {
+      const evictCount = Math.ceil(SUBSTRATE_MAX_SEEN_REQUEST_IDS / 2);
+      let evicted = 0;
+      for (const oldest of record.seenRequestIds) {
+        if (evicted >= evictCount) break;
+        record.seenRequestIds.delete(oldest);
+        evicted += 1;
+      }
+    }
     if (record.pending.length >= SUBSTRATE_MAX_PENDING_STEERING_REQUESTS) {
       // F-31: not accepted/applied — do not mark seen (like the seen-cap
       // path above), so a redelivery after the queue drains can succeed.

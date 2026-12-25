@@ -251,7 +251,7 @@ function isSubstrateBearer(
   };
   return visit(entry, new Set(), false);
 }
-function urlTargets7410(url: string): boolean {
+export function urlTargets7410(url: string): boolean {
   try {
     const parsed = new URL(url);
     return parsed.port === "7410";

@@ -464,6 +464,23 @@ export function resolveEffectiveMcpConfiguration(input: {
       // yield a token on later client access, so they also drop (F-11).
       const hasProtoAccessor = (v: object): boolean => { let p = Object.getPrototypeOf(v); while (p !== null && p !== Object.prototype && p !== Function.prototype) { if (Reflect.ownKeys(p).some((k) => { const d = Object.getOwnPropertyDescriptor(p, k); return d !== undefined && !("value" in d); })) return true; p = Object.getPrototypeOf(p); } return false; };
       if (hasProtoAccessor(value) || containsTokenReference(value, new Set())) return { keep: false, changed: true, lost: true };
+      // F-5: walk fn.prototype's chain (not just the static chain above):
+      // an inherited prototype getter invoked on constructed instances
+      // (simulated here with the prototype object as receiver, mirroring
+      // the non-plain instance branch) yielding a token reference drops.
+      const protoObj = (value as { prototype?: unknown }).prototype;
+      if (protoObj !== null && typeof protoObj === "object") {
+        for (let p: object | null = protoObj; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+          for (const k of Reflect.ownKeys(p)) {
+            if (k === "constructor") continue;
+            const d = Object.getOwnPropertyDescriptor(p, k);
+            if (d === undefined || "value" in d || typeof d.get !== "function") continue;
+            let gv: unknown;
+            try { gv = d.get.call(protoObj); } catch { continue; }
+            if (containsTokenReference(gv, new Set())) return { keep: false, changed: true, lost: true };
+          }
+        }
+      }
       return { keep: true, value, changed: false, lost: false };
     }
     // F-1: a cycle back-edge must not return the original (unscrubbed) ancestor — dropping it fail-closed prevents a token reachable via the cycle from surviving into the cloned snapshot.

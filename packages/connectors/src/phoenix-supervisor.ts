@@ -1031,6 +1031,9 @@ export class PhoenixSupervisor {
     const pinnedChildPid = expectedChild.pid;
     let childStartTime = pinnedChildPid !== undefined ? procStatUncached(pinnedChildPid)?.startTime : undefined;
     if (childStartTime === "") childStartTime = undefined;
+    const PID_VERIFY_CACHE_TTL_MS = 1_000; // F-4: bound non-Linux spawnSync re-verification (kill(pid,0) still runs per check)
+    let lastPinnedVerifyAt = 0;
+    let lastPinnedVerifyOk = false;
     const pidAlive = (): boolean => {
       const pid = expectedChild.pid;
       if (pid === undefined) return false;
@@ -1049,11 +1052,15 @@ export class PhoenixSupervisor {
         childStartTime = pinnedAt.startTime;
         return true;
       }
-      // F-5: re-verify the pinned start time on every check — kill(pid,0)
-      // alone passes a pid-reusing squatter (previously this branch
-      // returned true blindly once pinned).
+      // F-4: cache the pinned start-time verification for a bounded TTL —
+      // kill(pid,0) above still runs per check, but polling must not spawn
+      // ps/powershell per check. Re-verify at most once per TTL window.
+      const nowMs = Date.now();
+      if (lastPinnedVerifyOk && nowMs - lastPinnedVerifyAt < PID_VERIFY_CACHE_TTL_MS) return true;
       const now = procStatUncached(pid);
-      return now !== null && !now.state.startsWith("Z") && now.startTime !== "" && now.startTime === childStartTime;
+      lastPinnedVerifyAt = nowMs;
+      lastPinnedVerifyOk = now !== null && !now.state.startsWith("Z") && now.startTime !== "" && now.startTime === childStartTime;
+      return lastPinnedVerifyOk;
     };
     const childSendable = (): boolean => childStillOurs() && pidAlive();
     try {

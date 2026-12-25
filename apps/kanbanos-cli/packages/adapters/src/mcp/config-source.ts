@@ -484,16 +484,19 @@ function createConfigView(
   let joinPasses = 0;
   let joinPassGen = -1;
   const notifyListeners = () => {
+    const passGen = notifyGen; // F-3: stamp with the generation captured at pass start, never the mutable notifyGen read after callbacks
     notifying = true;
     try {
-    for (const [listener, seenGen] of Array.from(listeners)) {
-      if (seenGen >= notifyGen) continue;
+    for (const [listener] of Array.from(listeners)) {
+      const seenGen = listeners.get(listener); // F-3: re-check current membership/stamp — an earlier callback may have unsubscribed this listener
+      if (seenGen === undefined || seenGen >= passGen) continue;
       try {
         listener();
       } catch {
         continue;
       }
-      if (listeners.has(listener)) listeners.set(listener, notifyGen);
+      const curGen = listeners.get(listener);
+      if (curGen !== undefined && curGen < passGen) listeners.set(listener, passGen);
     }
     } catch { /* loop errors isolated per-listener above */ }
     // F-8: keep notifying=true until the join re-queue decision is made, so

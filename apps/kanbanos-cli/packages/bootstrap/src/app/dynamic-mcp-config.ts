@@ -315,18 +315,19 @@ export async function createAppMcpConfigurationSource(input: {
       // values (union, matching resolveEffectiveMcpConfiguration) plus the
       // alias names holding either — a rotation in either channel must not
       // serve the cached result, and neither value may be dropped by `??`.
-      // F-4: a supplied host env is authoritative — never merge/resurrect
-      // process.env tokens or aliases the host channel omitted.
+      // F-1: the bearer scrub in resolveEffectiveMcpConfiguration unions
+      // the authoritative channel with process.env (token value + alias
+      // names from both), so the memo key must cover BOTH channels — a
+      // process.env-only rotation must not hit the cached snapshot.
       const substrateEnvMap = options.env ?? process.env;
-      const substrateTokenValues = [...new Set([substrateEnvMap["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
-      const substrateAliasNames = Object.entries(substrateEnvMap)
+      const substrateTokenValues = [...new Set([substrateEnvMap["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
+      const substrateAliasNames = [...new Set([...Object.entries(substrateEnvMap), ...Object.entries(process.env)]
         .filter(([, v]) => v !== undefined && substrateTokenValues.includes(v))
-        .map(([k]) => k)
-        .toSorted();
+        .map(([k]) => k))].toSorted();
       // F-7: hash credential values — the raw key is retained long-lived in
       // prepareCache, so it must never embed raw secrets (rotation still
       // changes the hash and invalidates).
-      const substrateKey = createHash("sha256").update(JSON.stringify([substrateTokenValues, substrateAliasNames, Object.entries(substrateEnvMap).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex"); // F-4/F-7/F-17: ALL entries of the authoritative env channel (host env when supplied, else process.env)
+      const substrateKey = createHash("sha256").update(JSON.stringify([substrateTokenValues, substrateAliasNames, Object.entries(substrateEnvMap).sort(([a], [b]) => (a < b ? -1 : 1)), Object.entries(process.env).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex"); // F-1/F-7: ALL entries of both scrub channels (authoritative + process.env)
       const computerUse = input.runtimeFeatures?.computerUse === true;
       const explicit = options.runtimeConfig?.mcp;
       // F-5: key every input by content (mcpConfigKey recomputed per read),
@@ -413,9 +414,9 @@ export async function createAppMcpConfigurationSource(input: {
           : options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === undefined
             ? undefined
             : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
-      const tokenValues = [...new Set([(options.env ?? process.env)["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted(); // F-4: host env authoritative when supplied
+      const tokenValues = [...new Set([(options.env ?? process.env)["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted(); // F-1: revision covers both scrub channels (authoritative + process.env), deduped by reference
       const envParts: string[] = [];
-      for (const src of [options.env ?? process.env]) {
+      for (const src of [...new Set([options.env ?? process.env, process.env])]) {
         if (!src) continue;
         for (const [k, v] of Object.entries(src)) {
           if (v !== undefined) envParts.push(`${k}=${createHash("sha256").update(v).digest("hex")}`); // F-4: every env entry (incl. FINGERPRINT/non-credential aliases); F-7: hashed values only
