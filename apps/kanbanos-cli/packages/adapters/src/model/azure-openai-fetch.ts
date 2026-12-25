@@ -263,17 +263,17 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
       if ("encrypted_content" in entry) { delete entry["encrypted_content"]; changed = true; }
       continue;
     }
-    if (entry["role"] !== "assistant") continue;
+    if (entry["role"] !== "assistant" && entry["type"] !== "refusal") continue;
     for (const key of ["text", "refusal", "reasoning", "reasoning_content", "thinking"]) {
       if (typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
     }
-    if (Array.isArray(entry["annotations"])) {
+    if ("annotations" in entry || "citations" in entry) {
       const blankTop = (value: unknown): void => {
         if (Array.isArray(value)) { for (let i = 0; i < value.length; i += 1) { if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; } } else blankTop(value[i]); } return; }
         if (typeof value !== "object" || value === null) return;
         for (const [k, v] of Object.entries(value as Record<string, unknown>)) { if (k === "type") continue; if (typeof v === "string") { if (v !== "") (value as Record<string, unknown>)[k] = ""; changed = true; } else blankTop(v); }
       };
-      blankTop(entry["annotations"]);
+      for (const nestedKey of ["annotations", "citations"]) { if (typeof entry[nestedKey] === "string") { if (entry[nestedKey] !== "") { entry[nestedKey] = ""; changed = true; } } else blankTop(entry[nestedKey]); }
     }
     if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; }
     else if (Array.isArray(entry["content"])) {
@@ -305,8 +305,12 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
         // F-32: refusal is an assistant-text channel (like reasoning channels):
         // blank it so forged loopback refusal text is not replayed as trusted.
         if (piece["type"] === "refusal" && typeof piece["refusal"] === "string" && piece["refusal"] !== "") { piece["refusal"] = ""; changed = true; }
-        if (Array.isArray(piece["annotations"])) {
-          for (const annotation of piece["annotations"]) blankAnnotationStrings(annotation);
+        for (const nestedKey of ["annotations", "citations"]) {
+          if (!(nestedKey in piece)) continue;
+          const nested = piece[nestedKey];
+          if (typeof nested === "string") { if (nested !== "") { piece[nestedKey] = ""; changed = true; } continue; }
+          if (Array.isArray(nested)) { for (const annotation of nested) blankAnnotationStrings(annotation); }
+          else blankAnnotationStrings(nested);
         }
       }
     }

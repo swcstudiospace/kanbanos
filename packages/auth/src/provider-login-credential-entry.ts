@@ -484,12 +484,8 @@ export function credentialEntryResult(
   // callers still receive the same Promise<CredentialEntryResult>.
   // Validation failures surface as a rejected Promise (awaiting callers
   // observe the same AuthError).
-  try {
-    const result = credentialEntryResultSync(flow, nowMs);
-    return Object.assign(Promise.resolve(result), result);
-  } catch (error) {
-    return Promise.reject(error);
-  }
+  const result = credentialEntryResultSync(flow, nowMs);
+  return Object.assign(Promise.resolve(result), result);
 }
 
 /** Engine session record for a credential-entry login (structural SessionBase fields + flow). */

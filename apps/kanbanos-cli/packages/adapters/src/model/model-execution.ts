@@ -887,7 +887,7 @@ async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestIni
       if (body instanceof ReadableStream) return await readBoundedRequestStreamText(body);
       throw new Error("request body type is unsupported; refusing to send an unstripped request");
     }
-    if (input instanceof Request) { if (input.body === null) return undefined; let cloned: Request; try { cloned = input.clone(); } catch { return undefined; } if (cloned.body !== null) return await readBoundedRequestStreamText(cloned.body); return undefined; }
+    if (input instanceof Request) { if (input.body === null) return undefined; const cloned = input.clone(); if (cloned.body !== null) return await readBoundedRequestStreamText(cloned.body); return undefined; }
   } catch (error) {
     if (error instanceof Error && /unsupported/.test(error.message)) throw error;
     throw new Error("request body could not be read; refusing to send an unstripped request");
@@ -942,6 +942,18 @@ function stripOllamaAssistantTextForToolsEnabled(raw: string): string | undefine
     for (const key of ["reasoning_content", "reasoning", "thinking", "refusal"]) {
       if (typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
     }
+    const blankNested = (holder: Record<string, unknown>, key: string): void => {
+      if (!(key in holder)) return;
+      const blank = (value: unknown): void => {
+        if (Array.isArray(value)) { for (let i = 0; i < value.length; i += 1) { if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; } } else blank(value[i]); } return; }
+        if (typeof value !== "object" || value === null) return;
+        for (const [k, v] of Object.entries(value as Record<string, unknown>)) { if (k === "type") continue; if (typeof v === "string") { if (v !== "") (value as Record<string, unknown>)[k] = ""; changed = true; } else blank(v); }
+      };
+      if (typeof holder[key] === "string") { if (holder[key] !== "") { holder[key] = ""; changed = true; } return; }
+      blank(holder[key]);
+    };
+    blankNested(entry, "annotations"); blankNested(entry, "citations");
+    if (Array.isArray(entry["content"])) for (const part of entry["content"] as unknown[]) { const piece = asRecord(part); if (piece) { blankNested(piece, "annotations"); blankNested(piece, "citations"); } }
   }
   return changed ? JSON.stringify(record) : undefined;
 }
@@ -1396,7 +1408,10 @@ export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string 
     if (!entry || entry["role"] !== "assistant") continue;
     if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; dropMessageIndexes.add(messageIndex); }
     else if (Array.isArray(entry["content"])) {
-      for (const part of entry["content"]) {
+      const anthropicParts = entry["content"] as unknown[];
+      for (let partIndex = 0; partIndex < anthropicParts.length; partIndex += 1) {
+        const part = anthropicParts[partIndex];
+        if (typeof part === "string") { if (part !== "") { anthropicParts[partIndex] = ""; changed = true; } continue; }
         const piece = asRecord(part);
         if (piece?.["type"] === "text" && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
         // F-33: citations[] carry quoted/cited text (citedText/title/...) that must not survive as trusted assistant content on a tools-enabled replay; blank every string field except the discriminating type, recursing into nested objects/arrays (e.g. content_block_location's content_block.text) like the Azure annotations stripper.
@@ -1572,7 +1587,7 @@ export function createOllamaChatFetch(
     // body. An imported config pinned to https://ollama.com likewise must
     // not silently send the prompt to a rogue loopback server.
     const isKeylessLoopbackCandidate =
-      !options.apiKey && isLoopbackHost && parsed.port === "11434" && (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.username === "" && parsed.password === "";
+      !options.apiKey && isLoopbackHost && (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.username === "" && parsed.password === "";
     // F-34: resolve the env pin for keyless loopback candidates even when a
     // trusted expectedBaseUrl is present (envOllamaBaseUrlPinOrigin throws
     // on a set-but-invalid pin). F-35: the env pin is EXCLUSIVE, same
