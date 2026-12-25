@@ -161,7 +161,13 @@ const hasWindowsShellExpansion = (value) => {
       // F-16: digit+letter inner rejects only when the closer is not
       // itself the opener of a %HH URL percent-encoding (e.g. the
       // second %20 in a%20b%20c); a lone paired %20a% still rejects.
-      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner) && !/^[0-9][0-9]/.test(value.slice(close + 1, close + 3))) return true;
+      // F-16 (review): a digit+letter pair is two %HH URL escapes only when
+      // BOTH the opener and the closer open a %HH encoding
+      // (%20a%20b%20c: every pair's opener+closer are %HH) — check the
+      // opener side too, not only the closer's following chars, so the
+      // last pair in a %HH sequence passes regardless of what follows it.
+      // A lone paired %20a% (closer opens no %HH) still rejects.
+      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner) && !(/^[0-9][0-9]/.test(value.slice(i + 1, i + 3)) && /^[0-9][0-9]/.test(value.slice(close + 1, close + 3)))) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -189,7 +195,7 @@ function throwIfLegacyEnvExpansionOptIn(options, values = []) {
   // F-25 (review): benign callers passing the legacy opt-in no longer
   // hard-fail — the BREAKING throw fires only when a value actually
   // carries a paired expansion the opt-in purported to allow.
-  if ((options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) && values.some((v) => typeof v === "string" && hasWindowsShellExpansion(v))) {
+  if (options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) {
     throw new Error(
       "BREAKING CHANGE: the legacy allowWindowsEnvExpansion/allowEnvExpansionChars opt-in is removed and confers nothing — paired %VAR%/!VAR! cmd.exe expansion is refused; percent-encode literals (%20 passes), resolve the value in Node, or spawn the executable directly without a shell",
     );
@@ -1844,17 +1850,15 @@ function resolveWindowsSpawnForRunCommand(command, options) {
         if (fb) return { shell: fb, command: quoteWindowsShellCommand(vetted) };
       }
     }
-    // F-22 (review): restore the legacy direct-spawn contract at the
-    // runCommand layer for non-shell executables existing callers
-    // PATH/absolute-spawned before trust resolution (bare git/node/7z/
-    // python/gh and absolute generic .exe). Direct spawn involves no
-    // shell/cwd shim search; bare/absolute .cmd/.bat shell code, tool
-    // basenames, relative and %-paired spellings stay fail-closed.
-    if (clean && !isTool && !/\.(cmd|bat)$/i.test(command) && (/^[a-zA-Z]:[\\/]/.test(command) || !/[\\/]/.test(command)) && !options.allowCallerNamedPath === false) {
-      return { shell: undefined, command, direct: true };
-    }
-    // F-14: no unconditional resurrection — a refusal without the
-    // explicit allowCallerNamedPath opt-in above propagates.
+    // F-13/F-14 (review): NO legacy resurrection — a resolver refusal for
+    // an absolute/bare non-tool .exe or extensionless spelling propagates
+    // unchanged. Resurrecting {direct:true, command: raw spelling} here
+    // spawned a planted PATH/cwd binary unchecked and, under
+    // allowCallerNamedPath, used the raw spelling instead of the
+    // resolver-vetted effective path. The resolver's own
+    // allowCallerNamedPath branches (realpath-pinned) are the only
+    // caller-named path; `!options.allowCallerNamedPath === false`
+    // precedence trickery is gone with this block.
     // F-13 (review): no other legacy resurrection — every other refusal
     // propagates. Re-spawning the refused spelling here (direct .exe,
     // shell:true .cmd/.bat, or bare PATH spawn) would defeat the

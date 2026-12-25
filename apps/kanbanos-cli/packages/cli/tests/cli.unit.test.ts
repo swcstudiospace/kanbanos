@@ -1362,11 +1362,15 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     get(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop);
       // F-20 (round-4): passive inspection keys (util.inspect/assert/React probe these string keys) never record — only application-member accesses do.
-      // F-27 (review): 'then'/'constructor' are application-relevant
-      // (awaiting the app, instanceof probes) — record them, still
-      // returning undefined so the dummy stays non-thenable.
-      if (prop === "then" || prop === "constructor") { recordAccess(prop); return undefined; }
-      if (prop === "prototype" || prop === "toJSON" || prop === "inspect" || prop === "$$typeof" || prop === "_owner" || prop === "nodeType") return undefined;
+      // F-27 (review): 'then' is application-relevant (awaiting the app)
+      // — record it, still returning undefined so the dummy stays
+      // non-thenable.
+      // F-22 (review): 'constructor' is passive inspection (assert/
+      // util.inspect formatting probes it) — recording it polluted
+      // unexpectedAccesses and failed deepEqual([]) spuriously on
+      // assertion-failure formatting paths, masking the real regression.
+      if (prop === "then") { recordAccess(prop); return undefined; }
+      if (prop === "constructor" || prop === "prototype" || prop === "toJSON" || prop === "inspect" || prop === "$$typeof" || prop === "_owner" || prop === "nodeType") return undefined;
       if (typeof prop === "symbol") {
         // F-27 (review): record non-well-known symbol accesses; only
         // passive inspection symbols (util.inspect/assert machinery)

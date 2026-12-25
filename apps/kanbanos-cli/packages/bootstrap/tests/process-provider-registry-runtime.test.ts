@@ -208,8 +208,13 @@ describe("process provider registry runtime", () => {
         polledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         polledAccountMismatch = next.account.basedOnKanbanOSBuiltinRevision !== next.config.kanbanosBuiltinRevision;
         const parsed = parseBuiltinRevision(next.config.kanbanosBuiltinRevision);
+        // F-21 (review): an unparseable revision on a single poll is NOT
+        // immediately fatal — a mid-republish snapshot can transiently
+        // carry a partial/empty revision, so shape failure consumes the
+        // waitFor retry budget (and the final catch-up window) like any
+        // stale revision; only a caught-up account mismatch is fatal here.
         polledFatalKind =
-          parsed === null ? "shape" : polledAccountMismatch && parsed === String(expectedRevision) ? "mismatch" : null;
+          parsed === null ? null : polledAccountMismatch && parsed === String(expectedRevision) ? "mismatch" : null;
         expect(parsed).toBe(String(expectedRevision));
         expect(polledAccountMismatch).toBe(false);
       };

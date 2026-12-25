@@ -1,5 +1,7 @@
-// Packaged-path source-text gate (supplementary only, chained as the
-// first leg of the headline/:generic commands): asserts the packaged
+// Packaged-path source-text gate (supplementary only, chained LAST in
+// the headline/:generic commands after the executed behavioral legs;
+// its PASS is never the headline evidence — the behavioral legs are):
+// asserts the packaged
 // GitHub provider construction in autoUpdater.ts cannot receive
 // credentials or a caller-supplied feed, that packaged startup config
 // ignores argv/env/deep-link feed overrides, and that the win32 NSIS

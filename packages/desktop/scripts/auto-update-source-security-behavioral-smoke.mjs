@@ -51,9 +51,14 @@ import { _electron } from "playwright-core";
   const legs = [legOccurrences > 1];
   if (legs.some(Boolean)) { console.error("FAIL auto-update-source-security-behavioral-smoke: conflicting/duplicate platform flags"); process.exit(1); }
 }
+// F-18 (review): never push leg flags onto process.argv AFTER the
+// duplicate/conflict guard above has run — a pushed flag evades the
+// guard's count and the later --*-if-* SKIP checks. Record the implied
+// leg in a local instead; variant detection below reads it directly.
+let platformVariant = null;
 if (process.argv.includes("--platform-leg-if-capable") && !process.argv.includes("--platform-leg")) {
-  if (process.platform === "linux") process.argv.push("--appimage");
-  else if (process.platform === "win32") process.argv.push("--nsis");
+  if (process.platform === "linux") platformVariant = "appimage";
+  else if (process.platform === "win32") platformVariant = "nsis";
   else {
     // F-13: conditional leg — off linux/win32 this host has no
     // AppImage/NSIS leg, so SKIP loudly (exit 0, no platform evidence)
@@ -65,8 +70,8 @@ if (process.argv.includes("--platform-leg-if-capable") && !process.argv.includes
   }
 }
 if (process.argv.includes("--platform-leg")) {
-  if (process.platform === "linux") process.argv.push("--appimage");
-  else if (process.platform === "win32") process.argv.push("--nsis");
+  if (process.platform === "linux") platformVariant = "appimage";
+  else if (process.platform === "win32") platformVariant = "nsis";
   else {
     // F-14/F-15: standalone --platform-leg fails loud (exit 1)
     // off-platform. The headline command chains --platform-leg-if-capable
@@ -80,12 +85,12 @@ if (process.argv.includes("--platform-leg")) {
     process.exit(1);
   }
 }
-const variant =
-  process.argv.includes("--nsis") || process.argv.includes("--nsis-if-windows")
+const variant = platformVariant ??
+  (process.argv.includes("--nsis") || process.argv.includes("--nsis-if-windows")
     ? "nsis"
     : process.argv.includes("--appimage") || process.argv.includes("--appimage-if-linux")
       ? "appimage"
-      : "default";
+      : "default");
 // F-11/F-12 (this round): the headline gate
 // (test:auto-update-source-security-smoke) runs the source check +
 // this default generic leg + --platform-leg-if-capable; only its :generic alias

@@ -66,7 +66,13 @@ const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
 // (that would defeat resolveTrustedWindowsSystemRoot's refusal to
 // invent a root and bless a planted canonical-shaped tree on a
 // writable non-system C:). Vet only under the real env.
-const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, process.env, realpathSync);
+// F-20 (review): the pre-spawn re-vet and the runCommand resolver re-vet
+// must accept the same well-known fallback candidate vetted above, or a
+// stripped-env build finds csc.exe here and then refuses it at spawn.
+const isTrustedCscCandidate = (p) =>
+  trustedWindowsRoot || (typeof p === "string" && /^c:\\windows\\microsoft\.net\\framework64?\\v4\.0\.30319\\csc\.exe$/i.test(p.replace(/\//g, "\\")))
+    ? isTrustedWindowsCscCandidate(p, trustedWindowsRoot ? process.env : { SystemRoot: "C:\\Windows", SystemDrive: "C:" }, realpathSync)
+    : null;
 // F-16/F-13/F-14: derive the canonical candidates from the corroborated
 // system root/drive instead of hardcoding C:, so a D:\Windows system
 // drive works — but only once that root corroborates the drive.
@@ -85,6 +91,13 @@ const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, process.env
 // F-13: no corroborated root trusts no candidate — fallbackWindowsCscPath
 // no longer fabricates a synthetic corroborated env, so no fallback
 // candidate list exists here.
+// F-20 (review): stripped SystemRoot/SystemDrive/windir envs (common in
+// CI/minimal shells) must not hard-fail the build — fall back to the
+// well-known C:\Windows Framework csc.exe candidates, still vetted by
+// isTrustedWindowsCscCandidate (realpath equality with the canonical
+// location + lstat/reparse checks) under the canonical well-known root.
+// Only these two fixed paths are candidates; no env-named path is trusted
+// without a corroborated root.
 const cscCandidates = trustedWindowsRoot
   ? [
       process.env.KANBANOS_CSC_PATH,
@@ -93,7 +106,14 @@ const cscCandidates = trustedWindowsRoot
     ]
       .map((candidate) => isTrustedCscCandidate(candidate))
       .filter(Boolean)
-  : [];
+  : [
+      "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
+      "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe",
+    ]
+      .map((candidate) =>
+        isTrustedWindowsCscCandidate(candidate, { SystemRoot: "C:\\Windows", SystemDrive: "C:" }, realpathSync),
+      )
+      .filter(Boolean);
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
 if (targetArch === "arm64" && !process.env.KANBANOS_CSC_PATH) {
   throw new Error(
