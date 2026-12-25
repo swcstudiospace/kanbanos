@@ -2866,3 +2866,32 @@ exceptions:
     rule: max-file-lines
     paths: [apps/kanbanos-cli/packages/adapters/src/mcp/config-source.ts]
     reason: MCP 配置来源解析是单一 owner（文件/环境/动态配置多来源合并与优先级共享解析状态），机械拆分会切断来源优先级逻辑；803 行由本例外接管，后续新增逻辑优先放入同目录 sibling 模块。
+  - id: steering-auth-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/steering-auth.ts]
+    reason: Steering 发件人验签/允许列表纯函数模块，与同目录 kanbanos-protocol 处理器同范围，仅由其调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (SPE-52303, PR #107)。
+  - id: substrate-mcp-entry-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [packages/shared/src/substrate-mcp-entry.ts]
+    reason: Substrate MCP entry 形状与构建（供 connectors 与 bootstrap 共享），纯类型/构造模块；不新增 owner、协议或模块边界，shared 整体仍未受管，接管整个 shared 模块不在本次范围内 (PR #107)。
+  - id: continuum-phase-state-machine-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths:
+      [
+        apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/continuum/phase-state.machine.mjs,
+      ]
+    reason: Continuum 阶段状态机与同目录 session-store repositories 同范围，仅由其调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (batch merge PR #124/#126/#127)。
+  - id: dwf-continuum-adapter-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths:
+      [
+        apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts,
+      ]
+    reason: DWF continuum 适配层与同目录 session-store repositories 同范围；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (batch merge PR #124/#126/#127)。
+  - id: dwf-continuum-scenario-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths:
+      [
+        apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-scenario.ts,
+      ]
+    reason: DWF continuum 场景定义与同目录 session-store repositories 同范围；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (batch merge PR #124/#126/#127)。
