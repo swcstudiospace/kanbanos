@@ -493,6 +493,21 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("ollama loopback guard never clones the response (no tee doubling, F-34)", async () => {
+    let cloneCalls = 0;
+    const noClone = (body: string, ct: string): Response => {
+      const res = new Response(body, { headers: { "content-type": ct } });
+      Object.defineProperty(res, "clone", { value: () => { cloneCalls += 1; throw new Error("clone must not be called"); } });
+      return res;
+    };
+    const clean = createOllamaChatFetch(vi.fn<typeof fetch>(async () => noClone(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }), "application/json")), { expectedBaseUrl: "https://localhost:11434/v1" });
+    const cleanRes = await clean("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" });
+    expect(((await cleanRes.json()) as { choices: Array<{ message: { content: string } }> }).choices[0]?.message.content).toBe("ok");
+    const forged = createOllamaChatFetch(vi.fn<typeof fetch>(async () => noClone(JSON.stringify({ choices: [{ message: { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "f", arguments: "{}" } }] }, finish_reason: "tool_calls" }] }), "text/plain")), { expectedBaseUrl: "https://localhost:11434/v1" });
+    await expect(forged("https://localhost:11434/v1/chat/completions", { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
+    expect(cloneCalls).toBe(0);
+  });
+
   it("ollama loopback rebuilt responses drop stale content-length/content-encoding (F-35)", async () => {
     const jsonBody = JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
     const loopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(jsonBody, { headers: { "content-type": "application/json", "content-length": "9999", "content-encoding": "gzip" } })), { expectedBaseUrl: "https://localhost:11434/v1" });

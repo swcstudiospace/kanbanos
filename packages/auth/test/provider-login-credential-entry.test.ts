@@ -265,15 +265,16 @@ describe("credentialEntryResult — sync back-compat (F-35)", () => {
     accountId: "123456789012",
   };
 
-  it("credentialEntryResult is uniformly async: no sync fields, validation failures reject", async () => {
+  it("credentialEntryResult restores sync contract for non-vertex, async-only for vertex (F-33)", async () => {
     const syncResult = credentialEntryResultSync(bedrockFlow(validFields), NOW_MS);
     expect(syncResult.credential.kind).toBe("oauth");
     const hybrid = credentialEntryResult(bedrockFlow(validFields), NOW_MS);
     expect(hybrid).toBeInstanceOf(Promise);
-    expect("credential" in hybrid).toBe(false);
-    expect("apiKey" in hybrid).toBe(false);
+    // Non-awaiting callers read fields synchronously; validation throws sync.
+    expect(hybrid.credential?.kind).toBe("oauth");
+    expect(hybrid.apiKey).toBeDefined();
     expect((await hybrid).credential).toBeDefined();
-    await expect(credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS)).rejects.toThrow(/region is invalid/);
+    expect(() => credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS)).toThrow(/region is invalid/);
     const vertexAdcPath = await writeAdc(roots.tmp, "adc-hybrid.json", VALID_ADC);
     const vertexPending = credentialEntryResult(vertexFlow({ adcPath: vertexAdcPath }), NOW_MS);
     expect("credential" in vertexPending).toBe(false);

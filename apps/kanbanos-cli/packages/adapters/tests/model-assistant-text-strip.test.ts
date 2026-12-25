@@ -825,6 +825,17 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(calls).toBe(1);
   });
 
+  it("strip fetch: explicit string body with urlencoded/other non-text content-type fails closed (F-32)", async () => {
+    let calls = 0;
+    const underlying = async () => { calls += 1; return Response.json({}); };
+    const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
+    const forgedJson = JSON.stringify({ messages: [{ role: "assistant", content: POISON }] });
+    await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: forgedJson })).rejects.toThrow(/refusing to send an unstripped/);
+    await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: `messages=${encodeURIComponent(forgedJson)}` })).rejects.toThrow(/refusing to send an unstripped/);
+    await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/graphql" }, body: forgedJson })).rejects.toThrow(/refusing to send an unstripped/);
+    expect(calls).toBe(0);
+  });
+
   it("destination pin: http loopback admitted only via exact env pin (F-32)", async () => {
     const underlying = async () => Response.json({ ok: true });
     const previous = process.env["KANBANOS_ANTHROPIC_BASE_URL"];

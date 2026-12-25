@@ -462,27 +462,24 @@ export async function credentialEntryResultAsync(
   };
 }
 
-/** F-35 back-compat entry point: the declared return type is a plain
- * Promise<CredentialEntryResult> — google-vertex (async fs) returns the
- * bare credentialEntryResultAsync promise with no synchronous
- * credential/apiKey fields, so claiming `& CredentialEntryResult` was
- * false for it and a non-awaiting caller would read undefined fields
- * (plus an unhandled rejection on validation failure). Every caller
- * must await. At runtime non-vertex providers still resolve
- * synchronously via credentialEntryResultSync and carry the result
- * fields on the returned Promise (Object.assign below), and their
- * validation failures still throw synchronously; do not rely on those
- * synchronous fields through this declared type — await instead, or
- * call credentialEntryResultAsync / credentialEntryResultSync
- * explicitly. */
+/** F-33 back-compat entry point restoring the pre-PR synchronous
+ * contract for every provider credentialEntryResultSync handles:
+ * non-vertex callers get the result synchronously (validation failures
+ * throw synchronously, and the returned Promise additionally carries
+ * credential/apiKey fields), so existing non-awaiting callers keep
+ * working. Only google-vertex (async ADC fs validation) returns a bare
+ * Promise with no synchronous fields — hence Partial<...> here; its
+ * callers must await (credentialEntryResultAsync). New callers should
+ * prefer credentialEntryResultAsync, or credentialEntryResultSync for
+ * provably non-vertex flows. */
 export function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
   nowMs: number,
-): Promise<CredentialEntryResult> {
-  // Uniform async contract: always a rejected Promise on validation
-  // failure and never synchronous credential/apiKey fields, so non-awaiting
-  // callers cannot silently read undefined (google-vertex) or miss a sync
-  // throw. Synchronous callers must use credentialEntryResultSync.
+): Promise<CredentialEntryResult> & Partial<CredentialEntryResult> {
+  if (flow.providerId !== "google-vertex") {
+    const result = credentialEntryResultSync(flow, nowMs);
+    return Object.assign(Promise.resolve(result), result);
+  }
   return credentialEntryResultAsync(flow, nowMs);
 }
 

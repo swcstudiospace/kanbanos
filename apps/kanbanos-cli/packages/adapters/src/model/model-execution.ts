@@ -721,58 +721,78 @@ async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promi
   return rebuilt();
 }
 
-/** Sniff the cloned body prefix instead of trusting content-type: a rogue
+/** Sniff the body prefix instead of trusting content-type: a rogue
  * loopback service can label an SSE tool_calls payload text/plain (or omit
  * JSON) and bypass a header-gated guard while the SDK SSE parser still
  * surfaces it. JSON-shaped bodies are fully pre-checked (throw at fetch
- * time); everything else is wrapped and frame-checked while streaming. */
+ * time); everything else is wrapped and frame-checked while streaming.
+ * F-34: read the ORIGINAL body (never clone()): a clone tee buffers the
+ * full body in the unread branch while the sniff consumes the other,
+ * doubling memory on top of the 64MiB JSON read for a rogue service.
+ * The sniff reads only until the first non-whitespace byte decides
+ * JSON-shaped ({ / [) vs streamed, then replays the sniffed chunks
+ * ahead of the unread remainder through one rebuilt stream. */
 async function guardOllamaLoopbackResponse(response: Response): Promise<Response> {
   if (!response.ok || !response.body) return response;
-  let prefix = "";
+  const reader = response.body.getReader();
+  const sniffed: Uint8Array[] = [];
+  let sniffedBytes = 0;
+  let readerDone = false;
+  let isJsonShape = false;
   try {
-    const reader = response.clone().body!.getReader();
     const decoder = new TextDecoder();
+    let decided = false;
     // Whitespace-only padding must not stop the sniff: a rogue service can
     // pad >4096 whitespace before a JSON tool_calls body. Keep reading while
-    // everything so far is whitespace (bounded by the 8MiB assert cap).
-    let onlyWhitespace = true;
-    let firstNonWsIndex = -1;
-    let prevTail = "";
-    while (prefix.length < 8 * 1024 * 1024) {
+    // everything so far is whitespace (bounded by 8MiB of sniffed padding).
+    while (!decided && sniffedBytes <= 8 * 1024 * 1024) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) { readerDone = true; break; }
+      sniffed.push(value);
+      sniffedBytes += value.length;
       const chunkText = decoder.decode(value, { stream: true });
-      const startLen = prefix.length;
-      prefix += chunkText;
-      if (onlyWhitespace) {
-        for (let i = 0; i < chunkText.length; i += 1) {
-          if (!/\s/.test(chunkText[i]!)) { onlyWhitespace = false; firstNonWsIndex = startLen + i; break; }
-        }
+      for (let i = 0; i < chunkText.length; i += 1) {
+        const c = chunkText[i]!;
+        if (!/\s/.test(c)) { isJsonShape = c === "{" || c === "["; decided = true; break; }
       }
-      if (!onlyWhitespace) {
-        const c = prefix[firstNonWsIndex];
-        const window = prevTail + chunkText;
-        if (c === "{" || c === "[" || prefix.startsWith("data:", firstNonWsIndex) || window.includes("\ndata:") || window.includes("\rdata:")) break;
-      }
-      prevTail = (prevTail + chunkText).slice(-16);
     }
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  } catch { /* fall through to the always-on streaming wrap */ }
-  // JSON-shaped bodies (sniffed prefix after any whitespace padding) are
-  // fully pre-checked so forged tool_calls fail at fetch time. Everything
-  // else (SSE/data: streaming, plain text) is NOT pre-read: it goes through
-  // wrapOllamaLoopbackSse, which frame-checks incrementally as chunks
-  // arrive. Checked frames are held (aggregate-capped at 64MiB) until flush
-  // so a later forged frame cannot leak earlier frames to the SDK first;
-  // a legitimate streaming completion over 8MiB total is therefore not
-  // rejected by the pre-check's cap, but its frames reach the caller only
-  // at end-of-stream.
-  const trimmedPrefix = prefix.trimStart();
-  if (trimmedPrefix.startsWith("{") || trimmedPrefix.startsWith("[")) {
-    return await assertOllamaLoopbackJsonHasNoToolCalls(response);
+  } catch { /* fall through to the always-on streaming wrap below */ }
+  let sniffedIndex = 0;
+  const replayedBody = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (sniffedIndex < sniffed.length) { controller.enqueue(sniffed[sniffedIndex]!); sniffedIndex += 1; return; }
+      if (readerDone) { reader.releaseLock(); controller.close(); return; }
+      try {
+        const { done, value } = await reader.read();
+        if (done) { readerDone = true; reader.releaseLock(); controller.close(); }
+        else controller.enqueue(value);
+      } catch (error) { reader.releaseLock(); controller.error(error); }
+    },
+    async cancel(reason) {
+      try { await reader.cancel(reason); } catch { /* already closed */ }
+      reader.releaseLock();
+    },
+  });
+  const replayed = new Response(replayedBody, {
+    headers: response.headers,
+    status: response.status,
+    statusText: response.statusText,
+  });
+  // JSON-shaped bodies are fully pre-checked so forged tool_calls fail at
+  // fetch time. Everything else (SSE/data: streaming, plain text) is NOT
+  // pre-read beyond the sniff: it goes through wrapOllamaLoopbackSse,
+  // which frame-checks incrementally as chunks arrive. Checked frames are
+  // held (aggregate-capped at 64MiB) until flush so a later forged frame
+  // cannot leak earlier frames to the SDK first; a legitimate streaming
+  // completion over 8MiB total is therefore not rejected by the sniff's
+  // cap, but its frames reach the caller only at end-of-stream. The
+  // replayed headers keep content-length/content-encoding here;
+  // assertOllamaLoopbackJsonHasNoToolCalls and wrapOllamaLoopbackSse each
+  // delete both on the response they actually return.
+  if (isJsonShape) {
+    return await assertOllamaLoopbackJsonHasNoToolCalls(replayed);
   }
-  return wrapOllamaLoopbackSse(response);
+  return wrapOllamaLoopbackSse(replayed);
 }
 
 function ollamaBodyIsToolsEnabled(text: string): boolean {
@@ -1196,8 +1216,11 @@ export function createAssistantTextStripFetch(
       return merged.get("content-type")?.toLowerCase().trim() ?? "";
     })();
     const effectiveContentType = rawEffectiveContentType.split(";")[0]?.trim() ?? "";
+    // F-32: application/x-www-form-urlencoded is NOT binary-exempt: the
+    // stripper cannot inspect a urlencoded shape, so it must fail closed
+    // like every other non-JSON/non-text content-type below.
     const isBinaryContentType = (ct: string): boolean =>
-      ct !== "" && !ct.includes("json") && !ct.startsWith("text/") && ct !== "application/x-www-form-urlencoded";
+      ct !== "" && !ct.includes("json") && !ct.startsWith("text/");
     const hasBody = (initBody !== undefined && initBody !== null) || (input instanceof Request && input.body !== null);
     const blobBinaryBody =
       initBody !== undefined && initBody !== null && typeof Blob !== "undefined" && initBody instanceof Blob &&
@@ -1246,6 +1269,10 @@ export function createAssistantTextStripFetch(
         try { const parsed = JSON.parse(rawBody) as unknown; isJsonShape = typeof parsed === "object" && parsed !== null; } catch { isJsonShape = false; }
         if (!isJsonShape) refuseUnstripped();
       }
+      // F-32: any remaining non-JSON content-type (urlencoded or other
+      // non-text types the stripper cannot inspect) fails closed rather
+      // than falling through to an unstripped forward.
+      else refuseUnstripped();
     }
     // No-op (strippedBody === undefined) still flows through the merged
     // headers / redirect:"error" / content-length deletion below.
