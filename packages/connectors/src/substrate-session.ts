@@ -322,8 +322,8 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // hash interpretation so an operator provisioning the natural bare-hex
   // SPKI fingerprint (no `sha256:` prefix) does not fail every attestation.
   // Trust still requires the presented key's SPKI digest to equal the pin.
-  const hashPin = /^(?:sha256:)?([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
-  if (hashPin !== undefined) {
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // F-3: bare 64-hex is a raw key ONLY, never also a hash pin
+  if (hashPin !== undefined && pinned === null) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
       try {
@@ -461,7 +461,8 @@ function substrateHttpRoundTrip(
         socket === undefined ||
         socket.destroyed ||
         req.destroyed ||
-        !isLoopbackHost(socket.remoteAddress ?? "") // F-3: accept every loopback spelling assertLoopbackHttpUrl accepts (localhost/::1 may resolve to ::1); isLoopbackHost("") is false so undefined fails closed
+        !isLoopbackHost(socket.remoteAddress ?? "") || // F-3: isLoopbackHost("") is false so undefined fails closed
+        socket.remotePort !== (url.port === "" ? 80 : Number(url.port)) // F-10: peer port must equal the dialled port, even with no expectedSocket
       ) {
         fail(new SubstrateUnverifiedResponderError());
         req.destroy();
@@ -599,10 +600,11 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // after answering this bearer-bearing request, so `Connection: close` /
     // a destroyed socket must not reject an otherwise-attested response.
     // Re-attest post-POST only when the socket is still reusable.
-    if (response.socket !== undefined && !isSameSocketConnection(response.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
-    if (response.socket !== undefined && !response.socket.destroyed && !forbidsReuse(response.headers)) {
-      await verifyResponder(response.socket);
-    }
+    // F-4: agentId is trusted only after a post-POST attestation on the
+    // pinned socket; a closed/forbidding socket cannot be re-attested, so
+    // fail closed instead of trusting the response body unproved.
+    if (response.socket === undefined || response.socket.destroyed || forbidsReuse(response.headers) || !isSameSocketConnection(response.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
+    await verifyResponder(response.socket);
     return { agentId };
   } finally {
     agent.destroy();

@@ -422,7 +422,7 @@ it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is 
     enabled: true,
     servers: { custom: { type: "http" as const, headers: { "x-keep": "1" } } as never },
   });
-  expect(customUrlless.configuredServers["custom"]).toBeUndefined(); // F-3: renamed URL-less http defaults to 7410 — evicted for every name
+  expect(customUrlless.configuredServers["custom"]).toEqual({ type: "http", headers: { "x-keep": "1" } }); // F-8: renamed URL-less user entry with no substrate name/token is preserved
   // F-45: spurious `command` must not exempt an explicit-remote entry whose
   // bearer was scrubbed on the substrateEnabled-undefined path.
   const urllessCommand = resolveEffectiveMcpConfiguration({

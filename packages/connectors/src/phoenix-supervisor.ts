@@ -1137,13 +1137,13 @@ export class PhoenixSupervisor {
               childSendable()
             ) {
               const freshReusable = freshUnauthenticated.socket !== undefined && !freshUnauthenticated.socket.destroyed && !this.#forbidsReuse(freshUnauthenticated.headers);
-              // Obligation (3) permits Connection: close after every response:
-              // the fresh unauthenticated challenge above re-proved the
-              // recipient on its socket, so when that socket is not reusable
-              // send the authenticated probe on a fresh dial gated
-              // synchronously by childSendable() at send time (#probeOnce
-              // beforeSend) instead of skipping this poll forever.
-              authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshReusable ? freshUnauthenticated.socket : undefined, childSendable);
+              // F-6: the bearer may only go on the fresh-proven socket
+              // (pinned). When it is not reusable, skip this poll — a fresh
+              // dial gated only by racy pidAlive would let a squatter that
+              // binds after the child exits harvest the bearer.
+              if (freshReusable) {
+                authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshUnauthenticated.socket, childSendable);
+              }
             }
           }
           if (authenticated !== undefined && authenticated.status === 401) {

@@ -92,7 +92,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // F-9: detach from Base.prototype — every clone-time prop is already
         // shadowed above, so post-clone additions to Base.prototype must not
         // leak into the pristine restore.
-        try { Object.setPrototypeOf(wrapper["prototype"] as object, baseProto); } catch { /* keep Base chain */ } // F-5: chain wrapper.prototype to Base.prototype so restored instances stay `instanceof` the original constructor and inherit later prototype methods; clone-time props remain shadowed above
+        try { Object.setPrototypeOf(wrapper["prototype"] as object, Object.prototype); } catch { /* keep Base chain */ } // F-5: detach from live Base.prototype — parenting on it leaks post-clone additions/mutations into the pristine clone
       } catch { /* wrapper keeps Base prototype */ }
     } else {
       wrapper = function (this: unknown, ...args: unknown[]) { if (new.target) return Reflect.construct(src as unknown as new (...a: unknown[]) => object, args, new.target as unknown as new (...a: unknown[]) => object); return src.apply(this, args); } as unknown as Record<string, unknown>;
@@ -107,7 +107,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // so instances stay `instanceof` the original constructor (the cloned
         // own fields shadow, detaching caller mutation of those fields).
         const clonedProtoObj = cloneSnapshotWithFallback(protoDesc.value, seen);
-        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, protoDesc.value as object); } catch { /* keep cloned shape */ } // F-5: chain cloned prototype to the original prototype so `instanceof` the original constructor and later prototype methods survive; clone-time props remain shadowed above
+        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, Object.prototype); } catch { /* keep cloned shape */ } // F-5: detach from live original prototype (all chain props shadowed below) so post-clone mutations cannot leak in
         // F-3: shadow ancestor-prototype own props (closest wins) so later
         // grandparent mutation cannot leak through the original-prototype parent.
         try {
@@ -237,7 +237,20 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       seen.set(value, value);
       return value;
     }
-    const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+    // F-5: detached copy parented on a cloned intermediate prototype
+    // (every chain level shadowed), never the live original prototype.
+    const clonedProto: Record<string, unknown> = {};
+    for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+      for (const k of Reflect.ownKeys(p)) {
+        if (k === "constructor" || Object.getOwnPropertyDescriptor(clonedProto, k) !== undefined) continue;
+        const d = Object.getOwnPropertyDescriptor(p, k); if (d === undefined) continue;
+        try {
+          if (!("value" in d)) Object.defineProperty(clonedProto, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true });
+          else Object.defineProperty(clonedProto, k, { value: cloneSnapshotWithFallback(d.value, seen), writable: true, enumerable: d.enumerable, configurable: true });
+        } catch { /* keep cloned-proto shape for this key */ }
+      }
+    }
+    const detached: Record<string, unknown> = Object.create(clonedProto) as Record<string, unknown>;
     seen.set(value, detached);
     for (const k of Reflect.ownKeys(value)) {
       // F-6: symbol-keyed state is copied, not silently dropped
@@ -575,7 +588,7 @@ function createConfigView(
           // mutation — require fingerprint stability too. F-19: record
           // the raw snapshot on this path when unset (restore paths keep
           // lastRawSnapshot pointing at prepare's mutated object).
-          const fpOk = currentFingerprint === null || deepFingerprint(current) === currentFingerprint;
+          const fpOk = currentFingerprint !== null && deepFingerprint(current) === currentFingerprint; // F-7: null baseline never proves unchanged — fall through to full refresh
           if (k === currentKey && fpOk) { if (lastRawSnapshot === undefined) lastRawSnapshot = current; return current; }
         }
       }

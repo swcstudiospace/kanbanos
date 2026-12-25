@@ -362,8 +362,8 @@ export async function createAppMcpConfigurationSource(input: {
       // further fingerprint/key walk would re-read their getters and could
       // describe a different snapshot than resolveEffective reads below.
       // Bypass the memo (keys null) without re-reading fields after snapshot.
-      const serversKey = hasNonPlainInput ? null : identityMemoKey(serversInput, servers) ?? safeKey(serversInput);
-      const pluginServersKey = hasNonPlainInput ? null : identityMemoKey(pluginServersInput, pluginServers) ?? safeKey(pluginServersInput);
+      const serversKey = hasNonPlainInput ? null : identityMemoKey(serversInput, servers); // F-11: unkeyable (symbol/non-enumerable/accessor) bypasses memo — JSON safeKey fallback is blind to such mutation
+      const pluginServersKey = hasNonPlainInput ? null : identityMemoKey(pluginServersInput, pluginServers);
       const explicitKey = hasNonPlainInput ? null : safeKey(explicitInput);
       const builtInKey = hasNonPlainInput ? null : safeKey(builtInInput);
       const memoBypass = hasNonPlainInput || serversKey === null || pluginServersKey === null || explicitKey === null || builtInKey === null;
@@ -457,13 +457,13 @@ export async function createAppMcpConfigurationSource(input: {
         // revision not matching the snapshot prepare computed.
         let snap: { value: unknown; nonPlain: boolean };
         try { snap = snapshotCallerInput(v); } catch {
-          if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}`).digest("hex");
+          if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}|${Date.now()}:${Math.random()}`).digest("hex"); // F-11: unique per call — identity-only revision serves stale memo after mutation
           return createHash("sha256").update(`unkeyable|${String(v)}`).digest("hex");
         }
         if (snap.nonPlain) return createHash("sha256").update(`nonplain|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${nonPlainFp(snap.value)}`).digest("hex");
         const memo = identityMemoKey(snap.value, cacheIdentity ?? (v !== null && typeof v === "object" ? v : undefined));
         if (memo !== null) return memo;
-        if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}`).digest("hex");
+        if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}|${Date.now()}:${Math.random()}`).digest("hex"); // F-11: unique per call — identity-only revision serves stale memo after non-enumerable/symbol mutation
         let key = "";
         try { key = mcpConfigKey(snap.value); } catch { return createHash("sha256").update(`unkeyable|${String(snap.value)}`).digest("hex"); }
         return createHash("sha256").update(key).digest("hex");

@@ -415,7 +415,7 @@ export function resolveEffectiveMcpConfiguration(input: {
         try {
           if (basicTokenRef(Buffer.from(slice, "base64url").toString("utf8"))) return true;
         } catch { /* ignore */ }
-        if (off > 0) break; // offset 0 (exact run) plus one shifted retry bounds cost/false positives
+        // F-9: try every shifted offset (0..3) — a 2-3 byte prefix before the run must still decode to the token
       }
     }
     for (const match of s.matchAll(/[0-9a-fA-F]{16,}/g)) {
@@ -601,7 +601,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     // F-3: evict EVERY URL-less explicit-remote survivor regardless of
     // name/token-stripping — a renamed {type:'http'} with no bearer at all
     // still defaults to port 7410 in the client (7410 squatter risk).
-    if (stripped !== undefined && strippedUrl === undefined && remote) {
+    if (stripped !== undefined && strippedUrl === undefined && remote && (name === "substrate" || tokenStrippedNames.has(name))) { // F-8: only substrate-named or bearer-stripped survivors evict; other URL-less user entries are preserved
       delete configured[name];
     }
     } catch { delete configured[name]; } // F-7 fail-closed on throwing getters

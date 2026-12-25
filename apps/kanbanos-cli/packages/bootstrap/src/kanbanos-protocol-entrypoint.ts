@@ -2352,7 +2352,7 @@ export async function runKanbanOSProtocolAgent(
         let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
         let sessionEnv: Record<string, string | undefined> = { ...sessionEnvRaw };
         let appOptionsWithPerSessionRealmPlugin: typeof appOptions =
-          withPerSessionRealmPlugin(appOptions, realmPlugin);
+          realmPlugin !== undefined ? withPerSessionRealmPlugin(appOptions, realmPlugin) : withPerSessionRealmPlugin(appOptions, CLEAR_PER_SESSION_REALM_PLUGIN); // F-12: no startup plugin clears any stale caller plugin; per-session provisioning below overwrites when needed
         // F-4: record disable attempts BEFORE per-session provisioning, so a
         // provisioning failure (assertCleared/createRealmPlugin) cannot lose
         // the audit trail. The later block is skipped when this succeeds.
@@ -2473,7 +2473,7 @@ export async function runKanbanOSProtocolAgent(
           sessionEnv = hasPluginModeFn
             ? narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv, { resolvedMode })
             : narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv);
-          appOptionsWithPerSessionRealmPlugin = { ...appOptions, realmPlugin: perSessionRealmPlugin };
+          appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(appOptions, perSessionRealmPlugin); // F-12: via helper, never a direct spread bypassing the clear/preserve contract
         }
         let liveSessionId: string | undefined = undefined; // F-1: fail closed until createdApp.sessionId is assigned below — caller-supplied appOptions.sessionId may be remapped by createKanbanOSApp and must not report another session's verified attach
         // F-1: audit per-session Realm disable attempts (merged telemetry+caller env) via the startup plugin seam, the per-session plugin, or the warn sink when neither exists.
