@@ -65,30 +65,23 @@ async function readBodyBounded(response: Response): Promise<string> {
   return new TextDecoder().decode(merged);
 }
 
-export interface PostFormOptions {
-  readonly now: () => number;
+export interface BoundedFetchOptions {
+  /** Bound for the whole request, body read included. */
+  readonly timeoutMs: number;
   readonly signal?: AbortSignal;
-  /** Per-request timeout. Default DEFAULT_REQUEST_TIMEOUT_MS. */
-  readonly timeoutMs?: number;
-  /** Extra request headers from a provider login rule (e.g. `x-api-version`); never carries secrets. */
-  readonly headers?: Readonly<Record<string, string>>;
 }
 
 /**
- * Default bound for one form POST, body read included. It stays well under the refresh
- * lock's 30s stale window, so a hung token endpoint can never outlive the lock that
- * serialises refresh across processes.
+ * One request with a deadline that covers the response body and a body-size cap. Returns a
+ * buffered Response, so callers read it without any further network wait. Network failures and
+ * timeouts become AuthError("offline"); no cause is retained.
  */
-export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
-
-/** POSTs an urlencoded form. Network failures become AuthError("offline"); no cause is retained. */
-export async function postForm(
+export async function boundedFetch(
   fetchFn: FetchLike,
   url: string,
-  params: Readonly<Record<string, string>>,
-  options: PostFormOptions,
-): Promise<HttpResult> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  init: RequestInit,
+  options: BoundedFetchOptions,
+): Promise<Response> {
   const controller = new AbortController();
   let timedOut = false;
   let rejectDeadline: ((error: AuthError) => void) | undefined;
@@ -99,7 +92,7 @@ export async function postForm(
     timedOut = true;
     controller.abort();
     rejectDeadline?.(new AuthError("offline", "network request timed out"));
-  }, timeoutMs);
+  }, options.timeoutMs);
   timer.unref?.();
   const forwardAbort = (): void => controller.abort();
   if (options.signal?.aborted === true) {
@@ -116,19 +109,7 @@ export async function postForm(
   // refresh lock) past timeoutMs.
   let response: Response;
   try {
-    response = await Promise.race([
-      fetchFn(url, {
-        method: "POST",
-        headers: {
-          ...options.headers,
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-        },
-        body: new URLSearchParams(params).toString(),
-        signal: controller.signal,
-      }),
-      deadline,
-    ]);
+    response = await Promise.race([fetchFn(url, { ...init, signal: controller.signal }), deadline]);
   } catch {
     cleanup();
     if (timedOut) {
@@ -153,6 +134,53 @@ export async function postForm(
   } finally {
     cleanup();
   }
+  return new Response(text === "" ? null : text, {
+    status: response.status,
+    headers: response.headers,
+  });
+}
+
+export interface PostFormOptions {
+  readonly now: () => number;
+  readonly signal?: AbortSignal;
+  /** Per-request timeout. Default DEFAULT_REQUEST_TIMEOUT_MS. */
+  readonly timeoutMs?: number;
+  /** Extra request headers from a provider login rule (e.g. `x-api-version`); never carries secrets. */
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+/**
+ * Default bound for one form POST, body read included. It stays well under the refresh
+ * lock's 30s stale window, so a hung token endpoint can never outlive the lock that
+ * serialises refresh across processes.
+ */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+
+/** POSTs an urlencoded form. Network failures become AuthError("offline"); no cause is retained. */
+export async function postForm(
+  fetchFn: FetchLike,
+  url: string,
+  params: Readonly<Record<string, string>>,
+  options: PostFormOptions,
+): Promise<HttpResult> {
+  const response = await boundedFetch(
+    fetchFn,
+    url,
+    {
+      method: "POST",
+      headers: {
+        ...options.headers,
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: new URLSearchParams(params).toString(),
+    },
+    {
+      timeoutMs: options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    },
+  );
+  const text = await response.text();
   let body: unknown;
   try {
     body = text.length > 0 ? JSON.parse(text) : undefined;

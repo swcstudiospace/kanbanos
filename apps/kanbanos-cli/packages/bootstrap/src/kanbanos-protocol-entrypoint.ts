@@ -68,7 +68,11 @@ import { resolveProcessProviderEndpointRoutingPort } from "./provider-endpoint-r
 import { StartupTimer, startupNow } from "./startup-logging.js";
 import { installKanbanOSProtocolAiSdkWarningLogger } from "./kanbanos-protocol/ai-sdk-warning-logger.js";
 import { createMuseBridgePortFromEnv } from "./muse-bridge-port.js";
-import { createProviderLoginPortFromEnv, materializeLoginProvider } from "./provider-login-port.js";
+import {
+  createLoginProviderOriginsFromEnv,
+  createProviderLoginPortFromEnv,
+  materializeLoginProvider,
+} from "./provider-login-port.js";
 import {
   createOfficialCommandAuthHeadersPort,
   createOfficialMcpAuthHeadersPort,
@@ -1811,6 +1815,7 @@ export async function runKanbanOSProtocolAgent(
     );
     options.lifecycle?.signal.throwIfAborted();
     const providerConfigService = providerRegistryRuntime?.runtime.configService;
+    const loginProviderOrigins = createLoginProviderOriginsFromEnv(options.env ?? process.env);
     const providerLoginPort = await createProviderLoginPortFromEnv({
       env: options.env ?? process.env,
       ...(providerConfigService === undefined
@@ -1823,6 +1828,7 @@ export async function runKanbanOSProtocolAgent(
                 accessToken,
                 ...(entry.templateIds === undefined ? {} : { templateIds: entry.templateIds }),
                 ...(endpoint === undefined ? {} : { endpoint }),
+                origins: loginProviderOrigins,
               });
               logger.info("Provider login materialized personal providers", {
                 providerId: entry.id,
@@ -1841,6 +1847,7 @@ export async function runKanbanOSProtocolAgent(
                 providerId: "muse",
                 providerName: "Muse AI",
                 accessToken,
+                origins: loginProviderOrigins,
               });
               logger.info("Muse AI bridge connected; materialized personal providers", {
                 createdProviderIds,

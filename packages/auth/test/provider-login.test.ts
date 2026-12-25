@@ -1,5 +1,6 @@
 import { request } from "node:http";
 import { describe, expect, it } from "vitest";
+import { boundedFetch } from "#auth/oauth/http";
 import { ProviderLoginEngine } from "#auth/provider-login";
 import { normalizeSnowflakeAccountUrl } from "#auth/provider-login-snowflake";
 import type {
@@ -513,7 +514,7 @@ describe("ProviderLoginEngine — oauth-code", () => {
     const cancelling = engine.cancel(begin.loginId);
     release(jsonResponse(200, tokenBody));
     await expect(polling).resolves.toMatchObject({ status: "complete" });
-    await expect(cancelling).resolves.toBeUndefined();
+    await expect(cancelling).resolves.toBe(false);
     // The completed login is not also reported as cancelled.
     await expect(engine.poll({ loginId: begin.loginId })).resolves.toMatchObject({
       status: "complete",
@@ -585,7 +586,7 @@ describe("ProviderLoginEngine — oauth-code", () => {
     await expect(engine.poll({ loginId: "login-missing" })).rejects.toMatchObject({
       code: "protocol_error",
     });
-    await expect(engine.cancel("login-missing")).resolves.toBeUndefined();
+    await expect(engine.cancel("login-missing")).resolves.toBe(false);
   });
 });
 
@@ -1265,5 +1266,14 @@ describe("ProviderLoginEngine — credential-entry (cloudflare-ai-gateway)", () 
     ).rejects.toMatchObject({
       code: "invalid_credential",
     });
+  });
+});
+
+describe("boundedFetch", () => {
+  it("applies the deadline to a response body that never arrives", async () => {
+    const stalled = async () => new Response(new ReadableStream<Uint8Array>({}), { status: 200 });
+    await expect(
+      boundedFetch(stalled, "https://idp.test/poll", { method: "GET" }, { timeoutMs: 20 }),
+    ).rejects.toMatchObject({ code: "offline" });
   });
 });
