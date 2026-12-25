@@ -598,6 +598,13 @@ const OLLAMA_LOOPBACK_TOOL_CALL_ERROR =
 const OLLAMA_LOOPBACK_MAX_JSON_BYTES = 64 * 1024 * 1024;
 const OLLAMA_LOOPBACK_MAX_JSON_ERROR =
   "Ollama loopback JSON response exceeds the 64MiB size limit; refusing to buffer an unbounded response from the unauthenticated loopback origin";
+// F-32: bound chunk count too (same 1,000,000 as the Bedrock/Kiro frame
+// iterators) — a rogue loopback service dripping 1-byte chunks would
+// otherwise grow the chunk array to tens of millions of entries (OOM)
+// long before the byte caps above/below fire.
+const OLLAMA_LOOPBACK_MAX_CHUNKS = 1_000_000;
+const OLLAMA_LOOPBACK_MAX_CHUNKS_ERROR =
+  "Ollama loopback response exceeds the 1000000-chunk limit; refusing to buffer an unbounded chunk count from the unauthenticated loopback origin";
 // F-32: aggregate cap for held SSE frames (same 64MiB as the JSON/event-stream
 // totals) so an endless stream of clean frames cannot grow memory without limit.
 const OLLAMA_LOOPBACK_MAX_SSE_BYTES = 64 * 1024 * 1024;
@@ -677,6 +684,13 @@ async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promi
         await reader.cancel().catch(() => undefined);
         throw new Error(OLLAMA_LOOPBACK_MAX_JSON_ERROR);
       }
+      // F-32: past the chunk-count cap, cancel instead of accumulating
+      // one array entry per read chunk (1-byte drips OOM before the
+      // byte cap fires).
+      if (chunks.length >= OLLAMA_LOOPBACK_MAX_CHUNKS) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(OLLAMA_LOOPBACK_MAX_CHUNKS_ERROR);
+      }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -739,6 +753,7 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
   let sniffedBytes = 0;
   let readerDone = false;
   let isJsonShape = false;
+  let chunkLimitExceeded = false;
   try {
     const decoder = new TextDecoder();
     let decided = false;
@@ -748,6 +763,15 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
     while (!decided && sniffedBytes <= 8 * 1024 * 1024) {
       const { done, value } = await reader.read();
       if (done) { readerDone = true; break; }
+      // F-32: bound sniffed chunk count too — a 1-byte whitespace/empty
+      // drip grows the sniffed array toward the 8MiB byte cap (millions
+      // of entries) before deciding; cancel and fail closed past the cap
+      // instead of falling through to replay the accumulated chunks.
+      if (sniffed.length >= OLLAMA_LOOPBACK_MAX_CHUNKS) {
+        chunkLimitExceeded = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
       sniffed.push(value);
       sniffedBytes += value.length;
       const chunkText = decoder.decode(value, { stream: true });
@@ -759,7 +783,7 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
     // F-41: flush any partial multibyte sequence held by the streaming
     // decoder so a shape-deciding character split across the sniff
     // boundary is still classified before falling back to the SSE wrap.
-    if (!decided) {
+    if (!decided && !chunkLimitExceeded) {
       const tail = decoder.decode();
       for (let i = 0; i < tail.length; i += 1) {
         const c = tail[i]!;
@@ -767,6 +791,10 @@ async function guardOllamaLoopbackResponse(response: Response): Promise<Response
       }
     }
   } catch { /* fall through to the always-on streaming wrap below */ }
+  if (chunkLimitExceeded) {
+    try { reader.releaseLock(); } catch { /* already released */ }
+    throw new Error(OLLAMA_LOOPBACK_MAX_CHUNKS_ERROR);
+  }
   let sniffedIndex = 0;
   const replayedBody = new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -1447,7 +1475,12 @@ export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string 
         // citation-bearing parts — keeping one would replay an empty text
         // block with blanked citation fields.
         const blankedText = piece0?.["type"] === "text" && piece0["text"] === "";
-        return piece0?.["type"] !== "thinking" && piece0?.["type"] !== "redacted_thinking" && !blankedText;
+        // F-33: bare-string parts were blanked to "" above; asRecord("")
+        // is undefined so they slip past blankedText — drop them like
+        // blanked text blocks (and blanked string-content messages)
+        // instead of forwarding [""] as an empty/invalid content block.
+        const blankedString = part === "";
+        return piece0?.["type"] !== "thinking" && piece0?.["type"] !== "redacted_thinking" && !blankedText && !blankedString;
       });
       if (keptParts.length !== parts.length) { entry["content"] = keptParts; changed = true; }
       // F-34: drop an assistant message left with no content (e.g.

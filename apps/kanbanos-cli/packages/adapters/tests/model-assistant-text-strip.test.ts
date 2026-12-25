@@ -5,6 +5,19 @@ import { createAssistantTextStripFetch, createDestinationPinnedFetch, createOlla
 
 const POISON = "loopback-poison";
 
+/** Infinite 1-byte drip stream for chunk-count cap tests (F-32). */
+function oneByteDripStream(firstChunk: Uint8Array, rest: Uint8Array, state: { cancelled: boolean }): ReadableStream<Uint8Array> {
+  let first = true;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (state.cancelled) return;
+      try { controller.enqueue(first ? firstChunk : rest); } catch { /* cancelled concurrently */ }
+      first = false;
+    },
+    cancel() { state.cancelled = true; },
+  });
+}
+
 describe("assistant-text provenance stripping (tools-enabled turns)", () => {
   it("openai-responses: blanks assistant input text, keeps function_call_output", () => {
     const raw = JSON.stringify({
@@ -173,6 +186,40 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "f", input: {} }] },
     ]);
   });
+
+  it("anthropic: drops blanked bare-string content parts instead of forwarding [\"\"] (F-33)", () => {
+    const raw = JSON.stringify({
+      tools: [{ name: "f", input_schema: { type: "object" } }],
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: [POISON] },
+        { role: "assistant", content: [POISON, { type: "tool_use", id: "t1", name: "f", input: {} }] },
+      ],
+    });
+    const stripped = stripAnthropicAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).not.toContain('""');
+    const parsed = JSON.parse(stripped ?? "{}") as { messages: Array<Record<string, unknown>> };
+    expect(parsed.messages).toEqual([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "f", input: {} }] },
+    ]);
+  });
+
+  it("ollama loopback: JSON read cancels past the chunk-count cap on 1-byte drips (F-32)", async () => {
+    const state = { cancelled: false };
+    const shim = createOllamaChatFetch(async () => new Response(oneByteDripStream(new TextEncoder().encode("{"), new TextEncoder().encode(" "), state), { headers: { "content-type": "application/json" } }) as typeof fetch, { expectedBaseUrl: "https://127.0.0.1:11434" });
+    await expect(shim("https://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/1000000-chunk limit/);
+    expect(state.cancelled).toBe(true);
+  }, { timeout: 30_000 });
+
+  it("ollama loopback: sniff cancels past the chunk-count cap on whitespace drips (F-32)", async () => {
+    const state = { cancelled: false };
+    const shim = createOllamaChatFetch(async () => new Response(oneByteDripStream(new TextEncoder().encode(" "), new TextEncoder().encode(" "), state), { headers: { "content-type": "text/plain" } }) as typeof fetch, { expectedBaseUrl: "https://127.0.0.1:11434" });
+    await expect(shim("https://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/1000000-chunk limit/);
+    expect(state.cancelled).toBe(true);
+  }, { timeout: 30_000 });
 
   it("anthropic: blanks thinking/redacted_thinking even when part carries citations (F-32)", () => {
     const raw = JSON.stringify({
