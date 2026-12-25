@@ -1046,7 +1046,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     }
   });
 
-  it("F-2: register POST answered with Connection: close attaches (close after answering bearer-bearing request is conforming; agentId arrived on pinned attested socket)", async () => {
+  it("F-12: register POST answered with Connection: close does NOT attach (agentId unattested — no post-POST re-attestation possible on a destroyed socket)", async () => {
     let port = 0;
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
@@ -1084,19 +1084,19 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
         substrateUrl: () => `http://127.0.0.1:${port}/`,
       });
       await attachSession(registry, scheduler);
-      expect(registry.getStatus("s1")?.state).toBe("attached"); // F-2
+      expect(registry.getStatus("s1")?.state).toBe("needs-credentials"); // F-12: destroyed/close POST socket -> agentId unattested, fail closed (server-unverified)
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
 
-  it("F-3: bare raw-hex pin and sha256: hash pin (presented key) attach; bare pin needs no public-key header", async () => {
-    for (const mode of ["bare", "sha256"] as const) {
+  it("F-3/F-11: bare raw-hex pin, sha256: hash pin, and bare 64-hex hash pin (presented key) attach; bare raw pin needs no public-key header", async () => {
+    for (const mode of ["bare", "sha256", "barehash"] as const) {
       let port = 0;
       const { publicKey, privateKey } = generateKeyPairSync("ed25519");
       const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
       const rawHex = spki.subarray(-32).toString("hex");
-      const fingerprint = mode === "bare" ? rawHex : `sha256:${createHash("sha256").update(spki).digest("hex")}`;
+      const fingerprint = mode === "bare" ? rawHex : mode === "barehash" ? createHash("sha256").update(spki).digest("hex") : `sha256:${createHash("sha256").update(spki).digest("hex")}`; // F-11: bare hash pin = digest hex with no prefix, tried as hash binding against the presented key
       const server = createServer((req, res) => {
         const nonce = req.headers["x-kanbanos-substrate-challenge"];
         if (typeof nonce === "string") {
@@ -1109,7 +1109,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
             "x-kanbanos-substrate-actual-endpoint": expected,
             "content-type": "application/json",
           };
-          if (mode === "sha256") headers["x-kanbanos-substrate-public-key"] = spki.toString("base64url"); // hash pin binds presented key; bare raw pin verifies directly without it
+          if (mode !== "bare") headers["x-kanbanos-substrate-public-key"] = spki.toString("base64url"); // F-11: hash pins (sha256:-prefixed and bare) bind the presented key; bare raw pin verifies directly without it
           res.writeHead(200, headers);
           res.end("{}");
           return;

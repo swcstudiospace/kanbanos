@@ -299,13 +299,13 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
     const prefix = /^(raw|spki|sha256):/i.exec(fp)?.[1]?.toLowerCase();
     if (prefix === "sha256") return null; // hash-only pin: handled via presented key in verifyAttestation
     if (prefix === undefined) {
-      // F-3: bare pin (raw-hex/base64url public key, or SPKI) is key
-      // material — parse it directly so a spec-conforming responder that
-      // presents only signature+actual-endpoint (no public-key header)
-      // still verifies. Bare pins are ALSO tried as a SHA-256 hash pin
-      // against a presented key in verifyAttestation (both bindings are
-      // pin-bound: signature must verify under the raw key, or under a
-      // presented key whose digest equals the pin).
+      // F-11: a bare 64-hex pin is ambiguous — raw Ed25519 key bytes and a
+      // SHA-256 digest are both 32 bytes — so do not silently reinterpret
+      // it as key material here. verifyAttestation leaves it unparsed and
+      // tries BOTH bindings explicitly (raw-key verify AND presented-key
+      // digest equality) before failing. Other bare forms (base64url raw
+      // key, SPKI) are unambiguous key material and parse directly.
+      if (/^[0-9a-fA-F]{64}$/.test(fp)) return null;
       return presentedKeyFromHeader(fp);
     }
     const body = fp.slice(fp.indexOf(":") + 1);
@@ -338,25 +338,36 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // only when its SHA-256 (raw/SPKI both tried) equals the pin, then verify
   // the signature with that bound key.
   const fpTrim = fingerprint?.trim() ?? "";
-  // F-2: a bare 64-hex pin is a raw Ed25519 key ONLY (pinnedEd25519Key
-  // above) — never also an SPKI SHA-256 hash pin. The hash form requires
-  // the explicit `sha256:` prefix, the single normative fingerprint form;
-  // dual interpretation would accept a key under an unintended meaning.
-  const hashPin = /^(?:sha256:)?([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // bare 64-hex fingerprint is a SHA-256 hash pin, as is the sha256:-prefixed form
-  if (hashPin !== undefined) {
+  // F-11: try BOTH bindings for a bare 64-hex pin before failing:
+  // (1) raw-key verify under the pin bytes as an Ed25519 public key, and
+  // (2) presented-key digest equality using the pin bytes as a SHA-256
+  // digest. A `sha256:` pin (hex or base64url digest) binds only (2).
+  const bare64Hex = /^[0-9a-fA-F]{64}$/.test(fpTrim);
+  if (bare64Hex && pinned === null) {
+    const rawKey = presentedKeyFromHeader(fpTrim);
+    if (rawKey !== null) keys.push(rawKey);
+  }
+  let hashPinBytes: Buffer | null = null;
+  const sha256Body = /^sha256:(.+)$/i.exec(fpTrim)?.[1];
+  if (sha256Body !== undefined) {
+    const b = sha256Body.trim();
+    const decodedPin = /^[0-9a-fA-F]{64}$/.test(b) ? Buffer.from(b, "hex") : Buffer.from(b, "base64url");
+    if (decodedPin.length === 32) hashPinBytes = decodedPin;
+  } else if (bare64Hex) {
+    hashPinBytes = Buffer.from(fpTrim, "hex");
+  }
+  if (hashPinBytes !== null) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
       try {
-        // F-4: a `sha256:` pin binds the presented key in ANY form
+        // F-4: a hash pin binds the presented key in ANY form
         // presentedKeyFromHeader accepts (raw 32-byte, PEM, prefixed, or
         // SPKI): normalize to the key, then accept iff the SHA-256 of its
         // SPKI DER (or of its raw 32 bytes) equals the pin — digest
-        // compared in constant time. A canonical-encoding-only gate here
-        // permanently rejected genuine raw-form responders whose digest
-        // matches the provisioned pin.
+        // compared in constant time.
         if (isEd25519PublicKey(presented)) {
           const spki = presented.export({ format: "der", type: "spki" }) as Buffer;
-          const pinBytes = Buffer.from(hashPin, "hex");
+          const pinBytes = hashPinBytes;
           const digests = [createHash("sha256").update(spki).digest(), createHash("sha256").update(spki.subarray(spki.length - 32)).digest()];
           if (digests.some((d) => d.length === pinBytes.length && timingSafeEqual(d, pinBytes)) && !keys.includes(presented)) keys.push(presented);
         }
@@ -669,15 +680,17 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
         : undefined;
     if (agentId === undefined) throw new SubstrateUnverifiedResponderError();
     // Same-connection binding: the POST round-trip was pinned to preSend.socket
-    // (substrateHttpRoundTrip expectedSocket), so agentId arrived on the
-    // attested socket. F-2: spec (§7 keep-open) permits the server to close
-    // only AFTER answering the bearer-bearing request — Connection: close /
-    // destroyed socket on the POST response is therefore conforming, not a
-    // failure. Skip the post-POST re-challenge in that case (a fresh dial
-    // would be a different connection); when the socket is still reusable,
-    // re-attest on it as before.
+    // (substrateHttpRoundTrip expectedSocket), proving agentId arrived on the
+    // attested socket — but that alone does not prove the entity that issued
+    // agentId is still the attested holder after the bearer-bearing POST.
+    // F-12: always re-attest post-POST on that socket when it is reusable;
+    // a destroyed / Connection: close socket cannot be re-challenged, so
+    // agentId is unattested there and must fail closed (the §7 transmission
+    // boundary classifies failures; it does not waive identity binding for
+    // the returned agentId). Retry re-attests fresh on a new connection.
     if (response.socket === undefined || !isSameSocketConnection(response.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
-    if (!response.socket.destroyed && !forbidsReuse(response.headers)) { const post = await verifyResponder(response.socket); if (!isSameSocketConnection(post.socket, response.socket)) throw new SubstrateUnverifiedResponderError(); }
+    if (response.socket.destroyed || forbidsReuse(response.headers)) throw new SubstrateUnverifiedResponderError();
+    const post = await verifyResponder(response.socket); if (!isSameSocketConnection(post.socket, response.socket)) throw new SubstrateUnverifiedResponderError();
     return { agentId };
   } finally {
     agent.destroy();

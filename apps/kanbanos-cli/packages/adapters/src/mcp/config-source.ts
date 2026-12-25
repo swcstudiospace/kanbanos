@@ -308,15 +308,15 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // function sources keeps the instance by reference, like the
         // native/internal-slot types above (conservative: a `#` inside a
         // string/comment also keeps by reference, which is safe).
-        const hasPrivateRef = (fn: unknown): boolean =>
-          typeof fn === "function" && /#[A-Za-z_$][\w$]*/.test(Function.prototype.toString.call(fn));
-        const fnHasPrivateRef = (d: PropertyDescriptor | undefined): boolean =>
-          d !== undefined && (hasPrivateRef(d.get) || hasPrivateRef(d.set) || ("value" in d && hasPrivateRef(d.value)));
-        for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
-          if (hasPrivateRef((p as { constructor?: unknown }).constructor)) return true;
-          for (const k of Reflect.ownKeys(p)) if (fnHasPrivateRef(Object.getOwnPropertyDescriptor(p, k))) return true;
-        }
-        for (const k of Reflect.ownKeys(value)) if (fnHasPrivateRef(Object.getOwnPropertyDescriptor(value, k))) return true;
+        // F-13: #private user-class instances are NOT kept by reference
+        // either — they detach via the Object.create(proto)+own-key copy
+        // below (constructor never re-run), cloning own PUBLIC fields so
+        // caller mutation of a handed-out instance cannot poison the
+        // pristine restore point. Tradeoff: #private-brand methods throw
+        // TypeError on the detached copy (the brand cannot be cloned from
+        // own keys) — accepted over aliasing mutated public state as the
+        // trusted baseline. Only native/internal-slot types above stay
+        // by reference.
         // User class instances without #private state: detach via the
         // cloned-prototype copy below so caller mutation of handed-out
         // fields cannot leak into the pristine restore point (only the

@@ -232,7 +232,7 @@ function b64DecodeToString(s: string): string | null {
   try { return utf8Decoder.decode(new Uint8Array(bytes)); } catch { return null; }
 }
 const compactAlnumShared = (v: string): string => v.replace(/[^A-Za-z0-9]/g, "");
-interface TokenForms { token: string; forms: string[]; compactForms: string[]; reversed: string }
+interface TokenForms { token: string; forms: string[]; compactForms: string[]; reversed: string; byteLength: number; compactToken: string; compactEncodedForms: string[] }
 // F-7: no module-level cache — reversible encodings of a token must not be
 // retained after revocation/rotation in long-lived renderer memory. Forms
 // are computed per call and dropped with the call frame.
@@ -244,16 +244,20 @@ function computeTokenForms(t: string): TokenForms {
   try { uri = encodeURIComponent(t); } catch { uri = ""; }
   const reversed = Array.from(t).reverse().join("");
   const forms = [std, std.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""), hex, uri].filter((f) => f !== "");
-  return { token: t, forms, compactForms: [...new Set([compactAlnumShared(t), ...forms.map(compactAlnumShared)])].filter((f) => f !== ""), reversed };
+  return { token: t, forms, compactForms: [...new Set([compactAlnumShared(t), ...forms.map(compactAlnumShared)])].filter((f) => f !== ""), reversed, byteLength: bytes.length, compactToken: compactAlnumShared(t), compactEncodedForms: [...new Set(forms.map(compactAlnumShared))].filter((f) => f !== "") };
 }
 function decodedContainsToken(decoded: string, entries: TokenForms[]): boolean {
-  return entries.some((tf) => decoded.includes(tf.token) || decoded.includes(tf.reversed) || tf.forms.some((f) => decoded.includes(f)));
+  // F-14: decoded/encoded-form matching is gated to tokens of >=8 UTF-8
+  // bytes — short tokens' b64/hex/reversed forms appear inside ordinary
+  // decoded text and false-positive (over-redaction/removal of clean
+  // entries). Literal token matching (below) is unaffected.
+  return entries.some((tf) => tf.byteLength >= 8 && (decoded.includes(tf.token) || decoded.includes(tf.reversed) || tf.forms.some((f) => decoded.includes(f))));
 }
 function tokenScalarMatches(value: string, tokenValues: string[]): boolean {
   const entries = tokenValues.filter((t) => t !== "").map(computeTokenForms);
   if (entries.length === 0) return false;
   const literalHit = (s: string): boolean =>
-    entries.some((tf) => s.includes(tf.token) || s.includes(tf.reversed) || tf.forms.some((f) => s.includes(f)));
+    entries.some((tf) => s.includes(tf.token) || s.includes(tf.reversed) || (tf.byteLength >= 8 && tf.forms.some((f) => s.includes(f)))); // F-14: encoded forms gated to >=8-byte tokens
   if (literalHit(value)) return true;
   // F-8: normalize/scan once per scalar, not once per token; candidate
   // decodes are computed once and checked against all tokens (no
@@ -263,29 +267,56 @@ function tokenScalarMatches(value: string, tokenValues: string[]): boolean {
   const compact = compactAlnumShared(value);
   const compactNfkc = nfkc !== value ? compactAlnumShared(nfkc) : compact;
   const reversedCompact = Array.from(compactNfkc).reverse().join("");
-  if (entries.some((tf) => tf.compactForms.some((f) => compact.includes(f) || compactNfkc.includes(f) || reversedCompact.includes(f)))) return true;
+  const compactHit = (s: string): boolean => entries.some((tf) => (tf.compactToken !== "" && s.includes(tf.compactToken)) || (tf.byteLength >= 8 && tf.compactEncodedForms.some((f) => s.includes(f)))); // F-14: compact literal token at any length; compact encoded forms only for >=8-byte tokens
+  if (compactHit(compact) || compactHit(compactNfkc) || compactHit(reversedCompact)) return true;
   if (value.includes("%")) {
     try { const dec = decodeURIComponent(value); if (dec !== value && decodedContainsToken(dec, entries)) return true; } catch { /* not url-encoded */ }
   }
-  const minTokenLen = Math.min(...entries.map((tf) => tf.token.length));
-  const minB64Len = Math.max(8, Math.ceil(minTokenLen / 3) * 4);
+  // F-14: encoded-form scans run only for >=8-byte tokens, are indexed
+  // once per token set (single alternation + per-decode cache) instead of
+  // rescanning every token/form per candidate, and dedupe decode slices —
+  // no token x match x offset x token blowup on large values.
+  const longEntries = entries.filter((tf) => tf.byteLength >= 8);
+  if (longEntries.length === 0) return false;
+  const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const decodedRe = new RegExp(longEntries.flatMap((tf) => [escRe(tf.token), escRe(tf.reversed), ...tf.forms.map(escRe)]).join("|"));
+  const decodedCache = new Map<string, boolean>();
+  const decodedHit = (dec: string): boolean => { let hit = decodedCache.get(dec); if (hit === undefined) { hit = decodedRe.test(dec); decodedCache.set(dec, hit); } return hit; };
+  const minLongByteLen = Math.min(...longEntries.map((tf) => tf.byteLength));
+  const minB64Len = Math.max(8, Math.ceil(minLongByteLen / 3) * 4);
+  const seenSlices = new Set<string>();
   for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) {
     const cand = match[0];
     if (cand.length < minB64Len) continue;
     for (let off = 0; off < Math.min(4, cand.length); off += 1) {
       const rest = cand.slice(off);
       const slice = rest.slice(0, Math.floor(rest.length / 4) * 4);
-      if (slice.length < minB64Len) continue;
+      if (slice.length < minB64Len || seenSlices.has(slice)) continue;
+      seenSlices.add(slice);
       const dec = b64DecodeToString(slice);
-      if (dec !== null && dec.length >= minTokenLen && decodedContainsToken(dec, entries)) return true;
+      if (dec !== null && utf8Encoder.encode(dec).length >= minLongByteLen && decodedHit(dec)) return true; // F-15: byte-length gate (char length undercounts multibyte tokens)
     }
   }
+  // F-15: byte-accurate hex check — search token byte forms in the raw
+  // decoded bytes (latin1 projection), trying BOTH odd-nibble alignments,
+  // so multibyte tokens round-trip regardless of UTF-8 validity around
+  // them (a non-fatal UTF-8 decode would replace/split their bytes).
+  const toLatin1 = (bytes: Uint8Array): string => { let s = ""; for (const b of bytes) s += String.fromCharCode(b); return s; };
+  const byteNeedles = longEntries.flatMap((tf) => {
+    const enc = (s: string): string => toLatin1(utf8Encoder.encode(s));
+    return [enc(tf.token), enc(tf.reversed), ...tf.forms.map((f) => enc(f))];
+  }).filter((n) => n !== "");
   for (const match of nfkc.matchAll(/[0-9a-fA-F]{16,}/g)) {
-    if (match[0].length < minTokenLen * 2) continue;
-    const cand = match[0].length % 2 === 0 ? match[0] : match[0].slice(1);
-    let text = "";
-    for (let i = 0; i + 1 < cand.length; i += 2) text += String.fromCharCode(parseInt(cand.slice(i, i + 2), 16));
-    try { const dec = utf8Decoder.decode(Uint8Array.from(text, (c) => c.charCodeAt(0))); if (dec.length >= minTokenLen && decodedContainsToken(dec, entries)) return true; } catch { /* ignore */ }
+    const run = match[0];
+    if (run.length < minLongByteLen * 2) continue;
+    const alignments = run.length % 2 === 0 ? [run] : [run.slice(1), run.slice(0, -1)];
+    for (const cand of alignments) {
+      const bytes = new Uint8Array(cand.length >> 1);
+      for (let i = 0; i < bytes.length; i += 1) bytes[i] = parseInt(cand.slice(i * 2, i * 2 + 2), 16);
+      if (byteNeedles.some((n) => toLatin1(bytes).includes(n))) return true;
+      const dec = utf8Decoder.decode(bytes);
+      if (utf8Encoder.encode(dec).length >= minLongByteLen && decodedHit(dec)) return true;
+    }
   }
   return false;
 }

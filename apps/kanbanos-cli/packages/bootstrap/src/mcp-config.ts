@@ -376,7 +376,7 @@ export function resolveEffectiveMcpConfiguration(input: {
   // as references; alias names count only as $NAME/${NAME} expansions or
   // whole-identifier words of reasonable length (never bare substrings, so a
   // short alias like "A" in legitimate text does not drop the field).
-  const encodedTokenForms = substrateTokenValues.flatMap((t) => [Buffer.from(t).toString("base64"), Buffer.from(t).toString("base64url"), Buffer.from(t).toString("hex"), encodeURIComponent(t)]).filter((f) => f !== "");
+  const encodedTokenForms = substrateTokenValues.filter((t) => Buffer.byteLength(t) >= 8).flatMap((t) => [Buffer.from(t).toString("base64"), Buffer.from(t).toString("base64url"), Buffer.from(t).toString("hex"), encodeURIComponent(t)]).filter((f) => f !== ""); // F-14 parity with shared entry: encoded-form matching gated to >=8-byte tokens (literal/reversed/compact-literal unaffected)
   const reversedTokenForms = substrateTokenValues.map((t) => Array.from(t).reverse().join("")).filter((f) => f !== ""); // F-3: reversed token text is trivially decodable by the recipient
   const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const aliasReferenced = (s: string): boolean => substrateAliasNames.some((n) => {
@@ -455,15 +455,20 @@ export function resolveEffectiveMcpConfiguration(input: {
         if (slice.length < 8) continue;
         try {
           const dec = Buffer.from(slice, "base64url").toString("utf8");
-          if ((substrateTokenValues.some((t) => t !== "" && dec.includes(t)) || encodedTokenForms.some((f) => f !== "" && dec.includes(f)) || expansionReferenced(dec))) return true; // F-3: no length floor — a short token base64-wrapped with a 1-2 byte prefix decodes to text containing the token and must fail closed, not be skipped for being short
+          if ((substrateTokenValues.some((t) => Buffer.byteLength(t) >= 8 && dec.includes(t)) || encodedTokenForms.some((f) => f !== "" && dec.includes(f)) || expansionReferenced(dec))) return true; // F-14 parity: decoded-form matching gated to >=8-byte tokens (short tokens false-positive on ordinary decoded text)
         } catch { /* ignore */ }
       }
     }
     for (const match of nfkc.matchAll(/[0-9a-fA-F]{16,}/g)) { // F-3: scan the NFKC-folded form so fullwidth hex decodes like ASCII hex
-      const cand = match[0].length % 2 === 0 ? match[0] : match[0].slice(1);
-      try {
-        if (basicTokenRef(Buffer.from(cand, "hex").toString("utf8"))) return true;
-      } catch { /* ignore */ }
+      const run = match[0];
+      const alignments = run.length % 2 === 0 ? [run] : [run.slice(1), run.slice(0, -1)]; // F-15 parity with shared entry: try BOTH odd-nibble alignments
+      for (const cand of alignments) {
+        try {
+          const buf = Buffer.from(cand, "hex");
+          if (substrateTokenValues.some((t) => Buffer.byteLength(t) >= 8 && buf.includes(Buffer.from(t, "utf8")))) return true; // F-15: byte-accurate multibyte check (UTF-8 string decode replaces invalid sequences)
+          if (basicTokenRef(buf.toString("utf8"))) return true;
+        } catch { /* ignore */ }
+      }
     }
     return false;
   };

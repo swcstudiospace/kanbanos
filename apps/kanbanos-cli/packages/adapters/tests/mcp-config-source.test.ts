@@ -1001,8 +1001,9 @@ it("F-1 (round3): restored class-instance handler with #private state still work
     (memoized.servers as unknown as Record<string, { handler: Handler }>).node_repl!.handler.mode = "mutated";
     const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: Handler }>; };
     expect(restored.servers.node_repl!.handler).toBeInstanceOf(Handler);
-    expect(restored.servers.node_repl!.handler).toBe(handler); // F-5: by-reference — #private from ctor args cannot be cloned from own keys
-    expect(restored.servers.node_repl!.handler.reveal()).toBe("secret-pristine");
+    expect(restored.servers.node_repl!.handler).not.toBe(handler); // F-13: detached shallow clone (Object.create(proto)+own public fields), never by-reference
+    expect(restored.servers.node_repl!.handler.mode).toBe("pristine"); // F-13: caller mutation of the handed-out instance cannot poison the pristine restore point
+    expect(() => restored.servers.node_repl!.handler.reveal()).toThrow(TypeError); // F-13 tradeoff: the #private brand cannot be cloned from own keys, so #private methods throw on the detached copy
     expect(ctorCalls).toBe(1); // constructor side effects must not re-run per restore (no Reflect.construct)
     expect(restored.servers.extra).toBeUndefined();
   } finally {
