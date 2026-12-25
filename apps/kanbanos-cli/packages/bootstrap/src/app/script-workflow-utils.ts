@@ -1,4 +1,5 @@
 import type {
+  Logger,
   ScriptWorkflowRunStats,
   ScriptWorkflowStorePort,
   SessionId,
@@ -178,4 +179,62 @@ export function inferScriptWorkflowScope(
 function isWithin(filePath: string, directory: string): boolean {
   const rel = relative(directory, filePath);
   return rel.length === 0 || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+interface ScriptWorkflowReconcileDeps {
+  logger?: Logger;
+  sessionId: SessionId;
+  sessionStore: SessionStorePort;
+}
+
+/**
+ * Holds this session's script runs that an exited process left non-terminal: the run becomes
+ * "paused" (resumable; completed activities stay cached) and its unsettled activities "lost".
+ * Must only be called while the caller owns no in-flight run. Never rejects.
+ */
+export async function reconcileOrphanScriptWorkflowRuns(
+  deps: ScriptWorkflowReconcileDeps,
+): Promise<void> {
+  const { logger, sessionId, sessionStore } = deps;
+  if (!isScriptWorkflowStore(sessionStore)) return;
+  try {
+    const runs = await sessionStore.listScriptWorkflowRuns({ statuses: ["pending", "running"] });
+    for (const run of runs) {
+      if (run.parentSessionId !== sessionId) continue;
+      const failure = {
+        code: "interrupted",
+        message: `Workflow run ${run.id} was interrupted before it settled; resume it to continue.`,
+      };
+      const activities = await sessionStore.listScriptWorkflowActivities({ runId: run.id });
+      for (const activity of activities) {
+        if (activity.status !== "queued" && activity.status !== "running") continue;
+        await sessionStore.updateScriptWorkflowActivity({
+          completedAt: Date.now(),
+          error: failure,
+          id: activity.id,
+          status: "lost",
+        });
+      }
+      // The run is settled last so a partial pass is retried by the next construction.
+      await sessionStore.updateScriptWorkflowRun({ failure, id: run.id, status: "paused" });
+      await sessionStore.appendScriptWorkflowEvent({
+        id: `workflow_event_${crypto.randomUUID()}`,
+        payload: failure,
+        runId: run.id,
+        type: "workflow_interrupted",
+      });
+      logger?.warn("Script workflow run held as interrupted", {
+        event: "workflow.run.reconciled_interrupted",
+        module: "bootstrap.app",
+        previousStatus: run.status,
+        runId: run.id,
+      });
+    }
+  } catch (error) {
+    logger?.warn("Script workflow orphan run reconciliation failed", {
+      errorMessage: error instanceof Error ? error.message : String(error),
+      event: "workflow.run.reconcile_failed",
+      module: "bootstrap.app",
+    });
+  }
 }

@@ -43,12 +43,17 @@ export function createScriptWorkflowToolPort(
   const launchSnapshots = new Map<string, WorkflowTaskSnapshot>();
   const shutdown = new AbortController();
   const launches = new Set<Promise<unknown>>();
+  const readTaskSnapshot = async (taskId: string) => {
+    // Hold runs orphaned by an exited process before reporting their status.
+    if (isScriptWorkflowStore(deps.sessionStore)) await deps.getRuntime().ready;
+    return getWorkflowTaskSnapshot(deps, taskId);
+  };
   const port: WorkflowPort = {
     async getTask(taskId): Promise<WorkflowTaskSnapshot | undefined> {
-      return (await getWorkflowTaskSnapshot(deps, taskId)) ?? launchSnapshots.get(taskId);
+      return (await readTaskSnapshot(taskId)) ?? launchSnapshots.get(taskId);
     },
     async waitForTask(taskId, options): Promise<WorkflowTaskSnapshot | undefined> {
-      const current = (await getWorkflowTaskSnapshot(deps, taskId)) ?? launchSnapshots.get(taskId);
+      const current = (await readTaskSnapshot(taskId)) ?? launchSnapshots.get(taskId);
       if (!current || current.status !== "running") return current;
       const completion = completionSnapshots.get(taskId);
       if (!completion) return current;
@@ -412,7 +417,8 @@ function workflowTaskStatus(status: ScriptWorkflowRunStatus): WorkflowTaskStatus
   if (status === "completed") return "completed";
   if (status === "failed") return "failed";
   if (status === "cancelled") return "cancelled";
-  if (status === "pending" || status === "running" || status === "paused") return "running";
+  if (status === "pending" || status === "running") return "running";
+  // "paused" is an interrupted run waiting for resume: nothing in this process drives it.
   return "lost";
 }
 

@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import type { SqliteMigration } from "@kanbanos/shared/sqlite-migrations";
 export type { SqliteMigration } from "@kanbanos/shared/sqlite-migrations";
 import { PROVIDER_MODEL_SELECTION_MIGRATION_SQL } from "./migrations/0020-provider-model-selection.js";
@@ -5,6 +6,12 @@ import { SESSION_DATABASE_IDENTITY_MIGRATION } from "@kanbanos/shared/sqlite-mig
 
 import { OFFICIAL_GLM_SELECTION_MIGRATION_SQL } from "./migrations/0021-official-glm-selection.js";
 import { BACKFILLED_SESSION_REASONING_MIGRATION_SQL } from "./migrations/0022-backfilled-session-reasoning.js";
+
+function addMissingColumn(db: DatabaseSync, table: string, column: string): void {
+  const columns = db.prepare(`pragma table_info(${table})`).all();
+  if (columns.some((row) => row.name === column)) return;
+  db.exec(`alter table ${table} add column ${column} text`);
+}
 
 export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   {
@@ -1113,7 +1120,21 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
     id: "0027_session_owner_project_path",
     appVersion: "0.17.3",
     touchedTables: ["session", "session_purge"],
+    // 列已存在但迁移未记账时只补缺失列；sql 参与 checksum，保持原文。
+    apply(db) {
+      addMissingColumn(db, "session", "owner_project_path");
+      addMissingColumn(db, "session_purge", "owner_project_path");
+    },
     sql: `alter table session add column owner_project_path text;
           alter table session_purge add column owner_project_path text;`,
+  },
+  {
+    id: "0028_session_target_pause_reason",
+    appVersion: "0.17.3",
+    touchedTables: ["session_target"],
+    apply(db) {
+      addMissingColumn(db, "session_target", "pause_reason");
+    },
+    sql: `alter table session_target add column pause_reason text;`,
   },
 ];

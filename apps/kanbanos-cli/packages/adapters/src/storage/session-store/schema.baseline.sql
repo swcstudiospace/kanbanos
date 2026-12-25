@@ -239,7 +239,7 @@ CREATE TABLE "session_target" (
         time_used_seconds integer not null default 0,
         time_created integer not null,
         time_updated integer not null
-      , summary_title text, active_input_id text, active_run_started_at integer, active_run_last_seen_at integer);
+      , summary_title text, active_input_id text, active_run_started_at integer, active_run_last_seen_at integer, pause_reason text);
 
 CREATE TABLE session_task_link (
         id text primary key,
