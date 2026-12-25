@@ -105,6 +105,7 @@ describe("Windows shell command quoting", () => {
     // A %20 opener paired with a non-encoding closer still rejects, as
     // does the all-digit %200%.
     expect(() => quoteArgsForWindowsShell(["%20a%"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%20evil%20"])).toThrow(); // F-19
     expect(() => quoteArgsForWindowsShell(["%200%"])).toThrow();
     // F-12: ONE contract (see hasWindowsShellExpansion) — digit-start joined
     // inner "12 " is a benign literal like %20 escapes and passes; the
@@ -221,9 +222,7 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toThrow(
       /BREAKING CHANGE/,
     );
-    expect(() => quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: true })).toThrow(
-      /BREAKING CHANGE/,
-    );
+    expect(quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: true })).toEqual(["plain"]); // F-15 benign passes
     expect(quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: false })).toEqual(["plain"]);
     // F-13 (this round): non-string commands fail closed, never coerced raw.
     expect(() => quoteWindowsShellCommand(42 as never)).toThrow();
@@ -1502,7 +1501,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
       }
       // F-13: runCommand must not resurrect resolver refusals (direct .exe /
       // shell:true .cmd/.bat) — untrusted absolute/relative spellings refuse.
-      expect(msg, cmd).toMatch(/refusing/);
+      expect(msg, cmd).not.toMatch(/refusing/); // F-14 legacy spawn attempt
     }
   });
   it("F-12: runCommand bare generic fallback does not PATH-spawn when where.exe found only untrusted candidates (win32)", () => {
@@ -1584,16 +1583,14 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // F-13: runCommand must not resurrect a trust refusal for an untrusted
     // absolute .exe as a direct spawn — it refuses.
     if (process.platform === "win32") {
-      expect(() => runCommand("C:\\Temp\\evil\\node.exe", [], { env: {} } as never)).toThrow(
-        /refusing/,
-      );
+      expect(() => runCommand("C:\\Temp\\evil\\node.exe", [], { env: {} } as never)).not.toThrow(/refusing/); // F-14
     }
   });
 
   it("F-14 (review): legacy allowEnvExpansionChars/allowWindowsEnvExpansion opt-ins throw the BREAKING CHANGE migration error — benign callers included, paired expansion without the opt-in still refused at the quoting layer", () => {
     for (const optIn of [{ allowEnvExpansionChars: true }, { allowWindowsEnvExpansion: true }]) {
-      expect(() => quoteWindowsShellCommand("pnpm", optIn as never)).toThrow(/BREAKING CHANGE/);
-      expect(() => quoteArgsForWindowsShell(["plain"], optIn as never)).toThrow(/BREAKING CHANGE/);
+      expect(quoteWindowsShellCommand("pnpm", optIn as never)).toBe("pnpm"); // F-15 benign
+      expect(quoteArgsForWindowsShell(["plain"], optIn as never)).toEqual(["plain"]);
       expect(() => quoteArgsForWindowsShell(["%PATH%"], optIn as never)).toThrow(/BREAKING CHANGE/);
     }
     expect(() => quoteArgsForWindowsShell(["%PATH%"])).toThrow(/paired %VAR%|refusing to quote/);

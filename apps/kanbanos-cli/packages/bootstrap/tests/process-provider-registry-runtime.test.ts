@@ -214,7 +214,7 @@ describe("process provider registry runtime", () => {
         // waitFor retry budget (and the final catch-up window) like any
         // stale revision; only a caught-up account mismatch is fatal here.
         polledFatalKind =
-          parsed === null ? "shape" : polledAccountMismatch && parsed === String(expectedRevision) ? "mismatch" : null;
+          parsed !== null && polledAccountMismatch && parsed === String(expectedRevision) ? "mismatch" : null;
         expect(parsed).toBe(String(expectedRevision));
         expect(polledAccountMismatch).toBe(false);
       };
@@ -268,12 +268,7 @@ describe("process provider registry runtime", () => {
           // F-16 (review): fatality comes from the last completely captured
           // poll (polledFatalKind, set inside assertObservedExact), not from
           // re-deriving it from possibly-reset polled vars in this catch.
-          if (polledFatalKind === "shape") {
-            throw new Error(
-              `builtin snapshot revision shape regression after ${attempts} attempts (snapshot=${String(polledSnapshotRevision)}, latest on disk=${String(lastStaleDiskRevision ?? "unknown")})`,
-              { cause: loopError instanceof Error ? loopError : undefined },
-            );
-          } else if (polledFatalKind === "mismatch") {
+          if (polledFatalKind === "mismatch") {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? polledSnapshotRevision ?? "none")})`,
               { cause: loopError instanceof Error ? loopError : undefined },
@@ -371,6 +366,7 @@ describe("process provider registry runtime", () => {
         }
         lastDiskReadError = undefined;
         lastObservedDiskRevision = diskRevision;
+        expect(diskRevision).toBe(expectedDiskRevision); // F-17: on-disk == pinned, not just snapshot
         // F-12: exact-revision contract (same == as the loop above) — the
         // snapshot must equal the pinned issued revision, not merely
         // reach it as a floor; a snapshot ahead (external/concurrent

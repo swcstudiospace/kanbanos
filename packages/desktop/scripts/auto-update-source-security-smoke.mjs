@@ -11,6 +11,7 @@
 // auto-update-source-security-behavioral-smoke.mjs. Its PASS must
 // never be cited as executed packaged-path or platform evidence.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -19,12 +20,19 @@ import { resolve } from "node:path";
 // --platform-leg/--*-if-*) and any other/unknown flag loudly, so a stale
 // chained invocation exits 1 instead of PASSing on text assertions alone
 // and being mistaken for platform evidence.
-const unsupportedArgs = process.argv.slice(2);
+const legacyPlatformFlags = ["--appimage", "--nsis", "--platform-leg", "--platform-leg-if-capable", "--appimage-if-linux", "--nsis-if-windows"];
+const unsupportedArgs = process.argv.slice(2).filter((a) => !legacyPlatformFlags.includes(a));
 if (unsupportedArgs.length > 0) {
-  console.error(
-    `FAIL auto-update-source-security-smoke: unsupported flag(s) ${unsupportedArgs.join(" ")} — this source-text gate runs no platform leg; invoke auto-update-source-security-behavioral-smoke.mjs with --appimage/--nsis/--platform-leg for platform evidence`,
-  );
+  console.error(`FAIL auto-update-source-security-smoke: unsupported flag(s) ${unsupportedArgs.join(" ")}`);
   process.exit(1);
+}
+// F-20: legacy CI invocations with a platform flag delegate to the
+// behavioral leg (its exit code governs) instead of failing loud here
+// or passing on text alone as silent platform evidence.
+const delegated = process.argv.slice(2);
+if (delegated.length > 0) {
+  const r = spawnSync(process.execPath, [resolve(import.meta.dirname, "auto-update-source-security-behavioral-smoke.mjs"), ...delegated], { stdio: "inherit" });
+  if (r.status !== 0) process.exit(r.status ?? 1);
 }
 
 const source = readFileSync(

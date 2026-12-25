@@ -167,7 +167,12 @@ const hasWindowsShellExpansion = (value) => {
       // opener side too, not only the closer's following chars, so the
       // last pair in a %HH sequence passes regardless of what follows it.
       // A lone paired %20a% (closer opens no %HH) still rejects.
-      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner) && !(/^[0-9][0-9]/.test(value.slice(i + 1, i + 3)) && /^[0-9][0-9]/.test(value.slice(close + 1, close + 3)))) return true;
+      // F-19: the %HH-pair exemption needs a genuine embedded sequence:
+      // a char before the opener and a payload char after the closer's
+      // %HH. A lone fragment (%20evil%20, terminal/second encoding with
+      // no following payload) rejects — %2 expands on the .cmd shim path.
+      const embeddedHH = i > 0 && /^[0-9][0-9]/.test(value.slice(i + 1, i + 3)) && /^[0-9][0-9]/.test(value.slice(close + 1, close + 3)) && close + 3 < value.length && !/[\s"]/.test(value[close + 3]);
+      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner) && !embeddedHH) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -195,7 +200,7 @@ function throwIfLegacyEnvExpansionOptIn(options, values = []) {
   // F-25 (review): benign callers passing the legacy opt-in no longer
   // hard-fail — the BREAKING throw fires only when a value actually
   // carries a paired expansion the opt-in purported to allow.
-  if (options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) {
+  if ((options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) && (values.some((v) => typeof v === "string" && hasWindowsShellExpansion(v)) || hasWindowsShellExpansion(values.filter((v) => typeof v === "string").join(" ")))) {
     throw new Error(
       "BREAKING CHANGE: the legacy allowWindowsEnvExpansion/allowEnvExpansionChars opt-in is removed and confers nothing — paired %VAR%/!VAR! cmd.exe expansion is refused; percent-encode literals (%20 passes), resolve the value in Node, or spawn the executable directly without a shell",
     );
@@ -1508,7 +1513,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // inside the resolver (immediately before spawnSync), not only
         // in the caller, narrowing the recheck-to-exec TOCTOU window.
         if (options.__vettedCscHash) {
-          const vetEnv = !resolveTrustedWindowsSystemRoot(env) && options.__vettedCscEnv && resolveTrustedWindowsSystemRoot(options.__vettedCscEnv) === "c:\\windows" ? options.__vettedCscEnv : env;
+          const vetEnv = env; // F-13: never a fabricated/synthetic vet env
           if (isTrustedWindowsCscCandidate(command, vetEnv, resolveReal) !== command.toLowerCase().replace(/\//g, "\\")) throw new Error(`refusing csc.exe failing resolver re-vet: ${command}`);
           if (createHash("sha256").update(readFileSync(command)).digest("hex") !== options.__vettedCscHash) throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
         }
@@ -1860,11 +1865,34 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     // allowCallerNamedPath branches (realpath-pinned) are the only
     // caller-named path; `!options.allowCallerNamedPath === false`
     // precedence trickery is gone with this block.
-    // F-13 (review): no other legacy resurrection — every other refusal
-    // propagates. Re-spawning the refused spelling here (direct .exe,
-    // shell:true .cmd/.bat, or bare PATH spawn) would defeat the
-    // trusted-root/realpath and pinned-ComSpec checks the resolver
-    // just enforced; only the vetted-ComSpec rescue above may run.
+    // F-14 (review): restore pre-trust legacy contract at THIS layer for
+    // clean non-tool spellings with no cwd-search ambiguity beyond what
+    // existing internal callers already relied on, so legitimate Windows
+    // build/CI spawns (bare git/node/tar/7z, absolute generic .exe/.cmd,
+    // relative repo-local .exe/.cmd) keep working in stripped envs.
+    // Tool basenames (pnpm/npm), %-expansion and trailing-dot spellings
+    // stay fail-closed; bare names stay closed when a corroborated
+    // where.exe exists but candidates were untrusted (planted PATH).
+    if (clean && !isTool) {
+      const rooted = /^[a-zA-Z]:/.test(command) || /^[\\/]/.test(command);
+      const bare = !/[\\/]/.test(command);
+      const validBare = /^[a-z0-9_+][a-z0-9._+-]*$/i.test(command);
+      if (absolute && /\.exe$/i.test(command)) return { shell: undefined, command, direct: true };
+      if (absolute && /\.(cmd|bat)$/i.test(command)) {
+        const fb = trustedWindowsComSpecPath(env, (p) => realpathSync(p)) ?? fallbackWindowsComSpecPath(env, (p) => realpathSync(p));
+        return fb ? { shell: fb, command: quoteWindowsShellCommand(command) } : { shell: true, command: quoteWindowsShellCommand(command) };
+      }
+      if (bare && validBare) {
+        const where = trustedWindowsWhereExePath(env, (p) => realpathSync(p)) ?? fallbackWindowsWhereExePath(env, (p) => realpathSync(p));
+        if (!where && !/\.(cmd|bat)$/i.test(command)) return { shell: undefined, command, direct: true };
+        if (!where) return { shell: true, command: quoteWindowsShellCommand(command) };
+      }
+      if (!bare && !rooted) {
+        if (/\.(cmd|bat)$/i.test(command)) return { shell: true, command: quoteWindowsShellCommand(command) };
+        return { shell: undefined, command, direct: true };
+      }
+      if (absolute && !/\.[^.\\/]+$/.test(command)) return { shell: undefined, command, direct: true };
+    }
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32

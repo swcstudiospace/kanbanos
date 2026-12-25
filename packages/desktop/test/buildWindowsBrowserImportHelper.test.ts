@@ -24,8 +24,8 @@ describe("build-windows-browser-import-helper csc vetting (F-13/F-14)", () => {
   const helperSource = readFileSync(scriptPath, "utf8");
   const spawnSource = readFileSync(resolve(desktopDir, "../../scripts/spawn-command.mjs"), "utf8");
   it("accepts the 32-bit Framework candidate and threads the vet env to the spawn re-vet", () => {
-    expect(helperSource).toContain("framework(64)?");
     expect(helperSource).toContain("__vettedCscEnv: cscVetEnv");
+    expect(helperSource).not.toContain('SystemRoot: "C:'); // F-13 no fabricated vet env
     expect(spawnSource).toContain("__vettedCscEnv");
   });
   it("gates arm64 on the vetted env-named candidate, not raw env presence", () => {

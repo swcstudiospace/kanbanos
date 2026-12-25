@@ -247,7 +247,7 @@ globalThis.__smokeInstallHandlers = new Map();
 const __origIpcHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, handler) => { globalThis.__smokeInstallHandlers.set(channel, handler); if (typeof ipcMain.removeHandler === 'function') { try { ipcMain.removeHandler(channel); } catch {} } return __origIpcHandle(channel, handler); };
 await initAutoUpdater({ settingService, updateFeedSource: { url: feedUrl }, deviceMid: '00000000-0000-4000-8000-000000000000', resolveKanbanOSJwtToken: resolver, resolveEndpointOrigin: () => feedUrl });
-async function settle(predicate, windowMs = 1500) {
+async function settle(predicate, windowMs = 1500, allowInFlight = false) {
   // F-15 (this round): stability signature includes wire/log/token counts,
   // not only updater state — a late response/log line resets the window.
   // Require BOTH the signature stable AND the predicate continuously held
@@ -299,7 +299,7 @@ async function settle(predicate, windowMs = 1500) {
   for (;;) {
     const now = Date.now();
     const cur = signature();
-    const held = (!predicate || predicate());
+    const held = (!predicate || predicate()) && (allowInFlight || serverInFlight === 0); // F-18
     // F-18 (review): ONE clock — a signature change OR a held drop resets
     // it, and a full window must also pass since the last response
     // finished. Independent clocks let a late signature change exit with
