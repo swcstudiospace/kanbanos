@@ -134,6 +134,14 @@ export class SubstrateCredentialRejectedError extends Error {
   }
 }
 
+/** F-3: post-attestation POST transport/status failure (timeout/reset or non-401 non-2xx after preSend succeeded on the pinned socket). Transient/retryable — NOT server-unverified (spec §7 boundary: failures after transmission begins are transport failures). Carries no secret. */
+export class SubstrateTransportError extends Error {
+  override readonly name = "SubstrateTransportError";
+  constructor() {
+    super("substrate register transport failure");
+  }
+}
+
 /** Typed error for `substrate/steeringPause` on a session this registry does not own. No state is created. */
 export class SubstrateUnknownSessionError extends Error {
   override readonly name = "SubstrateUnknownSessionError";
@@ -603,9 +611,10 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
       timeoutMs,
       preSend.socket,
     ).catch(() => undefined);
-    if (response === undefined) throw new SubstrateUnverifiedResponderError();
+    if (response === undefined) throw new SubstrateTransportError(); // F-3: preSend attestation already succeeded on the pinned socket — POST timeout/reset is a transient transport failure, not server-unverified
     if (response.status === 401) throw new SubstrateCredentialRejectedError();
-    if (response.status < 200 || response.status >= 300 || headerValue(response.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() !== SUBSTRATE_SERVICE_ID) {
+    if (response.status < 200 || response.status >= 300) throw new SubstrateTransportError(); // F-3: non-401 non-2xx from the attested responder is transport/status failure (retryable attaching), not attestation failure
+    if (headerValue(response.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() !== SUBSTRATE_SERVICE_ID) {
       throw new SubstrateUnverifiedResponderError();
     }
     let body: unknown;
@@ -1531,6 +1540,13 @@ export class SubstrateSessionRegistry {
         this.#transition(record); // needs-credentials (no distinct state in the wire enum)
         // F-2: poll like the missing/empty-token branches so a corrected token
         // supplied without notifyCredentialAvailable/toggle re-attaches.
+        this.#scheduleRetry(record);
+        return;
+      }
+      if (error instanceof SubstrateTransportError) {
+        record.serverUnverified = false; // F-3: attestation succeeded; post-transmission failure is transient (spec §7/§Timeouts: attaching, no subreason, same generation retried) — not server-unverified/needs-credentials
+        record.reachable = undefined;
+        this.#transition(record); // attaching
         this.#scheduleRetry(record);
         return;
       }

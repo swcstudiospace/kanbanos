@@ -457,20 +457,22 @@ export async function createAppMcpConfigurationSource(input: {
       const hostEnv = options.env ?? process.env;
       const aliasNames = tokenValues.length === 0 ? [] : [...new Set([...Object.entries(hostEnv), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && tokenValues.includes(v)).map(([k]) => k))].toSorted(); // F-1: scrub-union alias names (authoritative channel + process.env)
       let nonPlainFpBudget = 8192; // bound revision fingerprinting per prepareRevision call (shared-function DAGs must not re-walk exponentially)
+      const nonPlainFpBudgetError = new Error("nonPlainFp budget exceeded"); // F-2: thrown (propagated past inner catches) -> fail-closed unique revision, never a constant "#budget" that collides beyond the cutoff
+      let nonPlainFpBudgetSerial = 0;
       const nonPlainFp = (val: unknown, seen = new Set<object>()): string => {
-        if ((nonPlainFpBudget -= 1) < 0) return "#budget"; // prune: exhausted subtrees contribute a constant, parents stop expanding them
+        if ((nonPlainFpBudget -= 1) < 0) throw nonPlainFpBudgetError; // F-2: fail closed — a constant here lets snapshots differing only beyond the cutoff share a revision and serve stale
         if (typeof val === "function") {
           if (seen.has(val as object)) return `#fn${memoRefId(val as object)}`;
           seen.add(val as object);
           try {
-            const props = Reflect.ownKeys(val as object).toSorted((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)).map((k) => { const d = Object.getOwnPropertyDescriptor(val, k); if (d !== undefined && !("value" in d)) return `${JSON.stringify(String(k))}=#accessor${d.get !== undefined && d.get !== null ? memoRefId(d.get as object) : 0}`; try { return `${JSON.stringify(String(k))}=${nonPlainFp(d !== undefined && "value" in d ? d.value : (val as Record<PropertyKey, unknown>)[k], seen)}`; } catch { return `${JSON.stringify(String(k))}=?`; } }).join(","); // F-5(rev): descriptor-based — never invoke accessors preserved by snapshotCallerInput
+            const props = Reflect.ownKeys(val as object).toSorted((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)).map((k) => { const d = Object.getOwnPropertyDescriptor(val, k); if (d !== undefined && !("value" in d)) return `${JSON.stringify(String(k))}=#accessor${d.get !== undefined && d.get !== null ? memoRefId(d.get as object) : 0}`; try { return `${JSON.stringify(String(k))}=${nonPlainFp(d !== undefined && "value" in d ? d.value : (val as Record<PropertyKey, unknown>)[k], seen)}`; } catch (e) { if (e === nonPlainFpBudgetError) throw e; return `${JSON.stringify(String(k))}=?`; } }).join(","); // F-5(rev): descriptor-based — never invoke accessors preserved by snapshotCallerInput; F-2: budget exhaustion propagates fail-closed
             let protoPart = "";
             try {
               const proto = (val as { prototype?: unknown }).prototype;
-              if (proto !== null && typeof proto === "object") protoPart = `{${Reflect.ownKeys(proto).filter((k) => k !== "constructor").map((k) => { const d = Object.getOwnPropertyDescriptor(proto, k); if (d !== undefined && !("value" in d)) return `${String(k)}=#accessor${d.get !== undefined && d.get !== null ? memoRefId(d.get as object) : 0}`; try { return `${String(k)}=${nonPlainFp(d !== undefined && "value" in d ? d.value : (proto as Record<PropertyKey, unknown>)[k], seen)}`; } catch { return `${String(k)}=?`; } }).join(",")}}`; // F-5(rev): descriptor-based — never invoke prototype getters
-            } catch { /* keep fn identity only */ }
+              if (proto !== null && typeof proto === "object") protoPart = `{${Reflect.ownKeys(proto).filter((k) => k !== "constructor").map((k) => { const d = Object.getOwnPropertyDescriptor(proto, k); if (d !== undefined && !("value" in d)) return `${String(k)}=#accessor${d.get !== undefined && d.get !== null ? memoRefId(d.get as object) : 0}`; try { return `${String(k)}=${nonPlainFp(d !== undefined && "value" in d ? d.value : (proto as Record<PropertyKey, unknown>)[k], seen)}`; } catch (e) { if (e === nonPlainFpBudgetError) throw e; return `${String(k)}=?`; } }).join(",")}}`; // F-5(rev): descriptor-based — never invoke prototype getters
+            } catch (e) { if (e === nonPlainFpBudgetError) throw e; /* keep fn identity only */ }
             return `#fn${memoRefId(val as object)}{${props}}${protoPart}`;
-          } catch { return `#fn${memoRefId(val as object)}`; } finally { seen.delete(val as object); }
+          } catch (e) { if (e === nonPlainFpBudgetError) throw e; return `#fn${memoRefId(val as object)}`; } finally { seen.delete(val as object); }
         }
         if (val === null || typeof val !== "object") return typeof val === "bigint" ? `#bigint:${val}` : typeof val === "string" ? `#str:${val.length}:${val}` : `#${typeof val}:${String(val)}`;
         if (seen.has(val)) return `#id${memoRefId(val)}`;
@@ -481,10 +483,11 @@ export async function createAppMcpConfigurationSource(input: {
           if (val instanceof Date) return `#date${memoRefId(val)}(${val.getTime()})`;
           const proto = Object.getPrototypeOf(val);
           const prefix = proto === Object.prototype || proto === null ? "" : `#id${memoRefId(val)}`;
-          const props = Reflect.ownKeys(val).filter((k) => !(Array.isArray(val) && k === "length")).toSorted((a, b) => (String(a) < String(b) ? -1 : 1)).map((k) => { const d = Object.getOwnPropertyDescriptor(val, k); if (d !== undefined && !("value" in d)) return `${String(k)}=#accessor${d.get !== undefined && d.get !== null ? memoRefId(d.get as object) : 0}`; try { return `${String(k)}=${nonPlainFp(d !== undefined && "value" in d ? d.value : (val as Record<PropertyKey, unknown>)[k], seen)}`; } catch { return `${String(k)}=?`; } }).join(","); // F-5(rev): descriptor-based — snap.value preserves accessors without invoking; fingerprinting via val[k] re-invoked them on every revision check
+          const props = Reflect.ownKeys(val).filter((k) => !(Array.isArray(val) && k === "length")).toSorted((a, b) => (String(a) < String(b) ? -1 : 1)).map((k) => { const d = Object.getOwnPropertyDescriptor(val, k); if (d !== undefined && !("value" in d)) return `${String(k)}=#accessor${d.get !== undefined && d.get !== null ? memoRefId(d.get as object) : 0}`; try { return `${String(k)}=${nonPlainFp(d !== undefined && "value" in d ? d.value : (val as Record<PropertyKey, unknown>)[k], seen)}`; } catch (e) { if (e === nonPlainFpBudgetError) throw e; return `${String(k)}=?`; } }).join(","); // F-5(rev): descriptor-based — snap.value preserves accessors without invoking; fingerprinting via val[k] re-invoked them on every revision check; F-2: budget propagates fail-closed
           return `${prefix}{${props}}`;
-        } catch { return `#id${memoRefId(val)}`; } finally { seen.delete(val); }
+        } catch (e) { if (e === nonPlainFpBudgetError) throw e; return `#id${memoRefId(val)}`; } finally { seen.delete(val); }
       };
+      const nonPlainFpFailClosed = (v: unknown): string => { try { return nonPlainFp(v); } catch (e) { if (e === nonPlainFpBudgetError) return `#budget-exhausted:${Date.now()}:${++nonPlainFpBudgetSerial}:${Math.random()}`; throw e; } }; // F-2: unique/never-matching revision on budget exhaustion (mirrors identityMemoKey returning null) so the fast path never serves stale beyond the cutoff
       const revOf = (v: unknown, cacheIdentity?: object): string => {
         // F-6: single-read snapshot FIRST (same snapshot prepare uses) —
         // never fingerprint/key the original caller maps: a throwing
@@ -516,11 +519,11 @@ export async function createAppMcpConfigurationSource(input: {
             return false;
           } catch { return true; } finally { seenAcc.delete(val); }
         };
-        if (hasAccessorDeep(v)) return createHash("sha256").update(`accessor|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${nonPlainFp(snap.value)}`).digest("hex"); // F-2: stable fingerprint of the single-read snapshot, never unique-per-call
-        if (snap.nonPlain) return createHash("sha256").update(`nonplain|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${nonPlainFp(snap.value)}`).digest("hex");
+        if (hasAccessorDeep(v)) return createHash("sha256").update(`accessor|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${nonPlainFpFailClosed(snap.value)}`).digest("hex"); // F-2: stable fingerprint of the single-read snapshot, never unique-per-call (except budget exhaustion, fail-closed)
+        if (snap.nonPlain) return createHash("sha256").update(`nonplain|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${nonPlainFpFailClosed(snap.value)}`).digest("hex");
         const memo = identityMemoKey(snap.value, cacheIdentity ?? (v !== null && typeof v === "object" ? v : undefined));
         if (memo !== null) return memo;
-        if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}|${nonPlainFp(snap.value)}`).digest("hex"); // F-2: stable snapshot fingerprint, never unique-per-call
+        if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}|${nonPlainFpFailClosed(snap.value)}`).digest("hex"); // F-2: stable snapshot fingerprint, never unique-per-call (except budget exhaustion, fail-closed)
         let key = "";
         try { key = mcpConfigKey(snap.value); } catch { return createHash("sha256").update(`unkeyable|${String(snap.value)}`).digest("hex"); }
         return createHash("sha256").update(key).digest("hex");

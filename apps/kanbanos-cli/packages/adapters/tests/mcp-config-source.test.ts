@@ -5,6 +5,35 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createDynamicMcpConfigSource } from "../src/mcp/config-source.js";
 
+it("F-1: unfingerprintable (over-budget) memoized snapshot serves stably without restore/notify churn", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-fp-budget-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  const big: Record<string, unknown> = {};
+  for (let i = 0; i < 2500; i += 1) big[`s${i}`] = { command: "node", args: [String(i)] };
+  let cached: never;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: () => (cached ??= { servers: big } as never),
+  });
+  try {
+    const first = source.getSnapshot();
+    const listener = vi.fn();
+    source.subscribe(listener);
+    expect(source.getSnapshot()).toBe(first);
+    expect(source.getSnapshot()).toBe(first);
+    await Promise.resolve();
+    expect(listener).not.toHaveBeenCalled();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 const { watchers } = vi.hoisted(() => ({ watchers: [] as EventEmitter[] }));
 vi.mock("chokidar", () => ({
   watch: () => {

@@ -14,6 +14,18 @@ import {
   type SubstrateSessionDeps,
 } from "../src/index.js";
 import { isProvablyLiveSubstrateMcpEntry } from "../src/substrate-session.js";
+import { SubstrateTransportError } from "../src/substrate-session.js";
+
+it("F-3: post-attestation transport failure is retryable attaching, not server-unverified/needs-credentials", async () => {
+  const { registry, scheduler } = setup({
+    register: async () => {
+      throw new SubstrateTransportError();
+    },
+  });
+  await attachSession(registry, scheduler);
+  expect(registry.getStatus("s1")?.state).toBe("attaching");
+  expect(scheduler.pendingDelays().length).toBeGreaterThan(0);
+});
 
 /** Manual scheduler: background work runs only when the test flushes it, so sync-ack is observable. */
 class ManualScheduler {

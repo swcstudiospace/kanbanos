@@ -785,7 +785,10 @@ function createConfigView(
           // mutation — require fingerprint stability too. F-19: record
           // the raw snapshot on this path when unset (restore paths keep
           // lastRawSnapshot pointing at prepare's mutated object).
-          const fpOk = currentFingerprint !== null && !currentFingerprint.startsWith("#unfingerprintable") && deepFingerprint(current) === currentFingerprint; // F-8: null/sentinel baseline never proves unchanged
+          const fpBaselineUnknown = currentFingerprint === null || currentFingerprint.startsWith("#unfingerprintable"); // F-1: sentinel/null = unknown, not mutation
+          const curFpFast = fpBaselineUnknown ? null : deepFingerprint(current);
+          const fpUnknownFast = fpBaselineUnknown || curFpFast === null || curFpFast.startsWith("#unfingerprintable");
+          const fpOk = fpUnknownFast || curFpFast === currentFingerprint; // F-1: fall back to JSON-key stability (k===currentKey), no restore/notify churn
           if (k === currentKey && fpOk) { if (lastRawSnapshot === undefined) lastRawSnapshot = current; return current; }
         }
       }
@@ -810,7 +813,7 @@ function createConfigView(
         try { mutatedKey = mcpConfigKey(current); } catch { mutatedKey = null; }
         // F-20: handler/prototype-only mutation leaves mutatedKey unchanged.
         const currentFp = deepFingerprint(current);
-        const fpMutated = currentFingerprint === null || currentFingerprint.startsWith("#unfingerprintable") || currentFp === null || currentFp.startsWith("#unfingerprintable") || currentFp !== currentFingerprint; // F-8: null/sentinel baseline counts as mutated, never silently disables detection
+        const fpMutated = currentFingerprint !== null && !currentFingerprint.startsWith("#unfingerprintable") && currentFp !== null && !currentFp.startsWith("#unfingerprintable") && currentFp !== currentFingerprint; // F-1: sentinel/null on either side = unknown -> JSON-key stability below, never mutation (no per-read restore/notify churn)
         if (!fpMutated && (mutatedKey ?? "\u0000unkeyable") === currentKey) { lastRefreshFailureKey = undefined; } else if (fpMutated || (mutatedKey ?? "\u0000unkeyable") !== currentKey) {
           let handled = false;
           try {
@@ -825,7 +828,7 @@ function createConfigView(
               // (currentKey stays the pristine key; lastRawSnapshot=fresh
               // keeps later reads on the pristine clone).
               const freshFp = deepFingerprint(fresh);
-              if (freshKey === mutatedKey && (currentFp === null || currentFp.startsWith("#unfingerprintable") || freshFp === null || freshFp.startsWith("#unfingerprintable") || freshFp === currentFp)) { // F-8: sentinel never proves equality — restore pristine
+              if (freshKey === mutatedKey && currentFp !== null && !currentFp.startsWith("#unfingerprintable") && freshFp !== null && !freshFp.startsWith("#unfingerprintable") && freshFp === currentFp) { // F-1: restore pristine only on proven (non-sentinel) fingerprint equality with mutated content; sentinel = unknown, never proof
                 let restored: typeof current | undefined;
                 try { restored = pristineClone !== undefined ? stableSnapshotClone(pristineClone) : undefined; } catch { restored = undefined; }
                 if (restored !== undefined) {
@@ -893,8 +896,9 @@ function createConfigView(
       try { curJsonKey = mcpConfigKey(current); } catch { curJsonKey = null; }
       const curFpElse = deepFingerprint(current);
       const nextFpElse = deepFingerprint(next);
-      const driftedElse = (curJsonKey === null || curJsonKey !== currentKey) || currentFingerprint === null || currentFingerprint.startsWith("#unfingerprintable") || curFpElse === null || curFpElse.startsWith("#unfingerprintable") || curFpElse !== currentFingerprint; // F-8: null/sentinel baseline is drifted, never unchanged
-      const nextDriftedElse = nextFpElse !== currentFingerprint; // F-2: a fresh handler-only swap (same JSON key, untouched current) must still be adopted
+      const fpUnknownElse = currentFingerprint === null || currentFingerprint.startsWith("#unfingerprintable") || curFpElse === null || curFpElse.startsWith("#unfingerprintable"); // F-1: sentinel = unknown, not drifted and not proven-equal
+      const driftedElse = (curJsonKey === null || curJsonKey !== currentKey) || (!fpUnknownElse && curFpElse !== currentFingerprint); // F-1: unknown falls back to JSON-key drift only — no per-read restore/notify churn; proven handler-only drift still detected when fingerprints are computable
+      const nextDriftedElse = !fpUnknownElse && nextFpElse !== null && !nextFpElse.startsWith("#unfingerprintable") && nextFpElse !== currentFingerprint; // F-2/F-1: fresh handler-only swap adopted when computable; sentinel next = unknown (JSON key above decides adoption)
       if (driftedElse && curJsonKey !== null && curJsonKey === nextKey && curFpElse !== null && !curFpElse.startsWith("#unfingerprintable") && nextFpElse === curFpElse && pristineClone !== undefined) { // F-3: two sentinel fingerprints are equal strings, not proof of equal content — never restore+notify on sentinel equality
         let restoredElse: typeof current | undefined;
         try { restoredElse = stableSnapshotClone(pristineClone); } catch { restoredElse = undefined; }
