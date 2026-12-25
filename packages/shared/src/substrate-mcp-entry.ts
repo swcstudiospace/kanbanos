@@ -243,21 +243,20 @@ function computeTokenForms(t: string): TokenForms {
   let uri = "";
   try { uri = encodeURIComponent(t); } catch { uri = ""; }
   const reversed = Array.from(t).reverse().join("");
-  const forms = [std, std.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""), hex, uri].filter((f) => f !== "");
+  const forms = [std, std.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""), hex, hex.toUpperCase(), uri].filter((f) => f !== ""); // F-26: upper-case hex is the same encoding — include it so literal/compact checks match any case
   return { token: t, forms, compactForms: [...new Set([compactAlnumShared(t), ...forms.map(compactAlnumShared)])].filter((f) => f !== ""), reversed, byteLength: bytes.length, compactToken: compactAlnumShared(t), compactEncodedForms: [...new Set(forms.map(compactAlnumShared))].filter((f) => f !== "") };
 }
 function decodedContainsToken(decoded: string, entries: TokenForms[]): boolean {
-  // F-14: decoded/encoded-form matching is gated to tokens of >=8 UTF-8
-  // bytes — short tokens' b64/hex/reversed forms appear inside ordinary
-  // decoded text and false-positive (over-redaction/removal of clean
-  // entries). Literal token matching (below) is unaffected.
-  return entries.some((tf) => tf.byteLength >= 8 && (decoded.includes(tf.token) || decoded.includes(tf.reversed) || tf.forms.some((f) => decoded.includes(f))));
+  // F-24/F-25: no length floor (F-3 fail-closed) — a short token's
+  // encoded/decoded form must still match; gating to >=8 bytes let
+  // base64(prefix+shortToken) with no length validation evade the scan.
+  return entries.some((tf) => decoded.includes(tf.token) || decoded.includes(tf.reversed) || tf.forms.some((f) => decoded.includes(f)));
 }
 function tokenScalarMatches(value: string, tokenValues: string[]): boolean {
   const entries = tokenValues.filter((t) => t !== "").map(computeTokenForms);
   if (entries.length === 0) return false;
   const literalHit = (s: string): boolean =>
-    entries.some((tf) => s.includes(tf.token) || s.includes(tf.reversed) || (tf.byteLength >= 8 && tf.forms.some((f) => s.includes(f)))); // F-14: encoded forms gated to >=8-byte tokens
+    entries.some((tf) => s.includes(tf.token) || s.includes(tf.reversed) || tf.forms.some((f) => s.includes(f))); // F-24/F-25: encoded forms at any token length (no F-14 >=8-byte floor)
   if (literalHit(value)) return true;
   // F-8: normalize/scan once per scalar, not once per token; candidate
   // decodes are computed once and checked against all tokens (no
@@ -267,7 +266,7 @@ function tokenScalarMatches(value: string, tokenValues: string[]): boolean {
   const compact = compactAlnumShared(value);
   const compactNfkc = nfkc !== value ? compactAlnumShared(nfkc) : compact;
   const reversedCompact = Array.from(compactNfkc).reverse().join("");
-  const compactHit = (s: string): boolean => entries.some((tf) => (tf.compactToken !== "" && s.includes(tf.compactToken)) || (tf.byteLength >= 8 && tf.compactEncodedForms.some((f) => s.includes(f)))); // F-14: compact literal token at any length; compact encoded forms only for >=8-byte tokens
+  const compactHit = (s: string): boolean => { const ls = s.toLowerCase(); return entries.some((tf) => (tf.compactToken !== "" && s.includes(tf.compactToken)) || tf.compactEncodedForms.some((f) => s.includes(f) || ls.includes(f.toLowerCase()))); }; // F-25 any length; F-26 case-folded so separator-split upper/mixed-case hex matches the lower-case hex form
   if (compactHit(compact) || compactHit(compactNfkc) || compactHit(reversedCompact)) return true;
   if (value.includes("%")) {
     try { const dec = decodeURIComponent(value); if (dec !== value && decodedContainsToken(dec, entries)) return true; } catch { /* not url-encoded */ }
@@ -276,14 +275,14 @@ function tokenScalarMatches(value: string, tokenValues: string[]): boolean {
   // once per token set (single alternation + per-decode cache) instead of
   // rescanning every token/form per candidate, and dedupe decode slices —
   // no token x match x offset x token blowup on large values.
-  const longEntries = entries.filter((tf) => tf.byteLength >= 8);
+  const longEntries = entries; // F-25: decoded b64/hex scans cover ALL tokens — excluding <8-byte tokens let base64/hex(prefix+shortToken) evade
   if (longEntries.length === 0) return false;
   const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const decodedRe = new RegExp(longEntries.flatMap((tf) => [escRe(tf.token), escRe(tf.reversed), ...tf.forms.map(escRe)]).join("|"));
   const decodedCache = new Map<string, boolean>();
   const decodedHit = (dec: string): boolean => { let hit = decodedCache.get(dec); if (hit === undefined) { hit = decodedRe.test(dec); decodedCache.set(dec, hit); } return hit; };
   const minLongByteLen = Math.min(...longEntries.map((tf) => tf.byteLength));
-  const minB64Len = Math.max(8, Math.ceil(minLongByteLen / 3) * 4);
+  const minB64Len = Math.max(4, Math.ceil(minLongByteLen / 3) * 4); // F-25: no 8-char floor for short tokens
   const seenSlices = new Set<string>();
   for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) {
     const cand = match[0];
@@ -306,7 +305,7 @@ function tokenScalarMatches(value: string, tokenValues: string[]): boolean {
     const enc = (s: string): string => toLatin1(utf8Encoder.encode(s));
     return [enc(tf.token), enc(tf.reversed), ...tf.forms.map((f) => enc(f))];
   }).filter((n) => n !== "");
-  for (const match of nfkc.matchAll(/[0-9a-fA-F]{16,}/g)) {
+  for (const match of nfkc.matchAll(/[0-9a-fA-F]{4,}/g)) { // F-25: {16,} missed hex(prefix+shortToken); the minLongByteLen*2 check below still bounds work per token set
     const run = match[0];
     if (run.length < minLongByteLen * 2) continue;
     const alignments = run.length % 2 === 0 ? [run] : [run.slice(1), run.slice(0, -1)];
