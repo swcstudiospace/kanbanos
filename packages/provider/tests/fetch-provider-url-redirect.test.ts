@@ -971,7 +971,11 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     ).rejects.toThrow();
     expect(globalThis.fetch).not.toHaveBeenCalled();
     globalThis.fetch = (async () => new Response("ok", { status: 200 })) as typeof fetch;
-    const response = await fetchLocalProviderUrl("http://127.0.0.1:9000/custom", { method: "GET" }, { configuredBasePath: "/custom" });
+    const response = await fetchLocalProviderUrl(
+      "http://127.0.0.1:9000/custom",
+      { method: "GET" },
+      { configuredBasePath: "/custom" },
+    );
     expect(response.status).toBe(200);
   });
 

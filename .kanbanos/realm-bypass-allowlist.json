@@ -100,6 +100,15 @@
         "apps/kanbanos-cli/packages/core/src/tool/handlers/workflow-drafts.ts",
         "apps/kanbanos-cli/packages/core/src/tool/handlers/workflow-path-source.ts"
       ]
+    },
+    {
+      "id": "dwf-continuum-adapter",
+      "class": "spawn",
+      "reason": "Host infrastructure, not a model tool: the dwf continuum mirror\u2019s out-of-process plane sender (landed by #113). execFileSync runs only the configured bendsql binary with a fixed argv (the plane password travels via env, never argv) and the configured python publish script with a fixed argv and a scrubbed env allowlist. The adapter is inert unless KANBANOS_CONTINUUM_ADAPTER is exactly \"1\"; no model tool call can reach or configure these sites. Recorded as the repair exception for the batch-merge fallout (PR #129) rather than re-homing the plane sender into the Realm.",
+      "owner": "Lane E: Realm isolation (guard); continuum lane (re-homing)",
+      "paths": [
+        "apps/kanbanos-cli/packages/adapters/src/storage/session-store/repositories/dwf-continuum-adapter.ts"
+      ]
     }
   ]
 }

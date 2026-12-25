@@ -461,13 +461,36 @@ for (const scenario of scenarios) {
       `${scenario.name}: phase B result must carry tokenCalls`,
     );
     await stat(root); // F-27: cleaned-up root fails loud here instead of missing error/audit files reading as null/0 pass
-    const readAuditErr = async (p) => { try { return await readFile(p, "utf8"); } catch (e) { if (e?.code === "ENOENT") return null; throw e; } }; // F-27: only a genuine ENOENT (no error recorded) is null; other read failures fail loud
+    const readAuditErr = async (p) => {
+      try {
+        return await readFile(p, "utf8");
+      } catch (e) {
+        if (e?.code === "ENOENT") return null;
+        throw e;
+      }
+    }; // F-27: only a genuine ENOENT (no error recorded) is null; other read failures fail loud
     const tokenPatchErrorFile = await readAuditErr(resolve(root, "token-patch-error-B.txt"));
-    assert.equal(tokenPatchErrorFile, null, `${scenario.name}: tokenCalls audit patch must not fail (error=${tokenPatchErrorFile})`);
+    assert.equal(
+      tokenPatchErrorFile,
+      null,
+      `${scenario.name}: tokenCalls audit patch must not fail (error=${tokenPatchErrorFile})`,
+    );
     const tokenPatchErrorFileA = await readAuditErr(resolve(root, "token-patch-error-A.txt")); // F-19: phase A audit file is gated too, not only B
-    assert.equal(tokenPatchErrorFileA, null, `${scenario.name}: phase A tokenCalls audit patch must not fail (error=${tokenPatchErrorFileA})`);
-    assert.equal(B.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (B.tokenPatchError=${B.tokenPatchError})`);
-    assert.equal(A.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (A.tokenPatchError=${A.tokenPatchError})`);
+    assert.equal(
+      tokenPatchErrorFileA,
+      null,
+      `${scenario.name}: phase A tokenCalls audit patch must not fail (error=${tokenPatchErrorFileA})`,
+    );
+    assert.equal(
+      B.tokenPatchError ?? null,
+      null,
+      `${scenario.name}: tokenCalls audit patch must not fail (B.tokenPatchError=${B.tokenPatchError})`,
+    );
+    assert.equal(
+      A.tokenPatchError ?? null,
+      null,
+      `${scenario.name}: tokenCalls audit patch must not fail (A.tokenPatchError=${A.tokenPatchError})`,
+    );
     // F-20 (review): gate the token-calls-*.txt audit files too — a
     // resolver call landing after the final result-*.json write (lazy
     // timer between settle and app.exit) writes only the audit file
@@ -483,9 +506,17 @@ for (const scenario of scenarios) {
     }
     // F-26: admitted-path result-B.json patch can race app.exit — cross-check B.tokenCalls against the synchronously-written audit file; a lost patch (stale 0 vs audit>0) fails loud, never vacuous-pass.
     const auditB = await readAuditErr(resolve(root, "token-calls-B.txt"));
-    assert.equal(B.tokenCalls, auditB === null ? 0 : Number(auditB.trim()), `${scenario.name}: phase B tokenCalls must match audit file (patch race)`);
+    assert.equal(
+      B.tokenCalls,
+      auditB === null ? 0 : Number(auditB.trim()),
+      `${scenario.name}: phase B tokenCalls must match audit file (patch race)`,
+    );
     const auditA = await readAuditErr(resolve(root, "token-calls-A.txt")); // F-21 (review): phase A result must also match its audit file — a late lazy call after the phase-A snapshot/window cannot pass vacuously
-    assert.equal(A.tokenCalls, auditA === null ? 0 : Number(auditA.trim()), `${scenario.name}: phase A tokenCalls must match audit file (patch race)`);
+    assert.equal(
+      A.tokenCalls,
+      auditA === null ? 0 : Number(auditA.trim()),
+      `${scenario.name}: phase A tokenCalls must match audit file (patch race)`,
+    );
     assert.equal(
       B.tokenCalls,
       0,

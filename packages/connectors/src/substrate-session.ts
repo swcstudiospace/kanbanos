@@ -549,13 +549,31 @@ function substrateHttpRoundTrip(
         req.destroy();
       }
     };
+    // F-3 (repair): a fresh socket is still connecting when it is assigned
+    // (remoteAddress/remotePort are undefined until 'connect'), so send()'s
+    // loopback proof must wait for the connection instead of failing every
+    // round-trip: defer to the socket's 'connect' event, then run the same
+    // checks. A connected socket whose peer is not exactly the dialled
+    // loopback endpoint — or one that never connects — still fails closed.
+    let connectWaitArmed = false;
+    const attemptSend = () => {
+      if (socket === undefined || sent || settled) return;
+      if (socket.connecting) {
+        if (!connectWaitArmed) {
+          connectWaitArmed = true;
+          socket.once("connect", () => send());
+        }
+        return;
+      }
+      send();
+    };
     req.on("socket", (assigned: Socket) => {
       socket = assigned;
-      send();
+      attemptSend();
     });
     if (req.socket) {
       socket = req.socket as Socket;
-      queueMicrotask(send);
+      queueMicrotask(attemptSend);
     }
   });
 }
@@ -1019,6 +1037,14 @@ export class SubstrateSessionRegistry {
         try { drainVerified = verifier === undefined || verifier(request); } catch { return false; } // F-2: a throwing verifier fails closed (not applied) at drain
         return tokenOk && drainVerified;
       }
+      // F-4 (repair): a sender that was a LOCAL attached session at intake
+      // (its generation was snapshotted into the queued entry) but is no
+      // longer attached as that incarnation — ended or detached — loses
+      // its queued steering here; it must not fall through to the
+      // verifier-only branch below, which exists for senders that never had
+      // a local record.
+      const queuedSender = request as SteeringRequest & { senderGeneration?: number };
+      if (queuedSender.senderGeneration !== undefined) return false;
       const staleLocalSender = [...this.#sessions.values()].some(
         (other) =>
           other.sessionId !== record.sessionId &&
@@ -1197,13 +1223,17 @@ export class SubstrateSessionRegistry {
 
   #hasCredential(record: SessionRecord): boolean {
     if (record.credentialRejected) return false;
-    // F-44: a present credential value counts even when a decoupled
-    // hasCredential() says false — otherwise a usable credential is stranded
-    // in needs-credentials without ever being probed/registered.
-    const token = this.#credentialToken();
-    if (token !== undefined && token !== "") return true;
+    // Presence authority is the hasCredential dep alone (see the deps
+    // contract: "Presence only; the value is read separately via credential
+    // at register time"). The register-time guard in #attachOnce still fails
+    // closed when the value itself is empty/absent, so a present-but-empty
+    // value cannot strand a session either. (Repair: a review-round change
+    // let a present credential() value override an explicit
+    // hasCredential() === false, inverting the documented precedence and
+    // breaking spec scenario 11.)
     if (this.#deps.hasCredential !== undefined) return this.#deps.hasCredential();
-    return false;
+    const token = this.#credentialToken();
+    return token !== undefined && token !== "";
   }
 
   #decide(record: SessionRecord): SubstrateAttachState {

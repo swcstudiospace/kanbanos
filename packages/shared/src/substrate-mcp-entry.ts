@@ -62,7 +62,9 @@ function connectionRecord(entry: Record<string, unknown>): {
   const conn = r.value;
   return {
     rec:
-      conn !== null && (typeof conn === "object" || typeof conn === "function") && !Array.isArray(conn)
+      conn !== null &&
+      (typeof conn === "object" || typeof conn === "function") &&
+      !Array.isArray(conn)
         ? (conn as Record<string, unknown>)
         : undefined,
     threw: false,
@@ -92,13 +94,21 @@ function entryUrlsInternal(entry: Record<string, unknown>): { urls: string[]; th
   const seenConn = new Set<object>([entry]);
   let nested = connR.rec;
   while (nested !== undefined) {
-    if (seenConn.has(nested)) { threw = true; break; }
+    if (seenConn.has(nested)) {
+      threw = true;
+      break;
+    }
     seenConn.add(nested);
     collect(nested);
     const r = readField(nested, "connection");
-    if (r.threw) { threw = true; break; }
+    if (r.threw) {
+      threw = true;
+      break;
+    }
     nested =
-      r.value !== null && (typeof r.value === "object" || typeof r.value === "function") && !Array.isArray(r.value)
+      r.value !== null &&
+      (typeof r.value === "object" || typeof r.value === "function") &&
+      !Array.isArray(r.value)
         ? (r.value as Record<string, unknown>)
         : undefined;
   }
@@ -129,10 +139,21 @@ function entryTransportInternal(entry: Record<string, unknown>): {
   let nested = connR.rec;
   while (nested !== undefined) {
     const r = readField(nested, "connection");
-    if (r.threw) { threw = true; break; }
-    const nextRec = r.value !== null && (typeof r.value === "object" || typeof r.value === "function") && !Array.isArray(r.value) ? (r.value as Record<string, unknown>) : undefined;
+    if (r.threw) {
+      threw = true;
+      break;
+    }
+    const nextRec =
+      r.value !== null &&
+      (typeof r.value === "object" || typeof r.value === "function") &&
+      !Array.isArray(r.value)
+        ? (r.value as Record<string, unknown>)
+        : undefined;
     if (nextRec !== undefined) {
-      if (seenConn.has(nextRec)) { threw = true; break; }
+      if (seenConn.has(nextRec)) {
+        threw = true;
+        break;
+      }
       seenConn.add(nextRec);
       candidates.push(readField(nextRec, "type"), readField(nextRec, "transport"));
     }
@@ -187,7 +208,11 @@ function materializeTokenValues(opts?: SubstrateTokenMatchOptions): string[] | u
     // collections (Set/array-likes) are spread fresh so tokens added after a
     // first call (rotation) are seen instead of matching a stale snapshot.
     let selfIterator = false;
-    try { selfIterator = tv[Symbol.iterator]?.() === (tv as unknown); } catch { selfIterator = false; }
+    try {
+      selfIterator = tv[Symbol.iterator]?.() === (tv as unknown);
+    } catch {
+      selfIterator = false;
+    }
     if (!selfIterator) return [...tv];
     const hit = tokenValuesCache.get(tv);
     if (hit !== undefined) return hit;
@@ -240,7 +265,10 @@ function isSubstrateBearer(
   const bearerRead = readField(entry, "bearerTokenEnvVar");
   if (bearerRead.threw) return true;
   const bearerRef = bearerRead.value;
-  if (typeof bearerRef === "string" && bearerRef.trim().toUpperCase() === SUBSTRATE_TOKEN_ENV_VAR_NAME)
+  if (
+    typeof bearerRef === "string" &&
+    bearerRef.trim().toUpperCase() === SUBSTRATE_TOKEN_ENV_VAR_NAME
+  )
     return true;
   // F-82: by value, not header name — any header referencing SUBSTRATE_TOKEN
   // (Authorization/Proxy-Authorization/X-Api-Key/...) counts, as does any
@@ -273,7 +301,8 @@ function isSubstrateBearer(
     if (--bearerBudget < 0) return true; // F-3: budget exhausted — fail closed instead of re-walking a shared DAG indefinitely
     seen.add(value);
     try {
-      if (value instanceof String) { // F-3(rev): boxed String carries its full text — the own-key walk below sees only single-character indices and misses the token/URL text
+      if (value instanceof String) {
+        // F-3(rev): boxed String carries its full text — the own-key walk below sees only single-character indices and misses the token/URL text
         const prim = String.prototype.valueOf.call(value);
         if (
           tokenValueMatches(prim, opts) ||
@@ -281,14 +310,27 @@ function isSubstrateBearer(
           (credential && /substrate_token/i.test(prim))
         )
           return true;
-        return Reflect.ownKeys(value).some((k) => { // extra own props beyond indices/length are still client-readable
+        return Reflect.ownKeys(value).some((k) => {
+          // extra own props beyond indices/length are still client-readable
           if (k === "length" || (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k))) return false;
           const cred = credential || (typeof k === "string" && CREDENTIAL_KEY_RE.test(k));
-          if (cred && typeof k === "string" && (/substrate_token/i.test(k) || tokenValueMatches(k, opts))) return true;
+          if (
+            cred &&
+            typeof k === "string" &&
+            (/substrate_token/i.test(k) || tokenValueMatches(k, opts))
+          )
+            return true;
           const fd = Object.getOwnPropertyDescriptor(value, k);
           if (fd !== undefined && !("value" in fd)) return true; // F-9: accessor fail-closed
           let val: unknown;
-          try { val = fd !== undefined && "value" in fd ? fd.value : (value as unknown as Record<PropertyKey, unknown>)[k]; } catch { return true; }
+          try {
+            val =
+              fd !== undefined && "value" in fd
+                ? fd.value
+                : (value as unknown as Record<PropertyKey, unknown>)[k];
+          } catch {
+            return true;
+          }
           return visit(val, seen, cred);
         });
       }
@@ -299,7 +341,8 @@ function isSubstrateBearer(
         // token — so walk them like object keys, fail-closed on accessors.
         return Reflect.ownKeys(value).some((k) => {
           if (k === "length") return false;
-          if (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k) && Number(k) < value.length) return false;
+          if (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k) && Number(k) < value.length)
+            return false;
           const cred = credential || (typeof k === "string" && CREDENTIAL_KEY_RE.test(k));
           if (
             cred &&
@@ -311,7 +354,10 @@ function isSubstrateBearer(
           const fd = Object.getOwnPropertyDescriptor(value, k);
           if (fd !== undefined && !("value" in fd)) return true; // F-9: accessor fail-closed, as below
           try {
-            val = fd !== undefined && "value" in fd ? fd.value : (value as unknown as Record<PropertyKey, unknown>)[k];
+            val =
+              fd !== undefined && "value" in fd
+                ? fd.value
+                : (value as unknown as Record<PropertyKey, unknown>)[k];
           } catch {
             return true;
           }
@@ -348,7 +394,10 @@ function isSubstrateBearer(
           const fd = Object.getOwnPropertyDescriptor(value, k);
           if (fd !== undefined && !("value" in fd)) return true; // F-9: accessor — fail closed without invoking (flipping getter TOCTOU)
           try {
-            val = fd !== undefined && "value" in fd ? fd.value : (value as unknown as Record<PropertyKey, unknown>)[k];
+            val =
+              fd !== undefined && "value" in fd
+                ? fd.value
+                : (value as unknown as Record<PropertyKey, unknown>)[k];
           } catch {
             return true;
           }
@@ -370,7 +419,10 @@ function isSubstrateBearer(
         const fd = Object.getOwnPropertyDescriptor(value, key);
         if (fd !== undefined && !("value" in fd)) return true; // F-9: accessor — fail closed without invoking (flipping getter TOCTOU)
         try {
-          val = fd !== undefined && "value" in fd ? fd.value : (value as Record<PropertyKey, unknown>)[key];
+          val =
+            fd !== undefined && "value" in fd
+              ? fd.value
+              : (value as Record<PropertyKey, unknown>)[key];
         } catch {
           return true;
         }
@@ -428,9 +480,16 @@ export function isLoopbackHost(rawHost: string): boolean {
   const oct = (s: string): boolean => /^\d{1,3}$/.test(s) && Number(s) <= 255;
   const dotted = h.split(".");
   if (dotted.length === 4 && dotted[0] === "127" && dotted.slice(1).every(oct)) return true;
-  if (dotted.length === 2 && dotted[0] === "127" && oct(dotted[1])) return true;
-  if (/^\d+$/.test(h)) { const n = Number(h); if (n <= 0xffffffff && (n >>> 24) === 127) return true; }
-  if (/^0x[0-9a-f]+$/.test(h)) { const n = parseInt(h, 16); if (n <= 0xffffffff && (n >>> 24) === 127) return true; }
+  if (dotted.length === 2 && dotted[0] === "127" && dotted[1] !== undefined && oct(dotted[1]))
+    return true;
+  if (/^\d+$/.test(h)) {
+    const n = Number(h);
+    if (n <= 0xffffffff && n >>> 24 === 127) return true;
+  }
+  if (/^0x[0-9a-f]+$/.test(h)) {
+    const n = parseInt(h, 16);
+    if (n <= 0xffffffff && n >>> 24 === 127) return true;
+  }
   if (h === "::1" || h === "0:0:0:0:0:0:0:1") return true;
   if (
     /^(?:0*:){5}ffff:(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|7f[0-9a-f]{2}:0*1)$/.test(h) ||
@@ -570,5 +629,9 @@ export function isProvablyLiveSubstrateMcpEntry(
   // URL-less connected/connecting remote projections prove no 7410/bearer
   // target — a legitimate user URL-less http server would match this shape,
   // so URL-less live remote projections fail closed as still live.
-  return (status === "connected" || status === "connecting") && transport !== undefined && REMOTE_TRANSPORTS.has(transport);
+  return (
+    (status === "connected" || status === "connecting") &&
+    transport !== undefined &&
+    REMOTE_TRANSPORTS.has(transport)
+  );
 }

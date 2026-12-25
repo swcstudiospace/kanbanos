@@ -503,8 +503,13 @@ describe("PhoenixSupervisor", () => {
       supervisor.record().child!.kill("SIGKILL");
       // Poll on the relaunch record, not phase: phase stays "listening" until
       // the exit event is processed, so a phase poll can assert too early.
+      // (Driver repair in PR #129: the poll must also wait for the relaunch
+      // probe to settle — the record is written at stub startup, before the
+      // probe's first round-trip can complete, so asserting the phase the
+      // moment the record appears races the probe in any loaded environment.
+      // Same 5s deadline, assertions below unchanged.)
       const deadline = Date.now() + 5_000;
-      while (stub.records().length < 2 && Date.now() < deadline) {
+      while ((stub.records().length < 2 || supervisor.status().phase !== "listening") && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 25));
       }
       expect(supervisor.status().phase).toBe("listening");

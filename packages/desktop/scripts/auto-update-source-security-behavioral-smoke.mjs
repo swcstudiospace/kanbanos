@@ -42,21 +42,36 @@ import { _electron } from "playwright-core";
 {
   const a = process.argv;
   const has = (f) => a.includes(f);
-  const legFlags = ["--platform-leg", "--platform-leg-if-capable", "--appimage", "--nsis", "--appimage-if-linux", "--nsis-if-windows"];
+  const legFlags = [
+    "--platform-leg",
+    "--platform-leg-if-capable",
+    "--appimage",
+    "--nsis",
+    "--appimage-if-linux",
+    "--nsis-if-windows",
+  ];
   const legOccurrences = a.filter((x) => legFlags.includes(x)).length;
   // F-17 (review): exactly one leg flag total — duplicates of any leg
   // flag (--appimage + --appimage-if-linux included) and any combination
   // (--platform-leg-if-capable + an explicit leg, appimage + nsis) fail
   // loud before any flag-push below can mask or duplicate the conflict.
   const legs = [legOccurrences > 1];
-  if (legs.some(Boolean)) { console.error("FAIL auto-update-source-security-behavioral-smoke: conflicting/duplicate platform flags"); process.exit(1); }
+  if (legs.some(Boolean)) {
+    console.error(
+      "FAIL auto-update-source-security-behavioral-smoke: conflicting/duplicate platform flags",
+    );
+    process.exit(1);
+  }
 }
 // F-18 (review): never push leg flags onto process.argv AFTER the
 // duplicate/conflict guard above has run — a pushed flag evades the
 // guard's count and the later --*-if-* SKIP checks. Record the implied
 // leg in a local instead; variant detection below reads it directly.
 let platformVariant = null;
-if (process.argv.includes("--platform-leg-if-capable") && !process.argv.includes("--platform-leg")) {
+if (
+  process.argv.includes("--platform-leg-if-capable") &&
+  !process.argv.includes("--platform-leg")
+) {
   if (process.platform === "linux") platformVariant = "appimage";
   else if (process.platform === "win32") platformVariant = "nsis";
   else {
@@ -86,7 +101,8 @@ if (process.argv.includes("--platform-leg")) {
     process.exit(1);
   }
 }
-const variant = platformVariant ??
+const variant =
+  platformVariant ??
   (process.argv.includes("--nsis") || process.argv.includes("--nsis-if-windows")
     ? "nsis"
     : process.argv.includes("--appimage") || process.argv.includes("--appimage-if-linux")
@@ -127,8 +143,18 @@ if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") 
 // F-16 (this round): standalone --appimage/--nsis fail loud early
 // off-platform with the platform cause, instead of failing indirectly
 // later (e.g. missing AppImageUpdater construction in the fixture).
-if (process.argv.includes("--appimage") && process.platform !== "linux") { console.error(`FAIL auto-update-source-security-behavioral-smoke (--appimage): requires linux host, got ${process.platform} — no AppImage evidence`); process.exit(1); }
-if (process.argv.includes("--nsis") && process.platform !== "win32") { console.error(`FAIL auto-update-source-security-behavioral-smoke (--nsis): requires win32 host, got ${process.platform} — no NSIS evidence`); process.exit(1); }
+if (process.argv.includes("--appimage") && process.platform !== "linux") {
+  console.error(
+    `FAIL auto-update-source-security-behavioral-smoke (--appimage): requires linux host, got ${process.platform} — no AppImage evidence`,
+  );
+  process.exit(1);
+}
+if (process.argv.includes("--nsis") && process.platform !== "win32") {
+  console.error(
+    `FAIL auto-update-source-security-behavioral-smoke (--nsis): requires win32 host, got ${process.platform} — no NSIS evidence`,
+  );
+  process.exit(1);
+}
 if (process.argv.includes("--appimage-if-linux") && process.platform !== "linux") {
   // F-13: conditional flag semantics — SKIP loudly (exit 0, no AppImage
   // evidence) off Linux instead of failing a chained headline gate.
@@ -806,84 +832,121 @@ function mockNativeAndPowerShellVerify() {
     if (cp.__kanbanosMockExecFile) continue;
     cp.__kanbanosMockExecFile = true;
     globalThis.__mockExecFilePatchedSpecs.push(spec);
-  const orig = cp.execFile;
-  const execFileProxy = new Proxy(orig, {
-    // F-13 (this round): util.promisify(execFile) resolves
-    // Symbol(util.promisify.custom) through this Proxy to Node's original,
-    // whose implementation calls the original directly and bypasses the
-    // mock. Route that symbol back through the Proxy apply trap (with a
-    // callback appended) so promisified callers see the mocked verdicts.
-    get(target, prop, receiver) {
-      if (prop === require("node:util").promisify.custom) {
-        return (file, args, options) => new Promise((resolve, reject) => {
-          const callback = (error, stdout, stderr) => {
-            if (error) reject(error);
-            else resolve({ stdout, stderr });
-          };
-          if (Array.isArray(args)) {
-            if (options && typeof options === "object") execFileProxy(file, args, options, callback);
-            else execFileProxy(file, args, callback);
-          } else if (args && typeof args === "object") execFileProxy(file, args, callback);
-          else execFileProxy(file, callback);
-        });
-      }
-      return Reflect.get(target, prop, receiver);
-    },
-    apply(target, receiver, invocation) {
-      // F-14: execFile overloads — (file, args, options, callback) and
-      // (file, args, callback) (util.promisify may pass either arity);
-      // callback is the last function argument, not always index 3, and
-      // may be absent (no callback => fall through to the real execFile).
-      const [file, rawArgs] = invocation;
-      const args = Array.isArray(rawArgs) ? rawArgs : [];
-      const callback = typeof invocation[invocation.length - 1] === "function" ? invocation[invocation.length - 1] : null;
-      // F-17 (review): normalize spelling (quotes/path/case) to basename so a
-      // differently-spelled helper path cannot bypass the mock.
-      const base = String(file).replace(/^"|"$/g, "").split(/[\\/]/).pop().toLowerCase();
-      if (base === "kanbanos-update-signature.exe") {
-        globalThis.__mockVerifyCalls.native.push(args[0]);
-        const v = globalThis.__mockNativeVerdict;
-        if (!v || !callback) return Reflect.apply(target, receiver, invocation);
-        setImmediate(() => {
-          if (v.error) callback(new Error(v.error));
-          else callback(null, JSON.stringify(v.value), "");
-        });
-        return;
-      }
-      if (base === "powershell.exe") {
-        const v = globalThis.__mockPsVerdict;
-        if (!v || !callback) return Reflect.apply(target, receiver, invocation);
-        const ei = args.indexOf("-EncodedCommand");
-        const script = ei >= 0 ? Buffer.from(String(args[ei + 1]), "base64").toString("utf16le") : "";
-        globalThis.__mockVerifyCalls.ps.push(script);
-        setImmediate(() => {
-          if (v.error) { callback(new Error(v.error)); return; }
-          const m = script.match(/\$kanbanosSignatureOutput='((?:[^']|'')*)'/);
-          if (m) {
-            try { fs.writeFileSync(m[1].replace(/''/g, "'"), JSON.stringify(v.value)); }
-            catch (e) { callback(e); return; }
-          }
-          callback(null, "", "");
-        });
-        return;
-      }
-      return Reflect.apply(target, receiver, invocation);
-    },
-  });
-  // F-12 (review round): install an accessor so every later property read
-  // (destructured require or esbuild ESM-interop snapshot taken after this
-  // banner) resolves to the Proxy, not a stale plain assignment value.
-  // F-17 (review): setter records any assignment (a later mock bypass) and
-  // a restore hook returns the original execFile; previously a getter-only
-  // accessor silently broke/replaced assignments and was never restored.
-  let assignedExecFile = null;
-  Object.defineProperty(cp, "execFile", { configurable: true, enumerable: true, get: () => assignedExecFile ?? execFileProxy, set: (v) => { assignedExecFile = v; globalThis.__mockExecFileAssigned = true; } });
-  globalThis.__restoreMockExecFile = () => { Object.defineProperty(cp, "execFile", { configurable: true, enumerable: true, writable: true, value: orig }); };
+    const orig = cp.execFile;
+    const execFileProxy = new Proxy(orig, {
+      // F-13 (this round): util.promisify(execFile) resolves
+      // Symbol(util.promisify.custom) through this Proxy to Node's original,
+      // whose implementation calls the original directly and bypasses the
+      // mock. Route that symbol back through the Proxy apply trap (with a
+      // callback appended) so promisified callers see the mocked verdicts.
+      get(target, prop, receiver) {
+        if (prop === require("node:util").promisify.custom) {
+          return (file, args, options) =>
+            new Promise((resolve, reject) => {
+              const callback = (error, stdout, stderr) => {
+                if (error) reject(error);
+                else resolve({ stdout, stderr });
+              };
+              if (Array.isArray(args)) {
+                if (options && typeof options === "object")
+                  execFileProxy(file, args, options, callback);
+                else execFileProxy(file, args, callback);
+              } else if (args && typeof args === "object") execFileProxy(file, args, callback);
+              else execFileProxy(file, callback);
+            });
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+      apply(target, receiver, invocation) {
+        // F-14: execFile overloads — (file, args, options, callback) and
+        // (file, args, callback) (util.promisify may pass either arity);
+        // callback is the last function argument, not always index 3, and
+        // may be absent (no callback => fall through to the real execFile).
+        const [file, rawArgs] = invocation;
+        const args = Array.isArray(rawArgs) ? rawArgs : [];
+        const callback =
+          typeof invocation[invocation.length - 1] === "function"
+            ? invocation[invocation.length - 1]
+            : null;
+        // F-17 (review): normalize spelling (quotes/path/case) to basename so a
+        // differently-spelled helper path cannot bypass the mock.
+        const base = String(file).replace(/^"|"$/g, "").split(/[\\/]/).pop().toLowerCase();
+        if (base === "kanbanos-update-signature.exe") {
+          globalThis.__mockVerifyCalls.native.push(args[0]);
+          const v = globalThis.__mockNativeVerdict;
+          if (!v || !callback) return Reflect.apply(target, receiver, invocation);
+          setImmediate(() => {
+            if (v.error) callback(new Error(v.error));
+            else callback(null, JSON.stringify(v.value), "");
+          });
+          return;
+        }
+        if (base === "powershell.exe") {
+          const v = globalThis.__mockPsVerdict;
+          if (!v || !callback) return Reflect.apply(target, receiver, invocation);
+          const ei = args.indexOf("-EncodedCommand");
+          const script =
+            ei >= 0 ? Buffer.from(String(args[ei + 1]), "base64").toString("utf16le") : "";
+          globalThis.__mockVerifyCalls.ps.push(script);
+          setImmediate(() => {
+            if (v.error) {
+              callback(new Error(v.error));
+              return;
+            }
+            const m = script.match(/\$kanbanosSignatureOutput='((?:[^']|'')*)'/);
+            if (m) {
+              try {
+                fs.writeFileSync(m[1].replace(/''/g, "'"), JSON.stringify(v.value));
+              } catch (e) {
+                callback(e);
+                return;
+              }
+            }
+            callback(null, "", "");
+          });
+          return;
+        }
+        return Reflect.apply(target, receiver, invocation);
+      },
+    });
+    // F-12 (review round): install an accessor so every later property read
+    // (destructured require or esbuild ESM-interop snapshot taken after this
+    // banner) resolves to the Proxy, not a stale plain assignment value.
+    // F-17 (review): setter records any assignment (a later mock bypass) and
+    // a restore hook returns the original execFile; previously a getter-only
+    // accessor silently broke/replaced assignments and was never restored.
+    let assignedExecFile = null;
+    Object.defineProperty(cp, "execFile", {
+      configurable: true,
+      enumerable: true,
+      get: () => assignedExecFile ?? execFileProxy,
+      set: (v) => {
+        assignedExecFile = v;
+        globalThis.__mockExecFileAssigned = true;
+      },
+    });
+    globalThis.__restoreMockExecFile = () => {
+      Object.defineProperty(cp, "execFile", {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: orig,
+      });
+    };
   }
   // F-14: both specifiers must resolve through the single patched object.
-  globalThis.__mockExecFileVerifiedSpecs = ["node:child_process", "child_process"].filter((spec) => {
-    try { return require(spec).execFile === require("node:child_process").execFile && !!require(spec).__kanbanosMockExecFile; } catch { return false; }
-  });
+  globalThis.__mockExecFileVerifiedSpecs = ["node:child_process", "child_process"].filter(
+    (spec) => {
+      try {
+        return (
+          require(spec).execFile === require("node:child_process").execFile &&
+          !!require(spec).__kanbanosMockExecFile
+        );
+      } catch {
+        return false;
+      }
+    },
+  );
 }
 await build({
   banner: { js: variant === "nsis" ? `(${mockNativeAndPowerShellVerify.toString()})();` : "" },
@@ -1015,16 +1078,24 @@ try {
   throw err;
 } finally {
   // F-13: bound close so a hung Electron cannot hang CI past the outer timer.
-  await Promise.race([electronApp.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
+  await Promise.race([
+    electronApp.close().catch(() => {}),
+    new Promise((r) => setTimeout(r, 10_000)),
+  ]);
   await writeFile(resolve(root, "runtime.log"), output);
 }
 const result = await readFile(resolve(root, "result.json"), "utf8").then(
   (text) => JSON.parse(text),
   (readError) => {
-    throw new Error(`behavioral smoke result.json missing (${readError?.message ?? readError}); runtime.log tail:\n${output.slice(-4000)}`);
+    throw new Error(
+      `behavioral smoke result.json missing (${readError?.message ?? readError}); runtime.log tail:\n${output.slice(-4000)}`,
+    );
   },
 );
-if (result.error) throw new Error(`behavioral smoke fixture failed: ${result.error}; runtime.log tail:\n${output.slice(-4000)}`);
+if (result.error)
+  throw new Error(
+    `behavioral smoke fixture failed: ${result.error}; runtime.log tail:\n${output.slice(-4000)}`,
+  );
 const SECRETS = [
   "tok-present-secret-111",
   "tok-switched-secret-222",
@@ -1038,15 +1109,43 @@ assert.deepEqual(
 assert.ok(result.init, "init snapshot must be recorded before per-scenario clearing");
 // F-17: runtime startup-config (unpackaged leg) — argv honored, after
 // `--` ignored, env fallback honored. Packaged leg remains source-only.
-assert.equal(result.startupConfigCases?.argv, "http://argv/feed", "startup argv feed must be honored (unpackaged)");
-assert.equal(result.startupConfigCases?.argvAfterDelimiter, undefined, "startup argv after -- must be ignored");
-assert.equal(result.startupConfigCases?.env, "http://env/feed", "startup env feed must be honored (unpackaged)");
-assert.equal(result.startupConfigCases?.envAfterDelimiterOnly, undefined, "startup delimiter-only argv (no env feed) must yield no feed");
+assert.equal(
+  result.startupConfigCases?.argv,
+  "http://argv/feed",
+  "startup argv feed must be honored (unpackaged)",
+);
+assert.equal(
+  result.startupConfigCases?.argvAfterDelimiter,
+  undefined,
+  "startup argv after -- must be ignored",
+);
+assert.equal(
+  result.startupConfigCases?.env,
+  "http://env/feed",
+  "startup env feed must be honored (unpackaged)",
+);
+assert.equal(
+  result.startupConfigCases?.envAfterDelimiterOnly,
+  undefined,
+  "startup delimiter-only argv (no env feed) must yield no feed",
+);
 // F-17: packaged leg executed — mocked isPackaged=true must ignore feeds.
-assert.equal(result.startupConfigCases?.packagedMocked, true, "packaged isPackaged mock must take effect for executed packaged-leg check");
-assert.equal(result.startupConfigCases?.packagedFeedUrl, undefined, "packaged (mocked isPackaged) must ignore argv/env feed overrides at runtime");
+assert.equal(
+  result.startupConfigCases?.packagedMocked,
+  true,
+  "packaged isPackaged mock must take effect for executed packaged-leg check",
+);
+assert.equal(
+  result.startupConfigCases?.packagedFeedUrl,
+  undefined,
+  "packaged (mocked isPackaged) must ignore argv/env feed overrides at runtime",
+);
 if (variant === "nsis") {
-  assert.notEqual(result.nsisVerifyCallOutcome, "not-run", "--nsis: native verifyUpdateCodeSignature must actually be invoked (executed, outcome recorded)");
+  assert.notEqual(
+    result.nsisVerifyCallOutcome,
+    "not-run",
+    "--nsis: native verifyUpdateCodeSignature must actually be invoked (executed, outcome recorded)",
+  );
   assert.doesNotMatch(
     String(result.nsisVerifyCallOutcome),
     /publisherNames|not iterable|Cannot read properties of (undefined|null).*?(join|includes|map)|path is (undefined|not)|is not a function/i,
@@ -1056,41 +1155,143 @@ if (variant === "nsis") {
 // F-17 (review): setFeedURL-boundary feed selection ONLY — not real
 // GitHub provider construction/wire (checkForUpdates is stubbed in the
 // fixture); the source-text smoke providerBody checks gate the real wire.
-assert.deepEqual(result.ipcErrors ?? [], [], `ipcMain.handle registration must not fail or duplicate across init legs (errors=${JSON.stringify(result.ipcErrors)})`); // F-18 (review)
-assert.equal(result.packagedVerifyRestoreError ?? null, null, `packaged: native verifyUpdateCodeSignature must be restored before runtime legs (error=${result.packagedVerifyRestoreError})`);
-assert.equal(result.packagedTokenCalls, 0, "packaged: credential resolver must never be consulted during packaged init");
+assert.deepEqual(
+  result.ipcErrors ?? [],
+  [],
+  `ipcMain.handle registration must not fail or duplicate across init legs (errors=${JSON.stringify(result.ipcErrors)})`,
+); // F-18 (review)
+assert.equal(
+  result.packagedVerifyRestoreError ?? null,
+  null,
+  `packaged: native verifyUpdateCodeSignature must be restored before runtime legs (error=${result.packagedVerifyRestoreError})`,
+);
+assert.equal(
+  result.packagedTokenCalls,
+  0,
+  "packaged: credential resolver must never be consulted during packaged init",
+);
 // F-11: runtime packaged-init state, regardless of source spelling/aliasing.
-assert.equal(result.packagedFeedCount, 1, `packaged: exactly one feed must be applied during packaged init (count=${result.packagedFeedCount})`);
-assert.equal(result.packagedAutoDownload, false, "packaged: autoDownload must be false after packaged init");
-assert.equal(result.packagedAutoInstallOnAppQuit, false, "packaged: autoInstallOnAppQuit must be false after packaged init");
+assert.equal(
+  result.packagedFeedCount,
+  1,
+  `packaged: exactly one feed must be applied during packaged init (count=${result.packagedFeedCount})`,
+);
+assert.equal(
+  result.packagedAutoDownload,
+  false,
+  "packaged: autoDownload must be false after packaged init",
+);
+assert.equal(
+  result.packagedAutoInstallOnAppQuit,
+  false,
+  "packaged: autoInstallOnAppQuit must be false after packaged init",
+);
 // F-12: executed packaged-mock check+download must run without token and reach downloaded state.
-assert.equal(result.packagedWireExecution?.tokenCalls, 0, `packaged-wire: resolver must never be consulted (exec=${JSON.stringify(result.packagedWireExecution)})`);
-assert.equal(result.packagedWireExecution?.state, "update-downloaded", `packaged-wire: real check+download must complete under mocked isPackaged (exec=${JSON.stringify(result.packagedWireExecution)})`);
-assert.doesNotMatch(JSON.stringify(result.packagedWireExecution?.wire ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-wire: no credential on executed wire");
+assert.equal(
+  result.packagedWireExecution?.tokenCalls,
+  0,
+  `packaged-wire: resolver must never be consulted (exec=${JSON.stringify(result.packagedWireExecution)})`,
+);
+assert.equal(
+  result.packagedWireExecution?.state,
+  "update-downloaded",
+  `packaged-wire: real check+download must complete under mocked isPackaged (exec=${JSON.stringify(result.packagedWireExecution)})`,
+);
+assert.doesNotMatch(
+  JSON.stringify(result.packagedWireExecution?.wire ?? []),
+  /Authorization|Bearer|tok-(present|switched|illegal)-secret/i,
+  "packaged-wire: no credential on executed wire",
+);
 // F-13/F-19 (review): executed packaged GitHub wire — real provider
 // construction/check/download, not tokenCalls===0 alone.
-assert.equal(result.packagedGitHubWireExecution?.tokenCalls, 0, `packaged-github-wire: resolver must never be consulted (exec=${JSON.stringify(result.packagedGitHubWireExecution)})`);
-assert.equal(result.packagedGitHubWireExecution?.state, "update-downloaded", `packaged-github-wire: real GitHub-provider check+download must complete (exec=${JSON.stringify(result.packagedGitHubWireExecution)})`);
-assert.equal(result.packagedGitHubWireExecution?.downloadError, null, `packaged-github-wire: download must succeed (error=${result.packagedGitHubWireExecution?.downloadError})`);
-assert.equal(result.packagedGitHubWireExecution?.credentialRejected ?? false, false, `packaged-github-wire: no credential may be rejected at the wire executor (exec=${JSON.stringify(result.packagedGitHubWireExecution)})`); // F-19 (review)
-const ghReqUrls = (result.packagedGitHubWireExecution?.requests ?? []).map((r) => String(r.url ?? ""));
-assert.ok(ghReqUrls.length >= 2 && ghReqUrls.some((u) => u.includes("github.com")), `packaged-github-wire: real GitHub provider must issue wire requests (urls=${ghReqUrls.join(",")})`);
+assert.equal(
+  result.packagedGitHubWireExecution?.tokenCalls,
+  0,
+  `packaged-github-wire: resolver must never be consulted (exec=${JSON.stringify(result.packagedGitHubWireExecution)})`,
+);
+assert.equal(
+  result.packagedGitHubWireExecution?.state,
+  "update-downloaded",
+  `packaged-github-wire: real GitHub-provider check+download must complete (exec=${JSON.stringify(result.packagedGitHubWireExecution)})`,
+);
+assert.equal(
+  result.packagedGitHubWireExecution?.downloadError,
+  null,
+  `packaged-github-wire: download must succeed (error=${result.packagedGitHubWireExecution?.downloadError})`,
+);
+assert.equal(
+  result.packagedGitHubWireExecution?.credentialRejected ?? false,
+  false,
+  `packaged-github-wire: no credential may be rejected at the wire executor (exec=${JSON.stringify(result.packagedGitHubWireExecution)})`,
+); // F-19 (review)
+const ghReqUrls = (result.packagedGitHubWireExecution?.requests ?? []).map((r) =>
+  String(r.url ?? ""),
+);
+assert.ok(
+  ghReqUrls.length >= 2 && ghReqUrls.some((u) => u.includes("github.com")),
+  `packaged-github-wire: real GitHub provider must issue wire requests (urls=${ghReqUrls.join(",")})`,
+);
 // F-13: the check requests above (release-info + latest.yml) already satisfy
 // the >=2/github.com assertion, and earlier legs cache 3.19.1 — so require a
 // recorded download-asset request through the intercepted executor. This leg
 // serves distinct version 3.19.9 (see fixture), which cannot hit that cache.
-const ghDownloadReqUrls = ghReqUrls.filter((u) => u.includes("/releases/download/v3.19.9/KanbanOS-3.19.9.AppImage")); // F-18 (review): exact expected asset URL, not any .AppImage request
-assert.ok(ghDownloadReqUrls.length >= 1 && ghDownloadReqUrls.some((u) => u.includes("github.com")), `packaged-github-wire: a download-asset request must be recorded through the intercepted executor (urls=${ghReqUrls.join(",")})`);
-assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.requests ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential on the GitHub wire");
+const ghDownloadReqUrls = ghReqUrls.filter((u) =>
+  u.includes("/releases/download/v3.19.9/KanbanOS-3.19.9.AppImage"),
+); // F-18 (review): exact expected asset URL, not any .AppImage request
+assert.ok(
+  ghDownloadReqUrls.length >= 1 && ghDownloadReqUrls.some((u) => u.includes("github.com")),
+  `packaged-github-wire: a download-asset request must be recorded through the intercepted executor (urls=${ghReqUrls.join(",")})`,
+);
+assert.doesNotMatch(
+  JSON.stringify(result.packagedGitHubWireExecution?.requests ?? []),
+  /Authorization|Bearer|tok-(present|switched|illegal)-secret/i,
+  "packaged-github-wire: no credential on the GitHub wire",
+);
 // F-13 (round-4): also assert the headers the loopback fixture ACTUALLY received on the download leg (wire) — an injection inside the original executor's download() that the recorded ghRequests missed still appears there.
-assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.wire ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential on the actual fixture wire (download leg)");
-assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.logs ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential in logs");
-assert.doesNotMatch(JSON.stringify([result.packagedGitHubWireExecution?.initRequestHeaders ?? null, result.packagedGitHubWireExecution?.initHttpExecutorRequestHeaders ?? null]), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential in init-constructed requestHeaders/httpExecutor headers (F-17)");
-assert.doesNotMatch(JSON.stringify([result.packagedGitHubWireExecution?.initRequestHeaders ?? null, result.packagedGitHubWireExecution?.initHttpExecutorRequestHeaders ?? null, result.packagedAutoUpdaterRequestHeaders ?? null, result.packagedHttpExecutorRequestHeaders ?? null]), /"type":"accessor"/, "packaged: accessor-backed headers cannot be proven credential-free without invoking getters (F-15) — fail closed");
-assert.equal(result.packagedGitHubFeed?.provider, "github", `packaged: GitHub provider must be selected (feed=${JSON.stringify(result.packagedGitHubFeed)})`);
-assert.equal(result.packagedGitHubFeed?.owner, "swcstudiospace", "packaged: GitHub owner must be swcstudiospace");
+assert.doesNotMatch(
+  JSON.stringify(result.packagedGitHubWireExecution?.wire ?? []),
+  /Authorization|Bearer|tok-(present|switched|illegal)-secret/i,
+  "packaged-github-wire: no credential on the actual fixture wire (download leg)",
+);
+assert.doesNotMatch(
+  JSON.stringify(result.packagedGitHubWireExecution?.logs ?? []),
+  /Authorization|Bearer|tok-(present|switched|illegal)-secret/i,
+  "packaged-github-wire: no credential in logs",
+);
+assert.doesNotMatch(
+  JSON.stringify([
+    result.packagedGitHubWireExecution?.initRequestHeaders ?? null,
+    result.packagedGitHubWireExecution?.initHttpExecutorRequestHeaders ?? null,
+  ]),
+  /Authorization|Bearer|tok-(present|switched|illegal)-secret/i,
+  "packaged-github-wire: no credential in init-constructed requestHeaders/httpExecutor headers (F-17)",
+);
+assert.doesNotMatch(
+  JSON.stringify([
+    result.packagedGitHubWireExecution?.initRequestHeaders ?? null,
+    result.packagedGitHubWireExecution?.initHttpExecutorRequestHeaders ?? null,
+    result.packagedAutoUpdaterRequestHeaders ?? null,
+    result.packagedHttpExecutorRequestHeaders ?? null,
+  ]),
+  /"type":"accessor"/,
+  "packaged: accessor-backed headers cannot be proven credential-free without invoking getters (F-15) — fail closed",
+);
+assert.equal(
+  result.packagedGitHubFeed?.provider,
+  "github",
+  `packaged: GitHub provider must be selected (feed=${JSON.stringify(result.packagedGitHubFeed)})`,
+);
+assert.equal(
+  result.packagedGitHubFeed?.owner,
+  "swcstudiospace",
+  "packaged: GitHub owner must be swcstudiospace",
+);
 assert.equal(result.packagedGitHubFeed?.repo, "kanbanos", "packaged: GitHub repo must be kanbanos");
-assert.equal("requestHeaders" in (result.packagedGitHubFeed ?? {}), false, "packaged: feed must not carry requestHeaders");
+assert.equal(
+  "requestHeaders" in (result.packagedGitHubFeed ?? {}),
+  false,
+  "packaged: feed must not carry requestHeaders",
+);
 // F-12 (review round): the updater's own requestHeaders after packaged init
 // must carry no credential, whatever source spelling set it there.
 const headersSnapshot = result.packagedAutoUpdaterRequestHeaders ?? {};
@@ -1111,7 +1312,9 @@ const collectHeaderKeys = (v) => {
 collectHeaderKeys(headersSnapshot);
 if (!headerKeys.length) headerKeys.push(...Object.keys(headersSnapshot));
 assert.equal(
-  headerKeys.some((k) => k.toLowerCase() === "authorization" || k.toLowerCase().includes("authorization")),
+  headerKeys.some(
+    (k) => k.toLowerCase() === "authorization" || k.toLowerCase().includes("authorization"),
+  ),
   false,
   `packaged: autoUpdater.requestHeaders after packaged init must have no Authorization key at any depth/enumerability (keys=${headerKeys.join(",")})`,
 );
@@ -1126,15 +1329,27 @@ assert.doesNotMatch(
   "packaged: no credential/header may reach the selected feed (incl. computed/split spellings)",
 );
 if (variant === "nsis" && result.platform === "win32")
-  assert.equal(result.packagedVerifyIsOverride, true, "--nsis on win32 (executed packaged init): win32+packaged+NsisUpdater must install the verifyUpdateCodeSignature override");
+  assert.equal(
+    result.packagedVerifyIsOverride,
+    true,
+    "--nsis on win32 (executed packaged init): win32+packaged+NsisUpdater must install the verifyUpdateCodeSignature override",
+  );
 // F-11: whenever the packaged override was installed, its executed call
 // must resolve null — a merely source-shaped override cannot pass.
 if (result.packagedVerifyIsOverride === true)
-  assert.equal(result.packagedVerifyCallOutcome, "resolved:null", "packaged: verifyUpdateCodeSignature override must execute and resolve null");
+  assert.equal(
+    result.packagedVerifyCallOutcome,
+    "resolved:null",
+    "packaged: verifyUpdateCodeSignature override must execute and resolve null",
+  );
 // F-14: tokenCalls is the primary resolver signal — assert it before
 // any log-emptiness check so an empty-log scenario cannot mask it.
 for (const s of result.scenarios)
-  assert.equal(s.tokenCalls, 0, `${s.mode}: credential resolver must never be consulted (checked before logs)`);
+  assert.equal(
+    s.tokenCalls,
+    0,
+    `${s.mode}: credential resolver must never be consulted (checked before logs)`,
+  );
 assert.equal(
   result.init.tokenCalls,
   0,
@@ -1279,9 +1494,21 @@ if (variant === "nsis") {
   // F-14: both child_process specifiers resolve to one cached object, so it
   // is patched exactly once; assert that (and that both resolve verified)
   // instead of a spec list that could silently shrink to one entry.
-  assert.deepEqual(result.mockExecFileResolvedSpecs, ["node:child_process", "child_process"], "--nsis: both child_process specifiers must resolve in the mock");
-  assert.equal(result.mockExecFilePatchedSpecs?.length, 1, "--nsis: same cached child_process object must be patched exactly once");
-  assert.deepEqual(result.mockExecFileVerifiedSpecs, ["node:child_process", "child_process"], "--nsis: both specifiers must resolve through the single patched execFile");
+  assert.deepEqual(
+    result.mockExecFileResolvedSpecs,
+    ["node:child_process", "child_process"],
+    "--nsis: both child_process specifiers must resolve in the mock",
+  );
+  assert.equal(
+    result.mockExecFilePatchedSpecs?.length,
+    1,
+    "--nsis: same cached child_process object must be patched exactly once",
+  );
+  assert.deepEqual(
+    result.mockExecFileVerifiedSpecs,
+    ["node:child_process", "child_process"],
+    "--nsis: both specifiers must resolve through the single patched execFile",
+  );
   assert.equal(
     result.nsisUpdaterType,
     "function",
@@ -1360,7 +1587,11 @@ if (variant === "nsis" && result.platform === "win32") {
   );
   // F-12: valid native verdict on the retry click must not run PowerShell;
   // logs were cleared before that click in the fixture.
-  assert.equal(result.nsisRuntime.valid.psCalls, 0, "--nsis runtime: native valid must not fall through to PowerShell");
+  assert.equal(
+    result.nsisRuntime.valid.psCalls,
+    0,
+    "--nsis runtime: native valid must not fall through to PowerShell",
+  );
   assert.doesNotMatch(
     (result.nsisRuntime.valid.logs ?? []).join("\n"),
     /trying Windows PowerShell signature verification once/,
@@ -1373,37 +1604,129 @@ if (variant === "nsis" && result.platform === "win32") {
   const d = result.nsisRuntime.detailed;
   assert.ok(d, "--nsis runtime: detailed verdict scenarios must run");
   for (const [scenarioName, s] of Object.entries({ invalid: result.nsisRuntime.invalid, ...d })) {
-    if (!s || typeof s !== 'object' || !('refreshWireCalls' in s)) continue;
+    if (!s || typeof s !== "object" || !("refreshWireCalls" in s)) continue;
     assert.equal(s.refreshError, null, `F-18: ${scenarioName} refresh check must not error`);
-    assert.equal(s.refreshDownloadError, null, `F-18: ${scenarioName} refresh download must not error`);
-    assert.ok(s.refreshWireCalls >= 1, `F-18: ${scenarioName} refresh must hit local generic feed wire`);
-    assert.equal(s.refreshState, 'update-downloaded', `F-18: ${scenarioName} refresh must reach downloaded via local feed`);
+    assert.equal(
+      s.refreshDownloadError,
+      null,
+      `F-18: ${scenarioName} refresh download must not error`,
+    );
+    assert.ok(
+      s.refreshWireCalls >= 1,
+      `F-18: ${scenarioName} refresh must hit local generic feed wire`,
+    );
+    assert.equal(
+      s.refreshState,
+      "update-downloaded",
+      `F-18: ${scenarioName} refresh must reach downloaded via local feed`,
+    );
   }
-  assert.equal(d.emptySigner.installOrder, "", "F-11: native valid with empty signer must be invalid (checkedSigner), no install");
-  assert.equal(d.emptySigner.verificationKind, "invalid", "F-11: empty signer kind must be invalid");
-  assert.equal(d.emptySigner.psCalls, 0, "F-11: native valid (even empty-signer) must not fall through to PowerShell");
+  assert.equal(
+    d.emptySigner.installOrder,
+    "",
+    "F-11: native valid with empty signer must be invalid (checkedSigner), no install",
+  );
+  assert.equal(
+    d.emptySigner.verificationKind,
+    "invalid",
+    "F-11: empty signer kind must be invalid",
+  );
+  assert.equal(
+    d.emptySigner.psCalls,
+    0,
+    "F-11: native valid (even empty-signer) must not fall through to PowerShell",
+  );
   assert.equal(d.nativeInvalid.installOrder, "", "F-11: native invalid must block install");
-  assert.equal(d.nativeInvalid.verificationKind, "invalid", "F-11: native invalid kind must be invalid");
-  assert.equal(d.nativeInvalid.psCalls, 0, "F-11: native invalid must not fall through to PowerShell");
-  assert.equal(d.retryablePsInvalid.installOrder, "", "F-11: retryable 0x800B010E -> PS status 3 must block install");
-  assert.equal(d.retryablePsInvalid.verificationKind, "invalid", "F-11: PS status 3 must map to invalid");
-  assert.equal(d.retryablePsInvalid.psCalls, 1, "F-11: retryable 0x800B010E must fall through to PowerShell once");
-  assert.equal(d.retryablePsInvalid.psSawInstaller, true, "F-11: PowerShell fallback must verify the same installer path");
-  assert.equal(d.nonRetryable.installOrder, "", "F-11: non-retryable 0x800B0004 must block install");
-  assert.equal(d.nonRetryable.verificationKind, "unavailable", "F-11: non-retryable unavailable must map to unavailable, not invalid");
-  assert.equal(d.nonRetryable.psCalls, 0, "F-11: non-retryable 0x800B0004 must NOT fall through to PowerShell");
-  assert.equal(d.psUnknownStatus.verificationKind, "unavailable", "F-11: PS status 1 (outside invalid set) must map to unavailable");
-  assert.equal(d.psUnknownStatus.psCalls, 1, "F-11: retryable 0x80092013 must fall through to PowerShell once");
-  assert.equal(d.retryFirstKind, "unavailable", "F-11: PS query failure after retryable native unavailable must be unavailable (retryable state)");
-  assert.equal(d.retryFirstPsSawInstaller, true, "F-11: retry-flow PowerShell attempt must use the same installer path");
-  assert.equal(d.retryNativeCalls >= 2, true, "F-11: retry click must re-run native verification without redownload");
+  assert.equal(
+    d.nativeInvalid.verificationKind,
+    "invalid",
+    "F-11: native invalid kind must be invalid",
+  );
+  assert.equal(
+    d.nativeInvalid.psCalls,
+    0,
+    "F-11: native invalid must not fall through to PowerShell",
+  );
+  assert.equal(
+    d.retryablePsInvalid.installOrder,
+    "",
+    "F-11: retryable 0x800B010E -> PS status 3 must block install",
+  );
+  assert.equal(
+    d.retryablePsInvalid.verificationKind,
+    "invalid",
+    "F-11: PS status 3 must map to invalid",
+  );
+  assert.equal(
+    d.retryablePsInvalid.psCalls,
+    1,
+    "F-11: retryable 0x800B010E must fall through to PowerShell once",
+  );
+  assert.equal(
+    d.retryablePsInvalid.psSawInstaller,
+    true,
+    "F-11: PowerShell fallback must verify the same installer path",
+  );
+  assert.equal(
+    d.nonRetryable.installOrder,
+    "",
+    "F-11: non-retryable 0x800B0004 must block install",
+  );
+  assert.equal(
+    d.nonRetryable.verificationKind,
+    "unavailable",
+    "F-11: non-retryable unavailable must map to unavailable, not invalid",
+  );
+  assert.equal(
+    d.nonRetryable.psCalls,
+    0,
+    "F-11: non-retryable 0x800B0004 must NOT fall through to PowerShell",
+  );
+  assert.equal(
+    d.psUnknownStatus.verificationKind,
+    "unavailable",
+    "F-11: PS status 1 (outside invalid set) must map to unavailable",
+  );
+  assert.equal(
+    d.psUnknownStatus.psCalls,
+    1,
+    "F-11: retryable 0x80092013 must fall through to PowerShell once",
+  );
+  assert.equal(
+    d.retryFirstKind,
+    "unavailable",
+    "F-11: PS query failure after retryable native unavailable must be unavailable (retryable state)",
+  );
+  assert.equal(
+    d.retryFirstPsSawInstaller,
+    true,
+    "F-11: retry-flow PowerShell attempt must use the same installer path",
+  );
+  assert.equal(
+    d.retryNativeCalls >= 2,
+    true,
+    "F-11: retry click must re-run native verification without redownload",
+  );
   assert.equal(d.retryWireDelta, 0, "F-11: retry verification must not trigger any wire download");
-  assert.equal(d.retryInstallerSame, true, "F-12: retry setup must not swap installerPath between clicks");
+  assert.equal(
+    d.retryInstallerSame,
+    true,
+    "F-12: retry setup must not swap installerPath between clicks",
+  );
   assert.equal(d.retrySetupWireDelta, 0, "F-12: retry setup must not re-download between clicks");
 }
 // F-15 (review): every outer-gate assertion above passed for this exact
 // result.json — stamp a sentinel beside it (hash-pinned) so the chained
 // source-smoke --text-only freshness check can require this run's outer
 // gate, not merely a good GitHub leg inside the fixture result.
-await writeFile(resolve(root, "outer-gate-pass.json"), JSON.stringify({ sha256: createHash("sha256").update(await readFile(resolve(root, "result.json"))).digest("hex"), variant, platform: result.platform }));
+await writeFile(
+  resolve(root, "outer-gate-pass.json"),
+  JSON.stringify({
+    sha256: createHash("sha256")
+      .update(await readFile(resolve(root, "result.json")))
+      .digest("hex"),
+    variant,
+    platform: result.platform,
+  }),
+);
 console.log(`PASS auto-update-source-security-behavioral-smoke (${variant})`);

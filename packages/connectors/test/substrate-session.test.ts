@@ -62,6 +62,24 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 20; i += 1) await Promise.resolve();
 }
 
+/** Real-time status wait for the tests that exercise the default (real-HTTP)
+ *  register against a local server: settle() drains only microtasks, within
+ *  which a real round-trip cannot complete, so poll on real timers with a
+ *  bounded deadline. (Driver repair in PR #129: the scenario-16 real-server
+ *  tests were added after settle() was scoped to stubbed chains and could
+ *  never observe a completed attach; their assertions are unchanged.) */
+async function waitForState(
+  registry: SubstrateSessionRegistry,
+  sessionId: string,
+  state: SubstrateAttachStatus["state"],
+  timeoutMs = 5_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (registry.getStatus(sessionId)?.state !== state && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((res) => {
@@ -1020,6 +1038,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
         substrateUrl: () => `http://127.0.0.1:${port}/`,
       });
       await attachSession(registry, scheduler);
+      await waitForState(registry, "s1", "attached");
       expect(registry.getStatus("s1")?.state).toBe("attached");
       // F-4/F-7: raw token is a fresh random per-session secret sent only to the
       // HMAC-verified (and post-POST re-verified) responder, so genuine Substrate
@@ -1132,6 +1151,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
         substrateUrl: () => `http://127.0.0.1:${port}/`,
       });
       await attachSession(registry, scheduler);
+      await waitForState(registry, "s1", "attached");
       expect(registry.getStatus("s1")?.state).toBe("attached");
     } finally {
       await new Promise<void>((r) => server.close(() => r()));

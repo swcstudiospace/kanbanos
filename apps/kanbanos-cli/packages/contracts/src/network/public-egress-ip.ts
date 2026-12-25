@@ -222,12 +222,14 @@ function parseIpv6Groups(value: string): readonly number[] | null {
     /((?:0[xX][0-9a-fA-F]+|[0-9]+)(?:\.(?:0[xX][0-9a-fA-F]+|[0-9]+)){3})$/,
   );
   if (dottedTail) {
+    const tailIndex = dottedTail.index;
+    if (tailIndex === undefined) return null;
     const octets = parseDottedTailOctets(dottedTail[1]);
     if (!octets) return null;
-    if (dottedTail.index === 0 || hostname[dottedTail.index - 1] !== ":") return null;
+    if (tailIndex === 0 || hostname[tailIndex - 1] !== ":") return null;
     const hi = ((octets[0] << 8) | octets[1]).toString(16);
     const lo = ((octets[2] << 8) | octets[3]).toString(16);
-    hostname = `${hostname.slice(0, dottedTail.index)}${hi}:${lo}`;
+    hostname = `${hostname.slice(0, tailIndex)}${hi}:${lo}`;
   }
   const halves = hostname.split("::");
   if (halves.length > 2) return null;

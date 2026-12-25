@@ -75,7 +75,19 @@ if (textOnly) {
       const j = JSON.parse(readFileSync(newest.p, "utf8"));
       const gh = j?.packagedGitHubWireExecution;
       const reqs = Array.isArray(gh?.requests) ? gh.requests : [];
-      const sentinelOk = (() => { try { const sj = JSON.parse(readFileSync(resolve(newest.p, "..", "outer-gate-pass.json"), "utf8")); return sj.sha256 === createHash("sha256").update(readFileSync(newest.p)).digest("hex") && sj.variant === j?.variant; } catch { return false; } })();
+      const sentinelOk = (() => {
+        try {
+          const sj = JSON.parse(
+            readFileSync(resolve(newest.p, "..", "outer-gate-pass.json"), "utf8"),
+          );
+          return (
+            sj.sha256 === createHash("sha256").update(readFileSync(newest.p)).digest("hex") &&
+            sj.variant === j?.variant
+          );
+        } catch {
+          return false;
+        }
+      })();
       if (
         sentinelOk &&
         gh &&
