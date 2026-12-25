@@ -255,7 +255,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     const cnCredentials = JSON.stringify({ accessKeyId: TEST_ACCESS_KEY_ID, secretAccessKey: TEST_SECRET_ACCESS_KEY, region: "cn-north-1", accountId: "123456789012" });
     process.env["KANBANOS_BEDROCK_REGION"] = "cn-north-1";
     const init = { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) };
-    for (const baseUrl of ["https://bedrock-runtime.cn-north-west-1.amazonaws.com.cn/chat/completions", "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions"]) {
+    for (const baseUrl of ["https://bedrock-runtime.cn-northwest-1.amazonaws.com.cn/chat/completions", "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions"]) {
       let seenHost = "";
       const underlying = vi.fn<typeof fetch>(async (input) => { seenHost = new URL(input instanceof Request ? input.url : String(input)).host; return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } }); });
       await createBedrockConverseFetch(underlying, { apiKey: cnCredentials })(baseUrl, init);

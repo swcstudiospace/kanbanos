@@ -876,7 +876,12 @@ function stripOllamaAssistantTextForToolsEnabled(raw: string): string | undefine
     if (!entry || entry["role"] !== "assistant") continue;
     if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; }
     else if (Array.isArray(entry["content"])) {
-      for (const part of entry["content"]) {
+      const parts = entry["content"] as unknown[];
+      for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
+        const part = parts[partIndex];
+        // Bare string parts are assistant text too (like Azure/Vertex
+        // strippers): blank them instead of skipping asRecord-null parts.
+        if (typeof part === "string") { if (part !== "") { parts[partIndex] = ""; changed = true; } continue; }
         const piece = asRecord(part);
         if (piece && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
         // F-32: refusal content parts are an assistant-text channel (like
@@ -1175,11 +1180,12 @@ export function createAssistantTextStripFetch(
     // F-38: a Request-held binary/multipart body (no init body) must pass
     // through byte-identical via the unsupported branch below, never be
     // clone().text()-decoded (lossy UTF-8) and replayed as text.
-    const effectiveContentType = ((): string => {
+    const rawEffectiveContentType = ((): string => {
       const merged = new Headers(input instanceof Request ? input.headers : undefined);
       if (init?.headers !== undefined) for (const [name, value] of new Headers(init.headers)) merged.set(name, value);
-      return merged.get("content-type")?.toLowerCase().split(";")[0]?.trim() ?? "";
+      return merged.get("content-type")?.toLowerCase().trim() ?? "";
     })();
+    const effectiveContentType = rawEffectiveContentType.split(";")[0]?.trim() ?? "";
     const isBinaryContentType = (ct: string): boolean =>
       ct !== "" && !ct.includes("json") && !ct.startsWith("text/") && ct !== "application/x-www-form-urlencoded";
     const hasBody = (initBody !== undefined && initBody !== null) || (input instanceof Request && input.body !== null);
@@ -1222,6 +1228,10 @@ export function createAssistantTextStripFetch(
       // is inspected like text/* and refused unless it is a JSON
       // object/array the stripper could actually inspect.
       else if (effectiveContentType.startsWith("text/") || effectiveContentType === "") {
+        // F-33: a bare explicit text/plain Request-held body is refused even
+        // when its payload is JSON-shaped and the stripper made no change:
+        // JSON shape alone must not let forged JSON ride past unstripped.
+        if (strippedBody === undefined && input instanceof Request && init?.body == null && rawEffectiveContentType === "text/plain") refuseUnstripped();
         let isJsonShape = false;
         try { const parsed = JSON.parse(rawBody) as unknown; isJsonShape = typeof parsed === "object" && parsed !== null; } catch { isJsonShape = false; }
         if (!isJsonShape) refuseUnstripped();
