@@ -1195,6 +1195,39 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   // rooted/absolute, never caller-relative — they must fail the trusted-root
   // check like `C:\...` absolute paths instead of taking the relative fallback.
   const isRootedWindowsPath = (p) => /^[a-zA-Z]:/.test(p) || /^[\\/]/.test(p);
+  // F-13/F-14/F-15: a relative (cwd-spelled) caller-named path must never
+  // spawn as its literal spelling: spawnSync/cmd.exe would resolve it
+  // against a possibly attacker-influenced cwd at exec time. It runs only
+  // under the explicit allowCallerNamedPath opt-in AND pinned to the
+  // realpath-resolved target checked here; an unresolvable spelling (no
+  // resolver, missing file) fails closed. Trailing-dot spellings never
+  // inherit the opt-in (the normalized re-resolution strips it anyway).
+  const tryRealPath = (p) => {
+    if (!resolveReal) return null;
+    try {
+      const r = resolveReal(p);
+      return typeof r === "string" && r ? r : null;
+    } catch {
+      return null;
+    }
+  };
+  const callerNamedRelativePath = (p) => {
+    if (!options.allowCallerNamedPath || options.__trailingDotNormalized) return null;
+    return tryRealPath(p);
+  };
+  // F-13: command === process.execPath by string alone proves nothing (a
+  // junction/planted spelling can equal it textually); only a realpath
+  // identity with the running binary itself is trusted, and the verified
+  // resolved path — never the literal spelling — is spawned.
+  const verifiedExecPath = () => {
+    if (command !== process.execPath) return null;
+    const a = tryRealPath(command);
+    const b = tryRealPath(process.execPath);
+    if (!a || !b) return null;
+    return a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase()
+      ? a
+      : null;
+  };
   // F-1 (round-3): cmd.exe searches cwd before PATH, so NO bare or relative
   // shell name may pass through unresolved — a planted npm.cmd/other .cmd in
   // the working dir would run instead of the toolchain tool. Bare pnpm/npm
@@ -1377,8 +1410,18 @@ export function resolveWindowsShellSpawn(command, options = {}) {
           /[\\/]/.test(command) &&
           !isRootedWindowsPath(command) &&
           !options.__trailingDotNormalized
-        )
-          effective = command;
+        ) {
+          // F-14: a relative .cmd/.bat spelling must not run as its literal
+          // form under ComSpec (cmd.exe cwd-resolves it, so a planted
+          // ./<name>.cmd would win unchecked). Only the explicit opt-in,
+          // pinned to its realpath-resolved target, may run.
+          const pinned = callerNamedRelativePath(command);
+          if (!pinned)
+            throw new Error(
+              `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+            );
+          effective = pinned;
+        }
         else
           throw new Error(
             `refusing untrusted Windows shell command path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
@@ -1408,12 +1451,15 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // F-14 (review): concrete non-tool absolute .exe restores the
       // pre-trust direct-spawn contract (no cwd/PATH search); tool
       // basenames and trailing-dot normalized spellings stay gated.
+      // F-13: execPath spawns only on realpath identity with the running
+      // binary (verifiedExecPath), never on string equality alone.
+      const execPathHit = verifiedExecPath();
+      if (execPathHit) return directExe(execPathHit);
       if (
-        command === process.execPath ||
-        (options.allowCallerNamedPath &&
-          !options.__trailingDotNormalized &&
-          /^[a-zA-Z]:[\\/]/.test(command) &&
-          !basenames)
+        options.allowCallerNamedPath &&
+        !options.__trailingDotNormalized &&
+        /^[a-zA-Z]:[\\/]/.test(command) &&
+        !basenames
       )
         return directExe(command);
       // F-11: tool .exe (pnpm.exe/npm.exe, any path spelling) fails closed
@@ -1482,8 +1528,18 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         /[\\/]/.test(command) &&
         !isRootedWindowsPath(command) &&
         !options.__trailingDotNormalized
-      )
-        return directExe(command);
+      ) {
+        // F-13: a relative generic .exe spawns only under the explicit
+        // opt-in, pinned to its realpath-resolved target — never as the
+        // literal cwd spelling (a planted repo-local binary would run
+        // unchecked, and spawnSync would resolve it against cwd).
+        const pinned = callerNamedRelativePath(command);
+        if (!pinned)
+          throw new Error(
+            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+          );
+        return directExe(pinned);
+      }
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
@@ -1597,12 +1653,30 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       const trustedCmd =
         checkSuffixed("cmd", [`${stem}.cmd`]) ?? checkSuffixed("bat", [`${stem}.bat`]);
       if (trustedCmd) effective = trustedCmd;
+      // F-15: a verified running-binary spelling spawns its realpath target.
+      else if (verifiedExecPath()) return directExe(verifiedExecPath());
+      // F-15: spawnSync appends .exe to an extensionless spelling, so the
+      // returned command names the .exe explicitly — the file spawned is
+      // the file the caller named, never an implicit-append surprise.
       else if (
         options.allowCallerNamedPath &&
         /^[a-zA-Z]:[\\/]/.test(command)
       )
-        return directExe(command);
-      else if (!isAbsolute && options.allowCallerNamedPath) return directExe(command); // F-13 (review round): relative extensionless spawns only under the explicit opt-in; otherwise fail closed. F-11: marked direct (never a bare {command} fallthrough).
+        return directExe(`${command}.exe`);
+      else if (!isAbsolute && options.allowCallerNamedPath) {
+        // F-15: a relative extensionless spelling spawns only under the
+        // explicit opt-in, pinned via realpath to the suffixed .exe —
+        // checkSuffixed trust-checks absolute paths only, and the literal
+        // relative spelling would be cwd/.exe-append resolved unchecked.
+        const pinnedExe = options.__trailingDotNormalized
+          ? null
+          : tryRealPath(`${command}.exe`);
+        if (!pinnedExe)
+          throw new Error(
+            `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
+          );
+        return directExe(pinnedExe);
+      }
       else
         throw new Error(
           `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,

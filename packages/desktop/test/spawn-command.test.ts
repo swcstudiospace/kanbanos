@@ -1146,18 +1146,21 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/refusing/);
-    // F-16: relative concrete generic path keeps legacy contract (opt-in or not).
+    // F-15: relative extensionless spawns only under the opt-in, pinned via
+    // realpath to the suffixed .exe (identity resolver stands in for
+    // realpathSync); absolute extensionless names the .exe explicitly.
     expect(
       resolveWindowsShellSpawn(".\\tools\\node", {
         env: {},
         allowCallerNamedPath: true,
+        resolveRealPath: (p: string) => p,
       } as never).command,
-    ).toBe(".\\tools\\node");
+    ).toBe(".\\tools\\node.exe");
     const extensionless = resolveWindowsShellSpawn("C:\\Tools\\node", {
       env: {},
       allowCallerNamedPath: true,
     } as never);
-    expect(extensionless.command).toBe("C:\\Tools\\node");
+    expect(extensionless.command).toBe("C:\\Tools\\node.exe");
     expect(extensionless.direct).toBe(true);
     expect(extensionless.shell).toBeUndefined();
   });
@@ -1269,6 +1272,7 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
       resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", {
         env: {},
         allowCallerNamedPath: true,
+        resolveRealPath: (p: string) => p,
       } as never).command,
     ).toBe(".\\node_modules\\.bin\\tsc.exe");
     const exe = resolveWindowsShellSpawn("C:\\Tools\\tsc.exe", {
@@ -1292,6 +1296,7 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
       const rel = resolveWindowsShellSpawn("node_modules\\.bin\\tsc.cmd", {
         env: { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
         allowCallerNamedPath: true,
+        resolveRealPath: (p: string) => p,
       } as never);
       expect(rel.shell).not.toBe(true);
       expect(String(rel.shell)).toMatch(/cmd\.exe$/i);
@@ -1310,10 +1315,16 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
         resolveWindowsShellSpawn(tool, { env: {}, allowCallerNamedPath: true } as never),
       ).toThrow(/refusing/);
     }
-    // F-14 (review): relative concrete generic .exe restores legacy contract.
-    expect(resolveWindowsShellSpawn(".\\node_modules\\.bin\\tsc.exe", { env: {} }).command).toBe(
-      ".\\node_modules\\.bin\\tsc.exe",
-    );
+    // F-13/F-14/F-15: relative concrete generic paths without the explicit
+    // opt-in fail closed (planted cwd binary/shim must never spawn
+    // unchecked); process.execPath without a realpath-verified identity
+    // (null resolver) likewise refuses.
+    for (const rel of [".\\node_modules\\.bin\\tsc.exe", "node_modules\\.bin\\tsc.cmd", ".\\tools\\node.exe"]) {
+      expect(() => resolveWindowsShellSpawn(rel, { env: {} })).toThrow(/refusing/);
+    }
+    expect(() =>
+      resolveWindowsShellSpawn(process.execPath, { env: {}, resolveRealPath: null } as never),
+    ).toThrow(/refusing/);
   });
 });
 
