@@ -449,11 +449,11 @@ export async function createAppMcpConfigurationSource(input: {
           if (seen.has(val as object)) return `#fn${memoRefId(val as object)}`;
           seen.add(val as object);
           try {
-            const props = Object.entries(val as Record<string, unknown>).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, vv]) => `${JSON.stringify(k)}=${nonPlainFp(vv, seen)}`).join(",");
+            const props = Reflect.ownKeys(val as object).toSorted((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)).map((k) => { const d = Object.getOwnPropertyDescriptor(val, k); if (d !== undefined && !("value" in d)) return `${JSON.stringify(String(k))}=#accessor${d.get !== undefined && d.get !== null ? memoRefId(d.get as object) : 0}`; try { return `${JSON.stringify(String(k))}=${nonPlainFp(d !== undefined && "value" in d ? d.value : (val as Record<PropertyKey, unknown>)[k], seen)}`; } catch { return `${JSON.stringify(String(k))}=?`; } }).join(","); // F-5(rev): descriptor-based — never invoke accessors preserved by snapshotCallerInput
             let protoPart = "";
             try {
               const proto = (val as { prototype?: unknown }).prototype;
-              if (proto !== null && typeof proto === "object") protoPart = `{${Reflect.ownKeys(proto).filter((k) => k !== "constructor").map((k) => { try { return `${String(k)}=${nonPlainFp((proto as Record<PropertyKey, unknown>)[k], seen)}`; } catch { return `${String(k)}=?`; } }).join(",")}}`;
+              if (proto !== null && typeof proto === "object") protoPart = `{${Reflect.ownKeys(proto).filter((k) => k !== "constructor").map((k) => { const d = Object.getOwnPropertyDescriptor(proto, k); if (d !== undefined && !("value" in d)) return `${String(k)}=#accessor${d.get !== undefined && d.get !== null ? memoRefId(d.get as object) : 0}`; try { return `${String(k)}=${nonPlainFp(d !== undefined && "value" in d ? d.value : (proto as Record<PropertyKey, unknown>)[k], seen)}`; } catch { return `${String(k)}=?`; } }).join(",")}}`; // F-5(rev): descriptor-based — never invoke prototype getters
             } catch { /* keep fn identity only */ }
             return `#fn${memoRefId(val as object)}{${props}}${protoPart}`;
           } catch { return `#fn${memoRefId(val as object)}`; } finally { seen.delete(val as object); }
@@ -467,7 +467,7 @@ export async function createAppMcpConfigurationSource(input: {
           if (val instanceof Date) return `#date${memoRefId(val)}(${val.getTime()})`;
           const proto = Object.getPrototypeOf(val);
           const prefix = proto === Object.prototype || proto === null ? "" : `#id${memoRefId(val)}`;
-          const props = Reflect.ownKeys(val).filter((k) => !(Array.isArray(val) && k === "length")).toSorted((a, b) => (String(a) < String(b) ? -1 : 1)).map((k) => { try { return `${String(k)}=${nonPlainFp((val as Record<PropertyKey, unknown>)[k], seen)}`; } catch { return `${String(k)}=?`; } }).join(",");
+          const props = Reflect.ownKeys(val).filter((k) => !(Array.isArray(val) && k === "length")).toSorted((a, b) => (String(a) < String(b) ? -1 : 1)).map((k) => { const d = Object.getOwnPropertyDescriptor(val, k); if (d !== undefined && !("value" in d)) return `${String(k)}=#accessor${d.get !== undefined && d.get !== null ? memoRefId(d.get as object) : 0}`; try { return `${String(k)}=${nonPlainFp(d !== undefined && "value" in d ? d.value : (val as Record<PropertyKey, unknown>)[k], seen)}`; } catch { return `${String(k)}=?`; } }).join(","); // F-5(rev): descriptor-based — snap.value preserves accessors without invoking; fingerprinting via val[k] re-invoked them on every revision check
           return `${prefix}{${props}}`;
         } catch { return `#id${memoRefId(val)}`; } finally { seen.delete(val); }
       };

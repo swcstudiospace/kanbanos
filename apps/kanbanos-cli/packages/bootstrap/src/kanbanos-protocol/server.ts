@@ -451,10 +451,10 @@ export class KanbanOSProtocolAgentServer {
       const liveNow = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
       assertCurrent();
       if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
-      // F-1/F-2: trusted reload must fail closed like revocation —
-      // hasProvablyLiveSubstrateMcpEntry counts a URL-less connected
-      // projection under `substrate` (the real pooled projection) as live,
-      // so success is never reported while it may still be connected.
+      // F-2(rev): trusted verification counts only provable 7410/bearer
+      // evidence — a URL-less connected projection under `substrate` may be
+      // a legitimate user-defined server at a distinct URL (same shape), so
+      // it must neither be disconnected here nor fail trusted verification.
       let stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
       if (stillBuiltIn) {
         // F-8 (round2): a URL-less connected projection may merely be disconnect-lag from the previous untrusted state, not a surviving entry — actively disconnect the live names and re-list once before failing trusted verification (avoids retry/evict loops on reconciling projections).

@@ -462,6 +462,18 @@ export function resolveEffectiveMcpConfiguration(input: {
     if (detectionSeen.has(value)) return false;
     detectionSeen.add(value);
     try {
+      if (value instanceof String) { // F-3(rev): boxed String carries its full text — the index walk below sees only single characters and would miss the token, then JSON serialization to the client emits it whole
+        if (referencesSubstrateToken(String.prototype.valueOf.call(value), true)) return true;
+        return Reflect.ownKeys(value).some((k) => { // extra own props beyond indices/length are still client-readable
+          if (k === "length" || (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k))) return false;
+          const d = Object.getOwnPropertyDescriptor(value, k);
+          if (d !== undefined && !("value" in d)) return true;
+          let v: unknown;
+          try { v = d !== undefined && "value" in d ? d.value : (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
+          if (typeof k === "string" && referencesSubstrateToken(k, true)) return true;
+          return containsTokenReference(v, detectionSeen);
+        });
+      }
       if (Array.isArray(value)) return value.some((item) => containsTokenReference(item, detectionSeen));
       if (value instanceof Map) return [...value.entries()].some(([k, val]) => containsTokenReference(k, detectionSeen) || containsTokenReference(val, detectionSeen));
       if (value instanceof Set) return [...value.values()].some((item) => containsTokenReference(item, detectionSeen));
@@ -492,7 +504,7 @@ export function resolveEffectiveMcpConfiguration(input: {
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined) return true;
             if (k === "arguments" || k === "caller") continue; // F-4: Function.prototype accessors are not entry data
-            if (!("value" in d)) return true; // F-4: a prototype accessor on a by-reference node fails closed without invoking — a one-time clean read proves nothing about later client reads
+            if (!("value" in d)) continue; // F-4(rev): prototype accessors are NOT rejected here — returning true made scrubValue's invoke-getter-once branch (non-plain instances and fn.prototype) unreachable, dropping clean class entries whole. Skip them in this walk; scrubValue invokes each once on an instance-shaped receiver and drops only on token/throw.
             if (containsTokenReference(d.value, detectionSeen)) return true;
           }
         } finally { detectionSeen.delete(p); }

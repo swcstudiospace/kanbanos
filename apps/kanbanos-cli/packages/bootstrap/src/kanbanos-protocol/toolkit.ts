@@ -222,9 +222,8 @@ export function liveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiv
  * `substrate` (a legitimate user-defined `substrate` server at a distinct
  * URL has exactly that projection and must not fail trusted verification
  * or be disconnected as built-in). */
-function isProvablyLiveSubstrateEntry(entry: unknown, hostEnv?: SubstrateLiveEnv, name?: string): boolean {
-  // F-2: trusted path aligns with revocation for the canonical key — a URL-less connected projection under `substrate` is the real pooled projection and counts live here too, so verifyTrustedLive cannot report success ('absent-entry') while it may still be connected (and bypass the evicting toolkit guard).
-  if (name === "substrate" && isLiveSubstrateMcpEntryStillPresent(entry, hostEnv)) return true;
+function isProvablyLiveSubstrateEntry(entry: unknown, hostEnv?: SubstrateLiveEnv, _name?: string): boolean {
+  // F-2(rev): trusted path counts only provable 7410/bearer evidence — a URL-less connected projection under `substrate` is exactly what a legitimate user-defined substrate server at a distinct URL produces, so counting it would disconnect the user's server on every trusted refresh and then throw provablyLive forever. The fail-closed URL-less clause belongs only to revocation (liveSubstrateMcpEntryNames).
   if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
   try {
     // Trusted path counts only loopback-7410, matching the canonical
@@ -250,17 +249,16 @@ export function hasLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveE
   return liveSubstrateMcpEntryNames(live, hostEnv).length > 0;
 }
 
-/** Trusted verification is fail-closed like revocation: a URL-less
- * connected/connecting projection under `substrate` is the real pooled
- * projection and the absent-entry proof is unproven while it may still be
- * connected, so it counts as live here. Under any other key a URL-less
- * projection proves nothing about its target and still requires provable
- * 7410/bearer evidence. */
+/** Trusted verification counts only provable 7410/bearer evidence:
+ * a URL-less connected/connecting projection proves no target under any
+ * key, including `substrate` (a legitimate user-defined substrate server
+ * at a distinct URL has exactly that projection). The fail-closed
+ * URL-less clause applies only on the revocation path. */
 export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveEnv): boolean {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return false;
   // F-2: delegate to the same per-entry predicate as provablyLiveSubstrateMcpEntryNames so the has/names verdicts agree by construction for every shape (incl. URL-less projections, which both exclude).
   return Object.entries(live as Record<string, unknown>).some(([name, entry]) => {
-    if (isProvablyLiveSubstrateEntry(entry, hostEnv, name)) return true; // F-2: includes URL-less connected projection under `substrate`
+    if (isProvablyLiveSubstrateEntry(entry, hostEnv, name)) return true; // F-2(rev): provable evidence only — URL-less projections prove no target under any key
     if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
     // F-3: no `substrate`-key URL-less clause on the trusted path — a legitimate user-defined `substrate` server at a distinct URL has exactly that URL-less projection, so counting it would retry trusted refresh forever or disconnect the user's server. Only provable 7410/bearer evidence counts here (revocation via liveSubstrateMcpEntryNames keeps the substrate-key clause).
     // Trusted path counts only loopback-7410 (canonical revocation

@@ -251,6 +251,25 @@ function isSubstrateBearer(
     if (seen.has(value)) return false;
     seen.add(value);
     try {
+      if (value instanceof String) { // F-3(rev): boxed String carries its full text — the own-key walk below sees only single-character indices and misses the token/URL text
+        const prim = String.prototype.valueOf.call(value);
+        if (
+          tokenValueMatches(prim, opts) ||
+          /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(prim) ||
+          (credential && /substrate_token/i.test(prim))
+        )
+          return true;
+        return Reflect.ownKeys(value).some((k) => { // extra own props beyond indices/length are still client-readable
+          if (k === "length" || (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k))) return false;
+          const cred = credential || (typeof k === "string" && CREDENTIAL_KEY_RE.test(k));
+          if (cred && typeof k === "string" && (/substrate_token/i.test(k) || tokenValueMatches(k, opts))) return true;
+          const fd = Object.getOwnPropertyDescriptor(value, k);
+          if (fd !== undefined && !("value" in fd)) return true; // F-9: accessor fail-closed
+          let val: unknown;
+          try { val = fd !== undefined && "value" in fd ? fd.value : (value as unknown as Record<PropertyKey, unknown>)[k]; } catch { return true; }
+          return visit(val, seen, cred);
+        });
+      }
       if (Array.isArray(value)) {
         if (value.some((item) => visit(item, seen, credential))) return true;
         // F-2: extra own properties on an array (beyond indices/length) are

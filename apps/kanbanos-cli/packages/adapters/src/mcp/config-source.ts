@@ -649,7 +649,8 @@ function createConfigView(
       drainJoiners = [];
       joinDuringNotify = false;
       notifying = false;
-      if (!closed && remainingJoiners && notifyGen === passGen && !notifyQueued) {
+      if (!closed && remainingJoiners && notifyGen === passGen && !notifyQueued && joinPasses <= MAX_JOIN_NOTIFY_PASSES + 1) { // F-1(rev): bound terminal-drain re-queues — increment the shared pass counter so a listener subscribing on every invocation terminates instead of chaining microtasks forever for the same generation
+        joinPasses += 1;
         notifyQueued = true;
         queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); });
       }

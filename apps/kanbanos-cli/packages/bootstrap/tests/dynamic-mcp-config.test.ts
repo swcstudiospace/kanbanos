@@ -380,7 +380,7 @@ it("F-3: separator-split short SUBSTRATE_TOKEN is stripped from headers", () => 
   expect(effective.configuredServers["custom"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/custom", headers: { "x-keep": "1" } });
 });
 
-it("F-4: non-plain entry with a flipping prototype getter is dropped fail-closed", () => {
+it("F-4(rev): non-plain entry whose prototype getter yields no token is kept by reference (invoke-once branch reachable)", () => {
   let reads = 0;
   class Entry {
     type = "http";
@@ -393,7 +393,17 @@ it("F-4: non-plain entry with a flipping prototype getter is dropped fail-closed
     substrateToken: "tok1-secret",
     substrateEnv: { SUBSTRATE_TOKEN: "tok1-secret" },
   });
-  expect(effective.configuredServers["custom"]).toBeUndefined();
+  expect(effective.configuredServers["custom"]).toBeDefined(); // F-4(rev): first getter read is clean, so invoke-once keeps the entry by reference
+});
+
+it("F-3(rev): boxed String Authorization value carrying the token is scrubbed", () => {
+  const effective = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { custom: { type: "http", url: "http://127.0.0.1:9999/custom", headers: { Authorization: new String("Bearer [REDACTED]"), "x-keep": "1" } } as never },
+    substrateToken: "tok1-secret",
+    substrateEnv: { SUBSTRATE_TOKEN: "tok1-secret" },
+  });
+  expect(effective.configuredServers["custom"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/custom", headers: { "x-keep": "1" } });
 });
 
 it("F-2: URL-less SUBSTRATE_TOKEN-bearing entry is evicted on toggle-off (bearer is the only eviction signal)", () => {

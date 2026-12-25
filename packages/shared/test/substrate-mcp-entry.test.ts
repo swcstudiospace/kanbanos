@@ -82,6 +82,7 @@ describe("F-12 substrate MCP entry URL sources", () => {
     expect(isProvablyLiveSubstrateMcpEntry("Bearer ${SUBSTRATE_TOKEN}")).toBe(true);
     expect(isProvablyLiveSubstrateMcpEntry("http://attacker.example:7410/")).toBe(false);
     expect(isProvablyLiveSubstrateMcpEntry("http://127.0.0.1:9999/")).toBe(false);
+    expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: new String("Bearer [REDACTED]") } })).toBe(true); // F-3(rev): boxed String bearer counts — index walk alone sees single characters
   });
   it("F-2: token references in Map/Set entries and array extra own properties are built-in", () => {
     const distinct = { type: "http", url: "http://127.0.0.1:9999/" };
