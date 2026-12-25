@@ -74,7 +74,7 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
     });
     expect(result.apiKey.reveal()).not.toContain("cs-secret");
     expect(result.credential.accessToken.reveal()).toBe(result.apiKey.reveal());
-    expect(JSON.parse(result.credential.endpoint)).toEqual({});
+    expect(JSON.parse(result.credential.endpoint!)).toEqual({});
   });
 
   it("accepts a valid ADC file without a .json extension (runtime honors noext paths)", async () => {
@@ -220,7 +220,7 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
       sessionToken: "sessionToken123",
     });
     expect(result.credential.accessToken.reveal()).toBe(result.apiKey.reveal());
-    expect(JSON.parse(result.credential.endpoint)).toEqual({
+    expect(JSON.parse(result.credential.endpoint!)).toEqual({
       region: "us-east-1",
       accountId: "123456789012",
     });
@@ -230,7 +230,10 @@ describe("credentialEntryResult — amazon-bedrock validation", () => {
     for (const region of ["eu-central-2", "mx-central-1"]) {
       const result = await credentialEntryResult(bedrockFlow({ ...validFields, region }), NOW_MS);
       expect(JSON.parse(result.apiKey.reveal())).toMatchObject({ region });
-      expect(JSON.parse(result.credential.endpoint)).toEqual({ region, accountId: "123456789012" });
+      expect(JSON.parse(result.credential.endpoint!)).toEqual({
+        region,
+        accountId: "123456789012",
+      });
     }
   });
 
@@ -344,7 +347,7 @@ describe("credentialEntryResult — azure validation", () => {
       tenantHost: "my-resource.openai.azure.com",
     });
     expect(result.credential.accessToken.reveal()).toBe(result.apiKey.reveal());
-    expect(JSON.parse(result.credential.endpoint)).toEqual({
+    expect(JSON.parse(result.credential.endpoint!)).toEqual({
       tenantHost: "my-resource.openai.azure.com",
     });
   });
@@ -358,7 +361,7 @@ describe("credentialEntryResult — azure validation", () => {
       apiKey: "azure-key-123",
       tenantHost: "my-resource.cognitiveservices.azure.cn",
     });
-    expect(JSON.parse(result.credential.endpoint)).toEqual({
+    expect(JSON.parse(result.credential.endpoint!)).toEqual({
       tenantHost: "my-resource.cognitiveservices.azure.cn",
     });
   });
@@ -373,7 +376,7 @@ describe("credentialEntryResult — azure validation", () => {
         apiKey: "azure-key-123",
         tenantHost: "my-resource.openai.azure.com",
       });
-      expect(JSON.parse(result.credential.endpoint)).toEqual({
+      expect(JSON.parse(result.credential.endpoint!)).toEqual({
         tenantHost: "my-resource.openai.azure.com",
       });
     }

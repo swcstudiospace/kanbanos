@@ -10,7 +10,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
 import { Secret } from "#auth/secret";
-import { KNOWN_AWS_REGIONS } from "@kanbanos/shared";
+import { KNOWN_AWS_REGIONS } from "@kanbanos/shared/providerLoginRules";
 
 /** 凭据录入流的字段形状（字段名与校验规则由 provider spec 决定）。 */
 export interface ProviderCredentialEntryFlow {
@@ -186,10 +186,11 @@ async function validateGoogleVertexAdcPath(
     (name) => typeof record?.[name] !== "string" || (record[name] as string).trim().length === 0,
   );
   if (missing.length > 0) invalidAdc();
+  const privateKeyId = record?.["private_key_id"];
   if (
     type === "service_account" &&
-    record["private_key_id"] !== undefined &&
-    (typeof record["private_key_id"] !== "string" || record["private_key_id"].trim().length === 0)
+    privateKeyId !== undefined &&
+    (typeof privateKeyId !== "string" || privateKeyId.trim().length === 0)
   )
     invalidAdc();
   return { realPath: realPath!, sha256: createHash("sha256").update(text!).digest("hex") };
