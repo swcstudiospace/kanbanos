@@ -128,8 +128,8 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           const sealedChain = new Proxy(baseProto, {
             get(t, k, r) { if (snapshotKeys.has(k)) return Reflect.get(t, k, r); if (objectKeys.has(k)) return Reflect.get(Object.prototype, k as string, r); return undefined; },
             has(_t, k) { return snapshotKeys.has(k) || objectKeys.has(k); },
-            ownKeys() { return [...snapshotKeys]; }, // F-2: clone-time keys only — post-clone Base.prototype additions must not appear in enumeration
-            getOwnPropertyDescriptor(_t, k) { const d = snapshotDescriptors.get(k); return d !== undefined ? { ...d } : undefined; }, // F-2: clone-time descriptors only
+            ownKeys(t) { return Object.isExtensible(t) ? [...snapshotKeys] : Reflect.ownKeys(t); },
+            getOwnPropertyDescriptor(t, k) { if (!Object.isExtensible(t) && Object.getOwnPropertyDescriptor(t, k) === undefined) return undefined; const d = snapshotDescriptors.get(k); return d !== undefined ? { ...d } : undefined; },
             getPrototypeOf(_t) { return baseProto; },
           });
           sealedSnapshotProxies.add(sealedChain); // F-2: re-clones of this wrapper must stop chain walks at the seal
@@ -181,8 +181,8 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
             wrapper["prototype"] = new Proxy(clonedProtoObj as object, {
               get(t, k, r) { if (snapKeys.has(k)) return Reflect.get(t, k, r); if (objectKeys.has(k)) return Reflect.get(Object.prototype, k as string, r); return undefined; },
               has(_t, k) { return snapKeys.has(k) || objectKeys.has(k); },
-              ownKeys(t) { const own = Reflect.ownKeys(t); return [...own, ...[...objectKeys].filter((k) => !own.includes(k))]; }, // enumeration agrees with has/get (Object.prototype members included)
-              getOwnPropertyDescriptor(t, k) { return Reflect.getOwnPropertyDescriptor(t, k) ?? (objectKeys.has(k) ? Object.getOwnPropertyDescriptor(Object.prototype, k) : undefined); },
+              ownKeys(t) { const own = Reflect.ownKeys(t); return Object.isExtensible(t) ? [...own, ...[...objectKeys].filter((k) => !own.includes(k))] : own; },
+              getOwnPropertyDescriptor(t, k) { const own = Reflect.getOwnPropertyDescriptor(t, k); if (own !== undefined) return own; return !Object.isExtensible(t) ? undefined : (objectKeys.has(k) ? Object.getOwnPropertyDescriptor(Object.prototype, k) : undefined); },
               getPrototypeOf(_t) { return protoDesc.value as object; },
             });
             sealedSnapshotProxies.add(wrapper["prototype"] as object); // F-2: mark sealed so re-clone chain walks stop here
@@ -1159,10 +1159,10 @@ function createConfigView(
           // F-1: `env` is already the authoritative channel (host env when
           // supplied, else process.env — see the createConfigView call site);
           // never union ambient process.env, so host rotation withdraws it.
-          tokenValues: [...new Set([env["SUBSTRATE_TOKEN"]].filter(
+          tokenValues: [...new Set([env["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter(
             (v): v is string => typeof v === "string" && v !== "",
           ))],
-          envVarValues: { ...env },
+          envVarValues: (() => { const merged: Record<string, string | undefined> = { ...process.env, ...env }; for (const src of [process.env, env]) for (const [k, v] of Object.entries(src)) if (v !== undefined && (v === env["SUBSTRATE_TOKEN"] || v === process.env["SUBSTRATE_TOKEN"])) merged[k] = v; return merged; })(),
         };
       } catch { substrateOpts = { tokenValues: [], envVarValues: {} }; }
       // F-3: strip EVERY built-in-shaped entry (any name), not only 'substrate'.

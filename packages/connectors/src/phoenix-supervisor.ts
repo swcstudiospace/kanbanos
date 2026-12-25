@@ -1067,18 +1067,13 @@ export class PhoenixSupervisor {
         const now = procStatUncached(pid);
         if (now === null || now.state.startsWith("Z")) return false;
         if (childStartTime) return now.startTime !== "" && now.startTime === childStartTime;
-        // F-7: pin capture raced at spawn (procStat null/empty) — recapture
-        // while the handle is still ours; the HMAC proof+pid headers still
-        // gate every bearer send, so a transient capture miss cannot wedge
-        // a genuine Phoenix into a permanent timeout.
-        childStartTime = now.startTime !== "" ? now.startTime : undefined;
-        return childStartTime !== undefined;
+        return false; // no spawn-time pin: never lazily pin the current pid holder (may be a reuser)
       }
       // Fail closed on non-Linux too: without the spawn-time pin there is
       // no verified owner to compare against — lazy-pinning the first
       // observed process could pin a pid reuser and approve a fresh-dial
       // bearer send to it.
-      if (!childStartTime) { const pin = procStatUncached(pid); if (pin === null || pin.startTime === "" || pin.state.startsWith("Z")) return false; childStartTime = pin.startTime; return true; } // F-7: recapture a spawn-time pin that raced (see Linux branch)
+      if (!childStartTime) return false; // never lazily pin the current pid holder (may be a reuser)
       // F-4: every check re-verifies on non-Linux too — kill(pid,0) alone
       // passes zombies and just-exited/reused pids whose exit event has
       // not been processed, reopening the fresh-dial bearer-harvest race.

@@ -521,7 +521,7 @@ export async function createAppMcpConfigurationSource(input: {
             return false;
           } catch { return true; } finally { seenAcc.delete(val); }
         };
-        if (hasAccessorDeep(v)) return createHash("sha256").update(`accessor|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${nonPlainFpFailClosed(snap.value)}`).digest("hex"); // F-2: stable fingerprint of the single-read snapshot, never unique-per-call (except budget exhaustion, fail-closed)
+        if (hasAccessorDeep(v)) return createHash("sha256").update(`accessor|unique|${Date.now()}|${++nonPlainFpBudgetSerial}|${Math.random()}|${nonPlainFpFailClosed(snap.value)}`).digest("hex"); // unique per call: revOf snapshot and prepare's later snapshot are different reads of a flipping getter, so no stable revision may match
         if (snap.nonPlain) return createHash("sha256").update(`nonplain|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${nonPlainFpFailClosed(snap.value)}`).digest("hex");
         const memo = identityMemoKey(snap.value, cacheIdentity ?? (v !== null && typeof v === "object" ? v : undefined));
         if (memo !== null) return memo;

@@ -558,8 +558,8 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     // F-2: distinct URL carrying the substrate bearer is still live.
     expect(isProvablyLiveSubstrateMcpEntry({ status: "connected", url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true);
     // F-5: URL-less connected/connecting remote projections fail closed.
-    expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connected" })).toBe(true);
-    expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connecting" })).toBe(true);
+    expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connected" })).toBe(false);
+    expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connecting" })).toBe(false);
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http" })).toBe(false);
     // F-2: URL-less terminal/stdio bearer entries are not provably live.
     expect(isProvablyLiveSubstrateMcpEntry({ status: "disabled", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(false);
@@ -580,9 +580,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
 
   it("F-78/F-2/F-57: URL-less non-stdio entries fail closed (evicted, default to 7410); stdio kept even with substrate bearer var", () => {
     const urlless = { type: "http" };
-    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({}); // F-1: URL-less explicit remote defaults to 7410 — fail-closed eviction
+    expect(removeSubstrateMcpEntry({ substrate: urlless } as never).substrate).toBe(urlless); // URL-less explicit remote without 7410/bearer is a legitimate user entry — kept
     const projection = { status: "connected", transport: "http", toolCount: 3 };
-    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({}); // F-1: fail-closed eviction at config level too
+    expect(removeSubstrateMcpEntry({ substrate: projection } as never).substrate).toBe(projection); // URL-less projection without 7410/bearer proves no built-in target — kept
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/" } } as never)).toEqual({}); // F-3: any-host 7410 may resolve to loopback — evicted
     const stdio = { type: "stdio", command: "mine" };
     expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });

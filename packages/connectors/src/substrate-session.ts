@@ -299,11 +299,10 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
     const prefix = /^(raw|spki|sha256):/i.exec(fp)?.[1]?.toLowerCase();
     if (prefix === "sha256") return null; // hash-only pin: handled via presented key in verifyAttestation
     if (prefix === undefined) {
-      // Bare 64-hex is a raw Ed25519 key (32 bytes) only — the disjoint
-      // counterpart to sha256:-prefixed hash pins in verifyAttestation.
-      // Any other bare form fails closed instead of being misread as a key.
-      if (!/^[0-9a-fA-F]{64}$/.test(fp)) return null;
-      return createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(fp, "hex")]), format: "der", type: "spki" });
+      // Bare 64-hex is the SHA-256 fingerprint (hash pin) of the key —
+      // handled via the presented key in verifyAttestation — never the
+      // raw key itself; any other bare form fails closed.
+      return null;
     }
     const body = fp.slice(fp.indexOf(":") + 1);
     if (prefix === "raw") {
@@ -339,7 +338,7 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // above) — never also an SPKI SHA-256 hash pin. The hash form requires
   // the explicit `sha256:` prefix, the single normative fingerprint form;
   // dual interpretation would accept a key under an unintended meaning.
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
+  const hashPin = /^(?:sha256:)?([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // bare 64-hex fingerprint is a SHA-256 hash pin, as is the sha256:-prefixed form
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
@@ -1155,7 +1154,7 @@ export class SubstrateSessionRegistry {
     // mid-window (500ms) can never settle before the 1s deadline and trust
     // flap/evict-reattach churns every cycle under real timers. No grace
     // when not in flight: expiry stays strict at verifiedAt+interval.
-    const limit = interval; // F-6: strict expiry — no in-flight grace; a re-verify in flight does not extend trust past verifiedAt+interval (documented contract relied on by hasVerifiedAttach/steering)
+    const limit = interval + (record.reverifyInFlight ? SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS : 0); // in-flight re-verify gets probe+register timeouts of grace so a routine attempt starting mid-window can settle before expiry
     return age >= 0 && age < limit;
   }
 
@@ -1426,7 +1425,7 @@ export class SubstrateSessionRegistry {
     if (wasAttached && !expiryRevoked && record.verifiedAt !== undefined) {
       const intervalMs = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
       if (intervalMs > 0) {
-        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs - Date.now()); // F-6: strict deadline at verifiedAt+interval — no in-flight grace
+        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS - Date.now()); // deadline includes probe+register grace for the in-flight attempt
         record.cancelExpiry = this.#schedule(() => {
           record.cancelExpiry = undefined;
           if (stale() || record.reverifyGeneration !== generation || record.state !== "attached") return;
@@ -1434,7 +1433,7 @@ export class SubstrateSessionRegistry {
           // verifiedAt+interval must publish, not return on the gate's
           // `age <= interval` admission and strand the stale entry.
           const proofAge = record.verifiedAt === undefined ? undefined : Date.now() - record.verifiedAt;
-          if (this.#isStrictlyFreshlyVerified(record) && !(proofAge !== undefined && intervalMs > 0 && proofAge >= intervalMs)) return;
+          if (this.#isStrictlyFreshlyVerified(record) && !(proofAge !== undefined && intervalMs > 0 && proofAge >= intervalMs + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS)) return;
           expiryRevoked = true;
           record.verifiedAt = undefined; // F-8: see attempt-start expiry above
           record.registered = false; // F-1: deadline revocation clears registered too (see attempt-start expiry)

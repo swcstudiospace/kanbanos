@@ -52,7 +52,7 @@ export function buildSubstrateMcpEntry(url: string, bearerTokenEnvVar?: string):
   if (parsed.protocol !== "http:" || !loopback) {
     throw new Error("substrate MCP entry must be an http loopback URL");
   }
-  if (bearerTokenEnvVar === undefined) return { type: "http", url: parsed.toString() };
+  if (bearerTokenEnvVar === undefined) throw new Error("bearerTokenEnvVar is required: a bearer-less direct http://127.0.0.1:7410 entry is non-conforming");
   if (!/^[A-Z][A-Z0-9_]*$/.test(bearerTokenEnvVar)) throw new Error("bearerTokenEnvVar must be an environment variable name");
   return { type: "http", url: parsed.toString(), bearerTokenEnvVar };
 }

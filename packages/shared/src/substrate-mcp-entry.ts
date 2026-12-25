@@ -7,9 +7,9 @@
  *
  * Config-level (`isBuiltInSubstrateMcpEntry`): an entry is substrate when a
  * parseable/authority port targets 7410 (any protocol — ws/wss/http/https/sse),
- * it bears the substrate token (any nested shape), or it declares an explicit
- * remote transport (http/https/sse/ws/…) with no URL and no command — such an
- * entry reaches the client-defaulted 7410 target, so removal is fail-closed.
+ * it bears the substrate token (any nested shape). A URL-less explicit-remote
+ * entry (http/https/sse/ws/…) with no 7410 URL and no bearer proves no built-in
+ * target, so removal keeps it (a legitimate user URL-less http entry).
  * A URL-less entry with unspecified/custom transport (headers-only, or a
  * stdio-like entry omitting `type`) proves no remote target and is substrate
  * only via its bearer. `isProvablyLiveSubstrateMcpEntry` is fail-closed for
@@ -170,10 +170,6 @@ const REMOTE_TRANSPORTS = new Set([
   "streamable_http",
   "streamablehttp",
 ]);
-function hasExplicitRemoteTransport(entry: Record<string, unknown>): boolean {
-  const t = entryTransport(entry);
-  return t !== undefined && REMOTE_TRANSPORTS.has(t);
-}
 export interface SubstrateTokenMatchOptions {
   /** Actual SUBSTRATE_TOKEN value(s); a bearer carrying the literal value counts. */
   readonly tokenValues?: Iterable<string>;
@@ -407,7 +403,7 @@ export function urlTargets7410(url: string): boolean {
   }
 }
 
-/** Config-level predicate: strip/remove a substrate entry when targeting 7410 or bearing the substrate token. F-75/F-87: a URL-less entry with an explicit remote transport and no command defaults to the 7410 target, so it is fail-closed built-in (bearer or not) and evicted on toggle-off; a URL-less entry with unspecified/custom transport or headers only is built-in only via its bearer. Only a stdio/command entry or a supplied non-7410 URL proves a distinct target and is kept. */
+/** Config-level predicate: strip/remove a substrate entry when targeting 7410 or bearing the substrate token. A URL-less entry (explicit-remote or unspecified transport) is built-in only via its bearer — the remote shape alone proves no 7410 target, so legitimate user URL-less http entries are kept on toggle-off. */
 function urlTargetsBuiltIn7410(url: string): boolean {
   // F-3 (config-level removal only): any host targeting port 7410 may resolve
   // to loopback via hosts/DNS and reach a 7410 squatter, so host spelling
@@ -512,9 +508,7 @@ export function isBuiltInSubstrateMcpEntry(
   }
   if (transport === "stdio") return false;
   if (safeBearer()) return true;
-  // F-3: an explicit remote transport reaches the client-defaulted 7410
-  // target — a spurious `command` does not prove a distinct local target.
-  if (transport !== undefined && REMOTE_TRANSPORTS.has(transport)) return true;
+  // URL-less explicit-remote without a 7410 URL/bearer proves no built-in target.
   if (commandR.has) return false;
   return false;
 }
@@ -565,6 +559,8 @@ export function isProvablyLiveSubstrateMcpEntry(
   if (transport === "stdio") return false;
   if (safeBearer()) return true;
   if (commandR.has) return false;
-  // F-5: URL-less connected/connecting remote projections fail closed.
-  return (status === "connected" || status === "connecting") && hasExplicitRemoteTransport(entry);
+  // URL-less connected/connecting remote projections prove no 7410/bearer
+  // target — a legitimate user URL-less http server would match this shape,
+  // so they are not provably live substrate entries.
+  return false;
 }

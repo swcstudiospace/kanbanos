@@ -153,10 +153,8 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown, hostEnv?: Su
   const transport = [rec["type"], rec["transport"], connRec?.["type"], connRec?.["transport"]].find(
     (v): v is string => typeof v === "string" && v.trim() !== "",
   )?.trim().toLowerCase();
-  return (
-    transport !== undefined &&
-    ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(transport)
-  );
+  void transport;
+  return false; // URL-less remote shape proves no 7410/bearer target (legit user http servers match it)
 }
 
 /**
