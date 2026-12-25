@@ -138,23 +138,16 @@ ipcMain.handle = (channel, handler) => { handlers.set(channel, handler); origina
 // 等状态连续 1500ms 不变，视为在途的检查/下载结果处理都已收口。
 // 产品不暴露「检查收口」信号，这里用状态稳定代替固定延时点击。
 async function settleStartupCheck(predicate) {
-  // F-15 (this round): signature includes request/wire/token counts so a
-  // response still being processed (new wire entries, state churn) resets
-  // the window; predicate must hold CONTINUOUSLY for the full window
-  // (dropping it resets both clocks), not merely be true at exit.
-  // F-16: serverInFlight excluded from the signature (held check below
-  // already requires it to be 0 continuously).
-  // F-19 (review): lastResponseFinishedAt stays OUT of the signature (its
-  // finish is already counted by responsesFinished) — including the raw
-  // timestamp reset stableSince on every poll-adjacent finish.
-  // F-16 (review round): signature is updater state + finished responses
-  // only — request/wire/token counts appended by this harness itself must
-  // not reset the stability clock.
-  // F-18 (review): include request/wire/token counts — a lazy resolver
-  // call landing between settles with no response/state change must reset
-  // the stability clock, or tokenCalls===0 can pass vacuously.
-  // F-17 (round-4): serverInFlight in signature (change resets clock) but not in `held` — a deliberately held manifest (early-click) has a constant in-flight count and must settle, not deadline-spin.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + serverInFlight + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0);
+  // F-20 (review): signature is updater state + finished responses +
+  // in-flight count only. requests/wireHeaders/tokenCalls are appended
+  // by this harness/server on every request settle is waiting for, so
+  // including them reset the 1500ms window on harness-observed traffic
+  // even when updater state was quiescent (deadline spins). The held-
+  // manifest early-click path relies on the constant in-flight count;
+  // predicate() still observes request counts. lastResponseFinishedAt
+  // stays out (responsesFinished counts its finishes); the separate
+  // finish-fresh gate below requires a full window since last finish.
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + serverInFlight;
   let last = null;
   const deadline = Date.now() + 15000;
   // F-17 (this round): evaluate signature/predicate ONCE per iteration and

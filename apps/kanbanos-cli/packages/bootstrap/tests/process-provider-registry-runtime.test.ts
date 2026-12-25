@@ -412,7 +412,10 @@ describe("process provider registry runtime", () => {
         // the prior 1.5s timeout expired mid-poll (two disk reads plus
         // getProvider per poll can exceed 1.5s) and masked the diagnostic
         // behind the waitFor timeout. Use the intended separate 6s window.
-        await vi.waitFor(assertObservedMatchesDisk, { timeout: 6_000, interval: 100 });
+        // F-18 (review): interval 500 exceeds one poll's two disk reads
+        // on loaded Windows runners (the prior 100 let polls overlap in
+        // practice and the timeout masked the real failure).
+        await vi.waitFor(assertObservedMatchesDisk, { timeout: 6_000, interval: 500 });
       } catch (error) {
         throw new Error(
           // F-20 (round-2): derive issued writes from the pinned revision

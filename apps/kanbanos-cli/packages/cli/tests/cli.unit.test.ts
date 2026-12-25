@@ -1404,10 +1404,11 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // `in` must agree (present) — only read-only absent optionals and
       // unknown members report false.
       // F-20 (round-4): absent optionals (mutating included) report false via `in` like the real pre-login app — capability detection must not believe the full mutating surface exists; a direct get still reaches the recording stub.
-      // F-20: coherent surface — mutating optionals (readable via get as
-      // recording stubs) are present via `in` too; read-only absent
-      // optionals stay absent.
-      if (knownOptionalMembers.has(prop)) return mutatingOptionalMembers.has(prop);
+      // F-19 (review): absent-optionals semantics win — mutating
+      // optionals report absent via `in` like the real pre-login app,
+      // even though a direct get still reaches the recording stub.
+      // Capability probes must not believe the mutating surface exists.
+      if (knownOptionalMembers.has(prop)) return false;
       // Unknown members report absent WITHOUT recording: a legitimate
       // `'x' in app` capability probe must not spuriously fail; only a
       // direct get/call of an unknown member records (in `get` above).
@@ -1417,19 +1418,14 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     // (own keys + known optionals), so spread/Object.assign/JSON via
     // ownKeys+descriptor cannot miss a member a direct read would see.
     ownKeys(target) {
-      // F-20 (round-4): enumeration agrees with `in` — absent optionals (mutating included) are NOT listed, so Object.keys/spread capability detection cannot believe the pre-login dummy has the full mutating surface.
-      // F-20: enumeration agrees with get/in — mutating stubs are listed
-      // (spread/Object.assign copy them like a direct read would call them).
-      return [...Reflect.ownKeys(target), ...[...mutatingOptionalMembers].filter((k) => !Object.prototype.hasOwnProperty.call(target, k))];
+      // F-19 (review): enumeration agrees with `in` absent semantics —
+      // absent optionals (mutating included) are NOT listed, so
+      // spread/Object.assign/keys cannot leak stub existence.
+      return Reflect.ownKeys(target);
     },
     getOwnPropertyDescriptor(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) {
         return Reflect.getOwnPropertyDescriptor(target, prop);
-      }
-      // F-20: mutating stubs expose a coherent descriptor (same cached
-      // stub a direct get returns); read-only absent optionals none.
-      if (typeof prop === "string" && mutatingOptionalMembers.has(prop)) {
-        return { value: recordingStub(prop), writable: true, enumerable: true, configurable: true };
       }
       return undefined;
     },
@@ -1547,16 +1543,19 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   // get/`in`/keys/descriptor alike; read-only absent optional absent via all.
   // F-20 (review): get/`in`/keys/descriptor agree — mutating stub present.
   // F-20 (round-4): absent optionals report absent via `in`/keys/descriptor (like the real pre-login app); identity via direct get is still stable, and passive inspection keys never record.
-  assert.equal("setModel" in app, true);
+  // F-19 (review): absent-optionals semantics across `in`/keys/
+  // descriptor/spread — mutating stubs are reachable only via direct
+  // get (stable identity, records on call), never enumerated.
+  assert.equal("setModel" in app, false);
   assert.equal(app.setModel, app.setModel);
   assert.equal((app as unknown as Record<string, unknown>).constructor, undefined);
   assert.equal((app as unknown as Record<string, unknown>).prototype, undefined);
   unexpected.length = 0;
   assert.equal("getMode" in app, false);
-  assert.equal(Object.keys(app).includes("setModel"), true);
-  assert.equal(({ ...app } as Record<string, unknown>).setModel, app.setModel);
+  assert.equal(Object.keys(app).includes("setModel"), false);
+  assert.equal(({ ...app } as Record<string, unknown>).setModel, undefined);
   assert.equal(Object.keys(app).includes("getMode"), false);
-  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel")?.value, app.setModel);
+  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel"), undefined);
   assert.equal(Object.getOwnPropertyDescriptor(app, "getMode"), undefined);
   assert.equal(Object.keys(app).includes("totallyUnknownMember"), false);
   app.getMode?.();

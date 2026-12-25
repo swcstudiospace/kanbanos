@@ -1467,13 +1467,16 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // its layer — an absolute non-tool .exe/.cmd and a bare generic name
     // with no corroborated trusted where.exe spawn (failure is the spawn
     // itself, e.g. ENOENT / exit 1), never a trust-gate refusal.
-    expect(() => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never)).not.toThrow(
+    // F-15 (review): resolver refusals are not resurrected at the
+    // runCommand layer — untrusted absolute .exe/.cmd and bare names
+    // without a trusted where candidate throw `refusing`.
+    expect(() => runCommand("C:\\Tools\\node.exe", [], { env: {} } as never)).toThrow(
       /refusing/,
     );
-    expect(() => runCommand("C:\\Tools\\evil.cmd", [], { env: {} } as never)).not.toThrow(
+    expect(() => runCommand("C:\\Tools\\evil.cmd", [], { env: {} } as never)).toThrow(
       /refusing/,
     );
-    expect(() => runCommand("kanbanos-missing-probe-xyz", [], { env: {} } as never)).not.toThrow(
+    expect(() => runCommand("kanbanos-missing-probe-xyz", [], { env: {} } as never)).toThrow(
       /refusing/,
     );
     for (const bad of [".\\tools\\run.cmd"]) {

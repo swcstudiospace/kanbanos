@@ -1790,40 +1790,13 @@ function resolveWindowsSpawnForRunCommand(command, options) {
         if (fb) return { shell: fb, command: quoteWindowsShellCommand(vetted) };
       }
     }
-    // F-13 (review round-5): legacy fallback migration at the runCommand
-    // layer only (the resolver API stays fail-closed). Restore the
-    // pre-trust contract for spawns naming a concrete file or using the
-    // historic PATH contract, so legitimate installs outside the narrow
-    // trusted roots (C:\Tools, chocolatey/ProgramData) and minimal CI
-    // envs without a corroborated SystemRoot+SystemDrive keep spawning:
-    // - absolute non-tool .exe (clean, non-temp): caller named the file;
-    //   direct spawn, no shell/PATH/cwd search for the command.
-    // - absolute non-tool .cmd/.bat (clean, non-temp): absolute quoted
-    //   path under the canonical cmd fallback when available, else the
-    //   legacy default shell (no search for the command itself).
-    // - bare generic git/node/7z/g++ (.exe or extensionless): legacy PATH
-    //   direct spawn ONLY when no corroborated trusted where.exe exists;
-    //   with one, candidates it found (or none) stay fail-closed.
-    // pnpm/npm tools, paired-%/trailing-dot spellings, temp/tmp segments,
-    // relative paths and bare .cmd/.bat stay refused.
-    if (clean && !isTool) {
-      const segs = command.toLowerCase().split(/[\\/]/);
-      const inTemp = segs.includes("temp") || segs.includes("tmp");
-      if (!inTemp && absolute && /\.exe$/i.test(command)) {
-        return { shell: undefined, command, direct: true };
-      }
-      if (!inTemp && absolute && /\.(cmd|bat)$/i.test(command)) {
-        const fb = fallbackWindowsComSpecPath(env, (p) => realpathSync(p));
-        return { shell: fb ?? true, command: quoteWindowsShellCommand(command) };
-      }
-      if (/^[a-z0-9_+][a-z0-9_+-]*(?:\.exe)?$/i.test(command)) {
-        const where =
-          trustedWindowsWhereExePath(env, (p) => realpathSync(p)) ??
-          fallbackWindowsWhereExePath(env, (p) => realpathSync(p));
-        if (!where) return { shell: undefined, command, direct: true };
-      }
-    }
-    void absolute;
+    // F-15 (review): no resurrection of resolver refusals — clean
+    // absolute non-tool .exe, absolute .cmd/.bat under fallback-or-
+    // shell:true, and bare names PATH-spawning without a trusted
+    // where.exe all negated the trusted-root/realpath checks above
+    // (e.g. C:\Tools\evil\node.exe, planted earlier-PATH binaries).
+    // The only rescue is the vetted-ComSpec path handled above.
+    void clean; void isTool; void absolute;
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32

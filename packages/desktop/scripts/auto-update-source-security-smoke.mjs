@@ -1,14 +1,13 @@
-// Packaged-path source-text gate (supplementary to the behavioral gate):
-// asserts the packaged GitHub provider construction in autoUpdater.ts cannot
-// receive credentials or a caller-supplied feed, that packaged startup
-// config ignores argv/env/deep-link feed overrides, and that the win32 NSIS
-// install gate verifies the installer before install. The behavioral smoke
-// does not exercise this packaged construction, so these assertions must run
-// F-19 (review): runtime packaged coverage now lives in the behavioral
-// smoke's executed GitHub-provider wire leg (real provider construction,
-// check + download, headers recorded at the executor boundary against
-// the local fixture); this source check remains supplementary only.
-// in the headline/:generic commands.
+// Packaged-path source-text gate (supplementary only, chained as the
+// first leg of the headline/:generic commands): asserts the packaged
+// GitHub provider construction in autoUpdater.ts cannot receive
+// credentials or a caller-supplied feed, that packaged startup config
+// ignores argv/env/deep-link feed overrides, and that the win32 NSIS
+// install gate verifies the installer before install. This file is
+// purely textual — it executes no packaged/dev feed selection, token
+// wire, or NSIS verdict code; that executed coverage lives only in
+// auto-update-source-security-behavioral-smoke.mjs. Its PASS must
+// never be cited as executed packaged-path or platform evidence.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -205,4 +204,4 @@ const verifyBody = bodyOf("verifyWindowsUpdateInstaller");
 assert.match(verifyBody, /result\?\.result === "valid"\) return checkedSigner\(result\.subject\);/);
 assert.match(verifyBody, /INVALID_POWERSHELL_SIGNATURE_STATUSES\.has\(status\) \? "invalid" : "unavailable"/);
 
-console.log("PASS auto-update-source-security-smoke (packaged-path source assertions)");
+console.log("PASS auto-update-source-security-smoke (source-text assertions only — not executed packaged/behavioral or platform evidence; use the behavioral smoke for those)");

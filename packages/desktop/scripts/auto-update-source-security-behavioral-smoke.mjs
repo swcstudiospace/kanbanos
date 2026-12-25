@@ -44,9 +44,15 @@ import { _electron } from "playwright-core";
   const legs = [
     has("--platform-leg") && has("--platform-leg-if-capable"),
     has("--appimage") && has("--nsis"),
-    has("--platform-leg") && has("--appimage") && process.platform !== "linux",
-    has("--platform-leg") && has("--nsis") && process.platform !== "win32",
+    has("--platform-leg") && has("--appimage"),
+    has("--platform-leg") && has("--nsis"),
+    // F-16 (review): --platform-leg-if-capable pushes the opposite leg
+    // flag below, so combining it with an explicit opposite leg must
+    // fail loud here, before any push masks the conflict.
+    has("--platform-leg-if-capable") && has("--appimage"),
+    has("--platform-leg-if-capable") && has("--nsis"),
     (a.filter((x) => x === "--platform-leg").length > 1),
+    (a.filter((x) => x === "--platform-leg-if-capable").length > 1),
   ];
   if (legs.some(Boolean)) { console.error("FAIL auto-update-source-security-behavioral-smoke: conflicting/duplicate platform flags"); process.exit(1); }
 }
