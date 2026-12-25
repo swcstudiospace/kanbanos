@@ -51,6 +51,15 @@ modules:
       - packages/realm-client/src/index.ts
     layers: { contract: . }
     owner: platform
+  - id: duet-connector
+    roots: [packages/duet-connector]
+    managed: true
+    requires: []
+    publicEntrypoints:
+      - packages/duet-connector/src/index.ts
+      - packages/duet-connector/contract.ts
+    layers: { adapters: . }
+    owner: platform
   - id: app-control-protocol
     roots: [packages/shared/src/app-control]
     managed: true
