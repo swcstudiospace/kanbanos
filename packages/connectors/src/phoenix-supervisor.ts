@@ -335,9 +335,12 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     // 23-char visible fragment with separators must not slip past 24-windows.
     const alnumFragments = fragments.map(alnum).filter((n) => n.length >= 12);
     const joinedLower = joinedAlnum.toLowerCase();
-    const bearerAlnum = alnum(bearer);
+    // F-46: 12-char windows over EVERY alnum needle form (raw bearer plus
+    // base64/base64url/hex/reversed), not only the raw bearer — a 12–23-char
+    // encoded fragment split across argv (separators stripped in
+    // joinedAlnum) must not pass while the raw-bearer equivalent is rejected.
     const windows12: string[] = [];
-    for (let i = 0; i + 12 <= bearerAlnum.length; i += 1) windows12.push(bearerAlnum.slice(i, i + 12));
+    for (const source of alnumNeedles) for (let i = 0; i + 12 <= source.length; i += 1) windows12.push(source.slice(i, i + 12));
     if (needles.some((n) => n !== "" && (joined.includes(n) || joinedLower.includes(n.toLowerCase()))) || alnumNeedles.some((n) => joinedLower.includes(n)) || alnumWindows.some((w) => joinedLower.includes(w)) || alnumFragments.some((n) => joinedLower.includes(n)) || windows12.some((w) => joinedLower.includes(w))) reject();
   }
 }
@@ -438,6 +441,7 @@ export class PhoenixSupervisor {
   #inFlight = 0;
   #inFlightDrained = new Set<() => void>(); // F-25: one resolver per concurrent drain() — a second drain must not overwrite the first's
   #startPromise: Promise<void> | null = null;
+  #drainPromise: Promise<void> | null = null; // F-47: lets start() await an in-progress drain instead of losing the request
   #stopRequested = false;
   /** F-1: bumped by start/drain/stop; a crash-relaunch captured under an older generation must not spawn after drain/stop settled. */
   #lifecycleGeneration = 0;
@@ -570,11 +574,20 @@ export class PhoenixSupervisor {
    */
   async start(): Promise<PhoenixSupervisorStatus> {
     if (this.#phase === "listening") return this.status();
+    // F-47: a start requested during drain must not return the draining
+    // status and be lost — wait for the drain to settle, then re-enter so
+    // this same request launches once the supervisor reaches `stopped`.
+    if (this.#drainPromise !== null || this.#phase === "draining") {
+      const pending = this.#drainPromise;
+      if (pending !== null) await pending;
+      else await new Promise<void>((resolve) => setImmediate(resolve));
+      return this.start();
+    }
     if (this.#startPromise !== null) {
       await this.#startPromise;
+      if (this.#drainPromise !== null || this.#phase === "draining") return this.start();
       return this.status();
     }
-    if (this.#phase === "draining") return this.status();
     // F-5: an authenticated 401 is terminal with no retry this boot — a second
     // start() must stay failed(bearer_rejected, retryable=false) instead of
     // resetting the launch cap and respawning Phoenix.
@@ -610,6 +623,20 @@ export class PhoenixSupervisor {
    * (TERM, grace, KILL) and the bearer revoked. Never blocks on a stuck in-flight run.
    */
   async drain(): Promise<void> {
+    // F-47: expose the in-flight drain so a concurrent start() can await
+    // settlement (and then launch) instead of returning `draining` at once.
+    // Concurrent drains share this promise (both settle together).
+    if (this.#drainPromise !== null) return this.#drainPromise;
+    const promise = this.#drainInner();
+    this.#drainPromise = promise;
+    try {
+      await promise;
+    } finally {
+      if (this.#drainPromise === promise) this.#drainPromise = null;
+    }
+  }
+
+  async #drainInner(): Promise<void> {
     if (this.#phase === "absent" || this.#phase === "stopped" || this.#phase === "failed") {
       this.#lifecycleGeneration += 1; // F-10: invalidate any scheduled/captured relaunch even on the early-return path
       this.#stopRequested = true;

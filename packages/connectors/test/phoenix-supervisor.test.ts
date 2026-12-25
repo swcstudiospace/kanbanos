@@ -349,6 +349,28 @@ describe("PhoenixSupervisor", () => {
     }
   }, 15_000);
 
+  it("F-47: start() during drain waits for settlement then launches (not lost as draining)", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort(), drainTimeoutMs: 5_000 });
+    try {
+      await supervisor.start();
+      const gate = (() => { let resolveGate!: () => void; const promise = new Promise<void>((res) => { resolveGate = res; }); return { promise, resolve: () => resolveGate() }; })();
+      const inFlight = supervisor.dispatch(async () => { await gate.promise; return "done"; });
+      const draining = supervisor.drain();
+      await Promise.resolve();
+      expect(supervisor.status().phase).toBe("draining");
+      const restarting = supervisor.start();
+      gate.resolve();
+      await expect(inFlight).resolves.toBe("done");
+      await draining;
+      const settled = await restarting;
+      expect(settled.phase).toBe("listening");
+      expect(supervisor.status().phase).toBe("listening");
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
   it("F-20 impostor: an unauthenticated 200 responder (bearer not enforced) is never ready", async () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "impostor", { preferredPort: await freePort(), readyTimeoutMs: 600 });

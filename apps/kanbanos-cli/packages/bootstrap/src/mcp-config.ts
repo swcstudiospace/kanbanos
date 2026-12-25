@@ -547,7 +547,11 @@ export function resolveEffectiveMcpConfiguration(input: {
     // target) regardless of substrateEnabled/token stripping — a
     // {type:'http'} entry with no bearer and substrateEnabled undefined
     // must not survive via non-entrypoint callers.
-    if (stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
+    // F-45: no `command` exemption for explicit-remote transports — bearer
+    // takes precedence over a spurious `command` on http-shaped entries
+    // (canonical predicate), so {type:'http', command:'x', bearer…} must
+    // evict here too, not survive as a bearer-less {type:'http'} → 7410.
+    if (stripped !== undefined && strippedUrl === undefined && remote) {
       delete configured[name];
     }
   }
