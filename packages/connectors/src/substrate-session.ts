@@ -1238,6 +1238,30 @@ export class SubstrateSessionRegistry {
   }
 
   async #runAttach(record: SessionRecord, generation: number): Promise<void> {
+    try {
+      await this.#runAttachAttempt(record, generation);
+    } catch {
+      // F-3: a throwing injectable enabled/credential/hasCredential getter
+      // (re-read via #decide/#transition at entry) must not strand the
+      // session attaching/needs-credentials with no timer — #scheduleAttach
+      // swallows the rejection. Fail closed: release any re-verify this
+      // generation owned and schedule a bounded retry (or a stale successor).
+      try {
+        if (record.generation !== generation || this.#sessions.get(record.sessionId) !== record) { this.#handleStaleReverify(record, generation); return; }
+        this.#clearReverifyInFlight(record);
+        record.cancelExpiry?.();
+        record.cancelExpiry = undefined;
+        let enabled = true;
+        try { enabled = this.#isEnabled(); } catch { enabled = true; } // still throwing: retry backoff re-reads it later instead of stranding
+        if (enabled) this.#scheduleRetry(record);
+        else { record.state = "detached"; this.#publish(record); }
+      } catch {
+        try { this.#scheduleRetry(record); } catch { /* scheduling itself failed; leave state untouched */ }
+      }
+    }
+  }
+
+  async #runAttachAttempt(record: SessionRecord, generation: number): Promise<void> {
     const stale = () => record.generation !== generation || this.#sessions.get(record.sessionId) !== record;
     const url = this.#deps.substrateUrl?.() ?? SUBSTRATE_DEFAULT_URL;
 

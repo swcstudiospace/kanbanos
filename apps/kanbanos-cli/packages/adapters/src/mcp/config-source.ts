@@ -857,7 +857,8 @@ function createConfigView(
       // F-5: the whole revocation scan below walks a possibly caller-mutated
       // snapshot; guard it so a throwing getter/proxy serves last-good instead of throwing out of getSnapshot/listen.
       let staleServers: Record<string, McpServerConfig | undefined> = {};
-      try { staleServers = (current.servers as Record<string, McpServerConfig | undefined>) ?? {}; } catch { staleServers = {}; }
+      let serversUnreadable = false;
+      try { staleServers = (current.servers as Record<string, McpServerConfig | undefined>) ?? {}; } catch { serversUnreadable = true; staleServers = {}; } // F-1: a throwing `servers` getter must fail close to stripping the canonical entry, not read as an empty map that serves last-good unstripped
       // Gate strictly on the canonical predicate: it already covers a
       // URL-less bearer-bearing survivor and a URL-less explicit-remote
       // ({type:'http'}) entry that defaults to 7410. A transport-undefined
@@ -883,8 +884,9 @@ function createConfigView(
       } catch { substrateOpts = { tokenValues: [], envVarValues: {} }; }
       // F-3: strip EVERY built-in-shaped entry (any name), not only 'substrate'.
       // F-5: per-name/key guards — a throwing getter/proxy on the mutated snapshot must not escape this catch.
-      let strippedNames: string[] = [];
+      let strippedNames: string[] = serversUnreadable ? ["substrate"] : [];
       try {
+        if (serversUnreadable) throw new Error("servers unreadable"); // F-1: skip the scan; fail closed to the canonical entry above
         strippedNames = Object.keys(staleServers).filter((name) => {
           try { return isBuiltInSubstrateMcpEntry(staleServers[name], substrateOpts); } catch { return true; } // F-39: unreadable entry fail-closes to stripped, never kept
         });
@@ -895,7 +897,7 @@ function createConfigView(
         let servers: Record<string, McpServerConfig>;
         try { servers = { ...(current.servers as Record<string, McpServerConfig>) }; } catch { servers = {}; } // F-3: unreadable servers map cannot be spread — fail closed to empty rather than serving last-good unstripped
         for (const name of strippedNames) delete servers[name];
-        current = { ...current, servers: servers as typeof current.servers };
+        try { current = { ...current, servers: servers as typeof current.servers }; } catch { let enabledFallback = false; try { enabledFallback = current.enabled; } catch { /* keep false */ } current = { enabled: enabledFallback, servers } as typeof current; } // F-1: a throwing `servers` getter on `current` must not re-fail the spread and serve last-good unstripped — fall back to a fresh fail-closed snapshot
         // F-5: the handed-out snapshot may have been mutated into a
         // circular/unkeyable shape; never let re-keying throw out of the
         // never-break-reads catch — sentinel forces re-key/publish next read.
