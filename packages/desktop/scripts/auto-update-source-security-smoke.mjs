@@ -11,6 +11,7 @@
 // auto-update-source-security-behavioral-smoke.mjs. Its PASS must
 // never be cited as executed packaged-path or platform evidence.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -41,8 +42,8 @@ if (unsupportedArgs.length > 0) {
 // package.json headline/:generic chains run the behavioral legs first).
 if (textOnly) {
   let ok = false; let diag = "<no behavioral result.json>";
-  try { const base = resolve(import.meta.dirname, "../.e2e-artifacts"); let newest = null; for (const d of readdirSync(base)) { if (!d.startsWith("update-source-security-")) continue; for (const v of readdirSync(resolve(base, d))) { const p = resolve(base, d, v, "result.json"); try { const s = statSync(p); if (!newest || s.mtimeMs > newest.s.mtimeMs) newest = { p, s }; } catch {} } } if (newest && Date.now() - newest.s.mtimeMs < 15 * 60_000) { const j = JSON.parse(readFileSync(newest.p, "utf8")); const gh = j?.packagedGitHubWireExecution; const reqs = Array.isArray(gh?.requests) ? gh.requests : []; // F-16 (review): only the newest result counts, and its GitHub leg must be fully successful (mirrors the behavioral outer gate) — a truthy/error leg or an older unrelated run never passes
-    if (gh && !gh.error && !j.error && gh.state === "update-downloaded" && gh.tokenCalls === 0 && gh.downloadError === null && !gh.credentialRejected && !gh.harnessError && reqs.length > 0 && reqs.every((r) => /github\.com/.test(String(r.url ?? ""))) && !/Authorization|Bearer|tok-(present|switched|illegal)-secret/i.test(JSON.stringify([gh.requests ?? [], gh.wire ?? [], gh.logs ?? []]))) { ok = true; diag = newest.p; } } } catch {}
+  try { const base = resolve(import.meta.dirname, "../.e2e-artifacts"); let newest = null; for (const d of readdirSync(base)) { if (!d.startsWith("update-source-security-")) continue; for (const v of readdirSync(resolve(base, d))) { const p = resolve(base, d, v, "result.json"); try { const s = statSync(p); if (!newest || s.mtimeMs > newest.s.mtimeMs) newest = { p, s }; } catch {} } } if (newest && Date.now() - newest.s.mtimeMs < 15 * 60_000) { const j = JSON.parse(readFileSync(newest.p, "utf8")); const gh = j?.packagedGitHubWireExecution; const reqs = Array.isArray(gh?.requests) ? gh.requests : []; const sentinelOk = (() => { try { const sj = JSON.parse(readFileSync(resolve(newest.p, "..", "outer-gate-pass.json"), "utf8")); return sj.sha256 === createHash("sha256").update(readFileSync(newest.p)).digest("hex") && sj.variant === j?.variant; } catch { return false; } })(); // F-15 (review): require the behavioral parent's outer-gate sentinel for this exact result.json bytes — a good GitHub leg alone (outer assertions failed) never passes standalone --text-only // F-16 (review): only the newest result counts, and its GitHub leg must be fully successful (mirrors the behavioral outer gate) — a truthy/error leg or an older unrelated run never passes
+    if (sentinelOk && gh && !gh.error && !j.error && gh.state === "update-downloaded" && gh.tokenCalls === 0 && gh.downloadError === null && !gh.credentialRejected && !gh.harnessError && reqs.length > 0 && reqs.every((r) => /github\.com/.test(String(r.url ?? ""))) && !/Authorization|Bearer|tok-(present|switched|illegal)-secret/i.test(JSON.stringify([gh.requests ?? [], gh.wire ?? [], gh.logs ?? []]))) { ok = true; diag = newest.p; } } } catch {}
   if (!ok) { console.error(`FAIL auto-update-source-security-smoke: --text-only requires a fresh behavioral-leg result.json from a preceding chained run (found: ${diag}); invoke via the package.json test:auto-update-source-security-smoke scripts, not --text-only standalone`); process.exit(1); }
   console.log(`auto-update-source-security-smoke: --text-only chained after behavioral leg (${diag})`);
 }
@@ -169,7 +170,7 @@ const bodyOf = (name) => {
       // vacuously for the remainder. Division after a block-close `}` is
       // not a valid operand position in the extracted functions (object
       // literals there are parenthesised/member-accessed, prev is `)`/`.`).
-      (!/[A-Za-z0-9_$\])]/.test(prevSignificant) || REGEX_KEYWORDS.has(wordBefore))
+      (!/[A-Za-z0-9_$)\]"'`]/.test(prevSignificant) || REGEX_KEYWORDS.has(wordBefore)) // F-16 (review): string/template literals close on quote/backtick — a following / is division, never a regex start
     ) {
       mode = "regex";
       inClass = false;
@@ -186,7 +187,7 @@ const bodyOf = (name) => {
       else if (!/\s/.test(ch)) prevSignificant = ch;
       continue;
     }
-    if (ch === "{") { braceDepth += 1; braceKinds.push(/[=([,:!&|?+\-*/%]/.test(prevSignificant) || REGEX_KEYWORDS.has(wordBefore) ? "object" : "block"); prevSignificant = ch; continue; }
+    if (ch === "{") { braceDepth += 1; braceKinds.push(/[=([,:!&|?+\-*/%]/.test(prevSignificant) || ["return", "typeof", "instanceof", "in", "of", "delete", "void", "new", "yield", "await", "throw"].includes(wordBefore) ? "object" : "block"); prevSignificant = ch; continue; } // F-16 (review): else/case/do excluded — their braces are blocks, so } sets prevSignificant to '}' (regex may follow), not operand 'x'
     if (ch === "}") {
       braceDepth -= 1;
       if (interpDepths.length && braceDepth === interpDepths[interpDepths.length - 1]) {
@@ -199,7 +200,7 @@ const bodyOf = (name) => {
       prevSignificant = braceKinds.pop() === "object" ? "x" : "}";
       continue;
     }
-    if (!/\s/.test(ch)) prevSignificant = ch;
+    if (!/\s/.test(ch)) prevSignificant = (ch === "+" || ch === "-") && source[i - 1] === ch ? "x" : ch; // F-16 (review): postfix ++/-- ends an operand — a following / is division, not a regex start
   }
   throw new Error(`${name} body not terminated`);
 };

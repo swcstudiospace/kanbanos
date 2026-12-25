@@ -205,7 +205,7 @@ function throwIfLegacyEnvExpansionOptIn(options, values = []) {
   void values;
   if (options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) {
     throw new Error(
-      "BREAKING CHANGE: the legacy allowWindowsEnvExpansion/allowEnvExpansionChars opt-in is removed and confers nothing — paired %VAR%/!VAR! cmd.exe expansion is refused; percent-encode literals (%20 passes), resolve the value in Node, or spawn the executable directly without a shell",
+      "BREAKING CHANGE: the legacy allowWindowsEnvExpansion/allowEnvExpansionChars opt-in is removed and confers nothing — paired %VAR%/!VAR! cmd.exe expansion is refused; do not pass %<digit> batch-positional literals either (%20 rejects as %2 on the .cmd shim path), resolve the value in Node, or spawn the executable directly without a shell",
     );
   }
 }
@@ -1629,12 +1629,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
             if (!pinned) continue;
             const pn = pinned.replace(/\//g, "\\").toLowerCase();
             if (cwdReal && (pn === cwdReal || pn.startsWith(`${cwdReal}\\`))) continue;
-            // F-14 (review): opt-in bare .exe still requires trusted-root
-            // containment — a writable earlier-PATH candidate must not shadow
-            // a later trusted install (skip it and keep scanning).
-            const trustedBareExe = resolveTrustedWindowsPnpmPath(pinned, env, process.execPath, resolveReal, [(pinned.split(/[\\/]/).pop() ?? "").toLowerCase()]);
-            if (!trustedBareExe) continue;
-            return directExe(trustedBareExe);
+            // F-13 (review): the bare-name opt-in IS the migration path —
+            // skip trusted-root containment (no allowlisted Program Files
+            // child or system drive is assumed); the where-resolved,
+            // cwd-excluded, realpath-pinned absolute candidate above is
+            // what the explicit opt-in authorizes.
+            return directExe(pinned);
           }
           throw new Error(`refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
         }
@@ -1729,11 +1729,10 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         if (!pinned) continue;
         const pn = pinned.replace(/\//g, "\\").toLowerCase();
         if (cwdReal && (pn === cwdReal || pn.startsWith(`${cwdReal}\\`))) continue;
-        // F-14 (review): bare extensionless opt-in likewise requires
-        // trusted-root containment; skip writable earlier-PATH candidates.
-        const trustedBare = resolveTrustedWindowsPnpmPath(pinned, env, process.execPath, resolveReal, [(pinned.split(/[\\/]/).pop() ?? "").toLowerCase()]);
-        if (!trustedBare) continue;
-        return directExe(trustedBare);
+        // F-13 (review): bare extensionless opt-in likewise skips
+        // trusted-root containment; the where-resolved, cwd-excluded,
+        // realpath-pinned absolute candidate above is authorized.
+        return directExe(pinned);
       }
       throw new Error(`refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
     }

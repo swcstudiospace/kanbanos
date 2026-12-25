@@ -20,6 +20,7 @@
 // The source-text smoke (auto-update-source-security-smoke.mjs) is only a
 // supplementary check and must not be cited in place of this gate.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -563,7 +564,7 @@ try {
   // F-19 (review round-3): only recognised GitHub wire shapes route to a
   // fixture endpoint; anything else (e.g. a missing-asset download URL)
   // is rejected instead of being masked as 200 + latest-gh.yml body.
-  const ghLocalPath = (u) => u.includes('api.github.com') ? '/__api__-gh' : u.includes('.AppImage') ? '/KanbanOS-3.19.9.AppImage' : /\/latest[^/]*\.yml$/.test(u) ? '/latest-gh.yml' : null;
+  const ghLocalPath = (u) => u.includes('api.github.com') ? '/__api__-gh' : /\/releases\/download\/v3\.19\.9\/KanbanOS-3\.19\.9\.AppImage(?:[?#].*)?$/.test(u) ? '/KanbanOS-3.19.9.AppImage' : /\/latest[^/]*\.yml$/.test(u) ? '/latest-gh.yml' : null; // F-18 (review): only the exact v3.19.9 asset URL routes to the fixture — any other .AppImage version/name is an unexpected wire URL and rejects
   const ghExecutor = Object.create(ghOrigExecutor ?? {});
   // F-15 (review): deep credential scan like the download leg — reject any
   // Authorization key at any depth, any credential-named header under any
@@ -1077,7 +1078,7 @@ assert.ok(ghReqUrls.length >= 2 && ghReqUrls.some((u) => u.includes("github.com"
 // the >=2/github.com assertion, and earlier legs cache 3.19.1 — so require a
 // recorded download-asset request through the intercepted executor. This leg
 // serves distinct version 3.19.9 (see fixture), which cannot hit that cache.
-const ghDownloadReqUrls = ghReqUrls.filter((u) => u.includes("/KanbanOS-3.19.9.AppImage"));
+const ghDownloadReqUrls = ghReqUrls.filter((u) => u.includes("/releases/download/v3.19.9/KanbanOS-3.19.9.AppImage")); // F-18 (review): exact expected asset URL, not any .AppImage request
 assert.ok(ghDownloadReqUrls.length >= 1 && ghDownloadReqUrls.some((u) => u.includes("github.com")), `packaged-github-wire: a download-asset request must be recorded through the intercepted executor (urls=${ghReqUrls.join(",")})`);
 assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.requests ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential on the GitHub wire");
 // F-13 (round-4): also assert the headers the loopback fixture ACTUALLY received on the download leg (wire) — an injection inside the original executor's download() that the recorded ghRequests missed still appears there.
@@ -1398,4 +1399,9 @@ if (variant === "nsis" && result.platform === "win32") {
   assert.equal(d.retryInstallerSame, true, "F-12: retry setup must not swap installerPath between clicks");
   assert.equal(d.retrySetupWireDelta, 0, "F-12: retry setup must not re-download between clicks");
 }
+// F-15 (review): every outer-gate assertion above passed for this exact
+// result.json — stamp a sentinel beside it (hash-pinned) so the chained
+// source-smoke --text-only freshness check can require this run's outer
+// gate, not merely a good GitHub leg inside the fixture result.
+await writeFile(resolve(root, "outer-gate-pass.json"), JSON.stringify({ sha256: createHash("sha256").update(await readFile(resolve(root, "result.json"))).digest("hex"), variant, platform: result.platform }));
 console.log(`PASS auto-update-source-security-behavioral-smoke (${variant})`);

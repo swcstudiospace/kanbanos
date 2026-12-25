@@ -213,6 +213,9 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toThrow(
       /BREAKING CHANGE/,
     );
+    // F-14 (review): the migration message must not present %20 as a safe
+    // literal — any %<digit> rejects on the .cmd shim path.
+    expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toThrow(/%20 rejects/);
     expect(() => quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: true })).toThrow(/BREAKING CHANGE/); // F-15: benign opt-in callers also fail loud
     expect(quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: false })).toEqual(["plain"]);
     // F-13 (this round): non-string commands fail closed, never coerced raw.
@@ -1594,6 +1597,18 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     expect(() =>
       runCommand("kanbanos-missing-probe-xyz", [], { env } as never),
     ).toThrow(/refusing untrusted/);
+  });
+  it("F-13 (review): bare allowCallerNamedPath opt-in resolves a where-found tool outside trusted roots (win32)", () => {
+    if (process.platform !== "win32") return;
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-bare-optin-"));
+    writeFileSync(join(dir, "kanbanos-bare-probe.exe"), "");
+    const env = { SystemRoot: "C:\\Windows", SystemDrive: "C:", windir: "C:\\Windows", PATH: `${dir};C:\\Windows\\System32` };
+    const resolved = resolveWindowsShellSpawn("kanbanos-bare-probe.exe", { env, allowCallerNamedPath: true } as never);
+    expect(resolved.direct).toBe(true);
+    expect(String(resolved.command).toLowerCase()).toContain("kanbanos-bare-probe.exe");
+    const extless = resolveWindowsShellSpawn("kanbanos-bare-probe", { env, allowCallerNamedPath: true } as never);
+    expect(extless.direct).toBe(true);
+    expect(String(extless.command).toLowerCase()).toContain("kanbanos-bare-probe.exe");
   });
   it("F-11/F-14 (review round): digit/plus/underscore-start bare names keep legacy PATH contract without a trusted candidate", () => {
     for (const bare of ["7z", "g++", "_tool"]) {
