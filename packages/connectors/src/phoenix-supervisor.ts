@@ -406,6 +406,9 @@ function ephemeralPort(): Promise<number> {
   });
 }
 
+/** Cached ps/tasklist results (1s TTL): a sync spawn per poll/send stalls the event loop. */
+const phoenixProcStatCache = new Map<number, { at: number; value: { state: string; startTime: string } | null }>();
+
 export class PhoenixSupervisor {
   readonly #binaryPath: string;
   readonly #binaryArgs: readonly string[];
@@ -974,7 +977,7 @@ export class PhoenixSupervisor {
         // `ps` on other POSIX, `tasklist` on Windows. kill(pid,0)+cached exit
         // flags alone pass zombies/just-exited children whose exit event
         // libuv has not processed, reopening the fresh-dial harvest race.
-        const procStat = (pid: number): { state: string; startTime: string } | null => {
+        const procStatUncached = (pid: number): { state: string; startTime: string } | null => {
           try {
             if (process.platform === "linux") {
               const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -1001,6 +1004,15 @@ export class PhoenixSupervisor {
             const parsedStart = Date.parse(rawStart);
             return { state, startTime: Number.isFinite(parsedStart) ? String(Math.floor(parsedStart / 1000)) : rawStart };
           } catch { return null; }
+        };
+        const procStat = (pid: number): { state: string; startTime: string } | null => {
+          const now = Date.now();
+          const hit = phoenixProcStatCache.get(pid);
+          if (hit !== undefined && now - hit.at < 1_000) return hit.value;
+          const value = procStatUncached(pid);
+          if (phoenixProcStatCache.size > 64) phoenixProcStatCache.clear();
+          phoenixProcStatCache.set(pid, { at: now, value });
+          return value;
         };
         const childPid = expectedChild.pid;
         const childStartTime = childPid !== undefined ? procStat(childPid)?.startTime : undefined;

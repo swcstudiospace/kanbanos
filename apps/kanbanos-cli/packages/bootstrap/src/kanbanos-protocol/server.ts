@@ -443,7 +443,7 @@ export class KanbanOSProtocolAgentServer {
       // entries and misses the URL-less pooled {status:'connected',transport:'http'}
       // projection under `substrate`, which hasLiveSubstrateMcpEntry treats as live.
       const stillBuiltIn = hasLiveSubstrateMcpEntry(liveNow);
-      if (stillBuiltIn) throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`);
+      if (stillBuiltIn) throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`), { provablyLive: true as const });
     };
     let disconnectError: unknown;
     if (substrate !== undefined && !trustedAtEntry) {
@@ -555,7 +555,7 @@ export class KanbanOSProtocolAgentServer {
           throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
         }
       }
-      throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after revocation reload for session ${sessionId}`);
+      throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after revocation reload for session ${sessionId}`), { provablyLive: true as const });
     }
     // F-30: revocation is proved above (reload done, no live substrate
     // entry remains), so a stored pre-reload disconnectError — including

@@ -1546,7 +1546,9 @@ export async function runKanbanOSProtocolAgent(
               sessionId: status.sessionId,
               errorType: retryError instanceof Error ? retryError.name : typeof retryError,
             });
-            if (!trusted) {
+            if (!trusted && (retryError as { provablyLive?: boolean }).provablyLive === true) {
+              // F-3: only a provably-still-live entry evicts (toolkit parity);
+              // transient reload/list failures take the retry branch below.
               // F-7: keep the trusted marker until eviction succeeds. On failure
               // flip it back so the next publish retries; on success keep `false`
               // so publishes for the evicted session do not refresh a deleted session.
@@ -2298,6 +2300,50 @@ export async function runKanbanOSProtocolAgent(
         let sessionEnv: Record<string, string | undefined> = { ...sessionEnvRaw };
         let appOptionsWithPerSessionRealmPlugin: typeof appOptions =
           withPerSessionRealmPlugin(appOptions, realmPlugin);
+        // F-4: record disable attempts BEFORE per-session provisioning, so a
+        // provisioning failure (assertCleared/createRealmPlugin) cannot lose
+        // the audit trail. The later block is skipped when this succeeds.
+        let perSessionDisableAttemptsRecorded = false;
+        try {
+          recordProtocolRealmDisableAttempts({
+            attempts: collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env),
+            realmPlugin,
+            offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+            warn: (source, offHonoured) =>
+              logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+                event: "kanbanos_protocol.realm_env.disable_attempt",
+                module: "bootstrap.kanbanos_protocol",
+                source,
+                offHonoured,
+              }),
+          });
+          perSessionDisableAttemptsRecorded = true;
+        } catch (earlyError) {
+          try {
+            logger.warn("Per-session Realm disable attempt recording failed; retrying via warn sink", {
+              event: "kanbanos_protocol.realm_env.disable_attempt.record_failed",
+              module: "bootstrap.kanbanos_protocol",
+              errorType: earlyError instanceof Error ? earlyError.name : typeof earlyError,
+            });
+          } catch { /* best-effort reporting */ }
+          try {
+            recordProtocolRealmDisableAttemptsOnFailure({
+              attempts: undefined,
+              collectAttempts: () => collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env),
+              alreadyRecorded: [],
+              offHonoured: appRealmEnvPlan?.offHonoured ?? false,
+              warn: (source, offHonoured) =>
+                logger.warn("Realm connector disable attempt (no Realm plugin registered)", {
+                  event: "kanbanos_protocol.realm_env.disable_attempt",
+                  module: "bootstrap.kanbanos_protocol",
+                  source,
+                  offHonoured,
+                }),
+              onFailure: () => undefined,
+            });
+            perSessionDisableAttemptsRecorded = true;
+          } catch { /* later block retries when the flag stays false */ }
+        }
         if (
           needsPerSessionRealmPlugin({
             sessionEnv: sessionEnvRaw,
@@ -2384,6 +2430,7 @@ export async function runKanbanOSProtocolAgent(
           | ReturnType<typeof collectMergedPerSessionDisableAttempts>
           | undefined;
         const recordedPerSessionAttempts: string[] = [];
+        if (!perSessionDisableAttemptsRecorded) {
         try {
           // F-1: onRecorded already appends each landed source; also pushing
           // the returned list double-counted every source on success, breaking
@@ -2427,6 +2474,7 @@ export async function runKanbanOSProtocolAgent(
               } catch { /* best-effort reporting */ }
             },
           });
+        }
         }
         let createdApp: Awaited<ReturnType<typeof createKanbanOSApp>>;
         try {

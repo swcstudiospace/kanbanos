@@ -150,21 +150,43 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown): boolean {
 function has7410OrSubstrateBearer(entry: unknown, seen = new Set<object>()): boolean {
   if (typeof entry === "string") {
     const s = entry.replace(/\u0000/g, "");
-    if (/substrate_token/i.test(s)) return true;
-    // F-1: parse URLs (credentials, any path/query/fragment, bare host:port)
-    // and accept :7410 before any non-digit — never only at a delimiter.
-    for (const cand of [s, `http://${s}`]) { try { if (new URL(cand).port === "7410") return true; } catch { /* try next */ } }
-    return /[:\]]7410(?![0-9])/.test(s) || /(?:^|[/\s])7410(?![0-9])/.test(s);
+    void s;
   }
-  if (entry === null || (typeof entry !== "object" && typeof entry !== "function") || seen.has(entry as object)) return false;
-  seen.add(entry);
-  try {
-    if (Array.isArray(entry)) return entry.some((v) => has7410OrSubstrateBearer(v, seen));
-    return Object.entries(entry as Record<string, unknown>).some(([k, v]) =>
-      /substrate_token/i.test(k) ||
-      (["url", "serverUrl", "endpoint", "urlPath"].includes(k) && typeof v === "string" && has7410OrSubstrateBearer(v, seen)) ||
-      has7410OrSubstrateBearer(v, seen));
-  } finally { seen.delete(entry); }
+  // Limited to canonical fields: URL fields (top-level + connection.*)
+  // targeting loopback 7410, credential-subtree substrate_token, and
+  // $SUBSTRATE_TOKEN expansions anywhere. Bare prose/args mentions excluded.
+  if (entry === null || (typeof entry !== "object" && typeof entry !== "function")) return false;
+  const rec = entry as Record<string, unknown>;
+  const conn = rec["connection"];
+  const connRec = conn !== null && typeof conn === "object" && !Array.isArray(conn) ? (conn as Record<string, unknown>) : undefined;
+  const urls = ["url", "serverUrl", "endpoint", "urlPath", "href"].flatMap((f) => [rec[f], connRec?.[f]]).filter((v): v is string => typeof v === "string" && v.trim() !== "");
+  const isLoopback7410 = (u: string): boolean => {
+    try {
+      const parsed = new URL(u);
+      if (parsed.port !== "7410") return false;
+      const h = parsed.hostname.toLowerCase();
+      return h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\.\d+\.\d+\.\d+$/.test(h);
+    } catch { return /(?:127\.\d+\.\d+\.\d+|localhost|\[::1\]|::1):7410(?![0-9])/.test(u); }
+  };
+  if (urls.some(isLoopback7410)) return true;
+  const CRED_KEY_RE = /(?:bearer|auth|token|credential|secret|api[-_]?key|password|^env$|^headers$)/i;
+  const visit = (value: unknown, credential: boolean, visited: Set<object>): boolean => {
+    if (typeof value === "string") return /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(value) || (credential && /substrate_token/i.test(value));
+    if (value === null || (typeof value !== "object" && typeof value !== "function") || visited.has(value as object)) return false;
+    visited.add(value);
+    try {
+      if (Array.isArray(value)) return value.some((item) => visit(item, credential, visited));
+      return Reflect.ownKeys(value).some((k) => {
+        if (typeof value === "function" && (k === "arguments" || k === "caller")) return false;
+        const cred = credential || (typeof k === "string" && CRED_KEY_RE.test(k));
+        if (cred && typeof k === "string" && /substrate_token/i.test(k)) return true;
+        let val: unknown;
+        try { val = (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
+        return visit(val, cred, visited);
+      });
+    } finally { visited.delete(value); }
+  };
+  return visit(entry, false, seen);
 }
 export function liveSubstrateMcpEntryNames(live: unknown): string[] {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return [];
