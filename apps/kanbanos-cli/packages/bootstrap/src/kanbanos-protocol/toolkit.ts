@@ -208,19 +208,14 @@ function has7410OrSubstrateBearer(entry: unknown, hostEnv?: SubstrateLiveEnv, se
 }
 export function liveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiveEnv): string[] {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return [];
-  // F-1: under the canonical `substrate` key, a URL-less connected/connecting
-  // remote projection is exactly the real pooled projection and revocation
-  // is not proved while it reports live (distinct-URL entries still prove a
-  // distinct target inside isLiveSubstrateMcpEntryStillPresent). Under any
-  // other key require provable 7410/bearer evidence.
-  // F-19: a URL-less connected projection under `substrate` may be a legitimate
+  // F-19/F-4: a URL-less connected projection under `substrate` may be a legitimate
   // user-defined substrate-named server (kept by config removal) — counting it
   // live solely by key evicted every session. Require provable 7410/bearer
   // evidence for every key; a URL-less projection has none.
   return Object.entries(live as Record<string, unknown>)
-    .filter(([name, entry]) =>
+    .filter(([, entry]) =>
       isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) &&
-      (name === "substrate" || has7410OrSubstrateBearer(entry, hostEnv)))
+      has7410OrSubstrateBearer(entry, hostEnv))
     .map(([name]) => name);
 }
 

@@ -1070,11 +1070,11 @@ export class PhoenixSupervisor {
         childStartTime = pinnedAt.startTime;
         return true;
       }
-      // F-6: re-verify on EVERY check — a cached true within a TTL passes for
-      // a zombie (kill(pid,0) succeeds) or a just-reused pid, letting the
-      // fresh-dial beforeSend gate send the bearer to a port squatter.
-      const now = procStatUncached(pid);
-      return now !== null && !now.state.startsWith("Z") && now.startTime !== "" && now.startTime === childStartTime;
+      // F-3: start-time is already pinned above — after pinning, non-Linux
+      // pidAlive is kill(pid,0) only (childStillOurs covers our own child);
+      // re-running procStatUncached here would spawnSync ps/powershell per
+      // poll and block the event loop, consuming the readiness deadline.
+      return true;
     };
     const childSendable = (): boolean => childStillOurs() && pidAlive();
     try {

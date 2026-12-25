@@ -16,7 +16,7 @@ import {
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
 import { removeSubstrateMcpEntry } from "@kanbanos/connectors";
-import { entryTransport, entryUrls } from "@kanbanos/shared/substrate-mcp-entry"; // F-3: canonical transport/URL discovery (incl. nested connection) for the survivor scan
+import { entryTransport, entryUrls, isBuiltInSubstrateMcpEntry } from "@kanbanos/shared/substrate-mcp-entry"; // F-3: canonical transport/URL discovery (incl. nested connection) for the survivor scan
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
 // 保留环境变量名供旧诊断脚本读取；迁移后的配置路径不会据此启动独立 CUA MCP。
@@ -609,7 +609,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     // F-3: evict EVERY URL-less explicit-remote survivor regardless of
     // name/token-stripping — a renamed {type:'http'} with no bearer at all
     // still defaults to port 7410 in the client (7410 squatter risk).
-    if (stripped !== undefined && strippedUrl === undefined && remote) { // F-1 (round2): evict EVERY URL-less explicit-remote survivor, matching canonical isBuiltInSubstrateMcpEntry — a renamed {type:'http'} with a non-token header still defaults to 7410
+    if (stripped !== undefined && ((strippedUrl === undefined && remote) || isBuiltInSubstrateMcpEntry(stripped))) { // F-1: also evict explicit 7410-targeting survivors on the substrateEnabled===undefined path (canonical predicate covers 7410/bearer/URL-less-remote); a renamed {type:'http'} with a non-token header still defaults to 7410
       delete configured[name];
     }
     } catch { delete configured[name]; } // F-7 fail-closed on throwing getters

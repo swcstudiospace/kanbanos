@@ -467,7 +467,7 @@ it("F-88: SUBSTRATE_TOKEN is deep-scrubbed from every entry shape and top-level 
     servers: {
       renamed: {
         type: "http" as const,
-        url: "http://127.0.0.1:7410/",
+        url: "http://127.0.0.1:9999/",
         headers: [{ name: "X-Auth", value: "Bearer ${SUBSTRATE_TOKEN}" }, { name: "x-keep", value: "1" }],
         env: { SUBSTRATE_TOKEN: "leaked", KEEP: "1" },
         args: ["${SUBSTRATE_TOKEN}", "keep"],
@@ -478,7 +478,9 @@ it("F-88: SUBSTRATE_TOKEN is deep-scrubbed from every entry shape and top-level 
     },
   });
   expect(JSON.stringify(effective.configuredServers)).not.toMatch(/substrate_token/i);
-  expect(effective.configuredServers["renamed"]).toMatchObject({ url: "http://127.0.0.1:7410/", env: { KEEP: "1" } });
+  expect(effective.configuredServers["renamed"]).toMatchObject({ url: "http://127.0.0.1:9999/", env: { KEEP: "1" } });
+  // F-1: explicit direct-7410 entry with no bearer is also evicted when substrateEnabled is undefined
+  expect(resolveEffectiveMcpConfiguration({ enabled: true, servers: { substrate: { type: "http" as const, url: "http://127.0.0.1:7410/" } } }).configuredServers["substrate"]).toBeUndefined();
   expect((effective.configuredServers["renamed"] as unknown as { headers: unknown }).headers).toEqual([{ name: "x-keep", value: "1" }]);
 });
 

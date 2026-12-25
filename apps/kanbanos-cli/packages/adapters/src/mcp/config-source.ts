@@ -229,19 +229,24 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         }
         const ctor = (proto as { constructor?: unknown } | null)?.constructor;
         if (typeof ctor === "function" && /\[native code\]/.test(Function.prototype.toString.call(ctor))) return true;
-        // User class instances: a detached copy loses #private fields /
-        // internal slots (methods throw brand-check errors) and fails
-        // instanceof the original class — keep the original by reference.
-        for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
-          const c = (p as { constructor?: unknown }).constructor;
-          if (typeof c === "function" && (c as { prototype?: unknown }).prototype === p) return true;
-        }
+        // User class instances are NOT unsafe here: they fall through to the
+        // detached copy below (cloned own fields on a cloned prototype), so
+        // caller mutation of a handed-out instance cannot mutate the
+        // pristine restore point. Only native/internal-slot types above
+        // (Promise/WeakMap/URL/...) stay by reference.
         return false;
       } catch { return true; }
     })();
     if (unsafeToDetach) {
-      // Object.create(proto) copies lack internal slots/#private state
-      // (methods throw incompatible-receiver) — hand out the usable original.
+      // Native internal-slot types that clone properly (URL/URLSearchParams)
+      // are cloned so caller mutation cannot leak into the pristine point;
+      // the rest (Promise/WeakMap/native) cannot be soundly detached and are
+      // handed out by reference (they expose no mutable plain own fields
+      // through the snapshot handlers).
+      try {
+        if (value instanceof URL) { const out = new URL(value.href); seen.set(value, out); return out; }
+        if (value instanceof URLSearchParams) { const out = new URLSearchParams(value); seen.set(value, out); return out; }
+      } catch { /* fall through to by-reference */ }
       seen.set(value, value);
       return value;
     }

@@ -325,7 +325,7 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // hash interpretation so an operator provisioning the natural bare-hex
   // SPKI fingerprint (no `sha256:` prefix) does not fail every attestation.
   // Trust still requires the presented key's SPKI digest to equal the pin.
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // F-1/F-2: hash pins require the sha256: prefix — bare 64-hex is the raw key only (disjoint interpretations), so a raw-key pin can never be satisfied by a different key whose SPKI digest equals it
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1] ?? (/^[0-9a-fA-F]{64}$/.test(fpTrim) ? fpTrim : undefined); // F-2: also try the bare-64-hex SPKI-digest interpretation (in addition to the raw-key pin above); the presented key is trusted only when its SPKI SHA-256 equals the pin
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
