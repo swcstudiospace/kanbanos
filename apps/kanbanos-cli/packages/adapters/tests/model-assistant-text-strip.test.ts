@@ -166,16 +166,13 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(calls).toBe(3);
   });
 
-  it("strip fetch: oversized Request-held JSON body forwards unchanged past compat (F-32)", async () => {
-    let seen: string | undefined;
-    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => {
-      seen = input instanceof Request ? await input.text() : await new Request(input, init).text();
-      return Response.json({});
-    };
+  it("strip fetch: oversized Request-held JSON body fails closed past compat (F-32)", async () => {
+    let calls = 0;
+    const underlying = async () => { calls += 1; return Response.json({}); };
     const fetch = createAnthropicCompatFetch(createAssistantTextStripFetch(underlying as typeof fetch, stripAnthropicAssistantTextForToolsEnabled));
-    const body = JSON.stringify({ model: "m", messages: [{ role: "user", content: "x".repeat(16 * 1024 * 1024) }] });
-    await fetch(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body }));
-    expect(seen).toBe(body);
+    const body = JSON.stringify({ model: "m", tools: [{ name: "f" }], messages: [{ role: "assistant", content: POISON }, { role: "user", content: "x".repeat(16 * 1024 * 1024) }] });
+    await expect(fetch(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body }))).rejects.toThrow(/exceeds the 16MiB size limit/);
+    expect(calls).toBe(0);
   });
 
   it("openai-responses: blanks reasoning summary and drops encrypted_content (F-11)", () => {

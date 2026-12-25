@@ -1329,22 +1329,15 @@ export function createAssistantTextStripFetch(
     // changes them, replay the read text because the stream has been consumed.
     let rawBody: string | undefined;
     let strippedBody: string | undefined;
-    // F-32: an oversized (>16MiB) Request-held body is forwarded unchanged
-    // (the clone read was cancelled past the cap, so the original body is
-    // intact) instead of hard-failing — matching the Anthropic compat
-    // layer above, which returns the same body unchanged past its cap.
-    // Binary/multipart content-types and explicit init bodies (streams
-    // already consumed by the bounded read) still fail closed.
-    let oversizedRequestPassthrough = false;
-    try {
-      rawBody = await readOllamaRequestText(input, init);
-      strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
-    } catch (error) {
-      const isOversized = error instanceof Error && /exceeds the 16MiB size limit/.test(error.message);
-      const requestHeldBody = init?.body == null && input instanceof Request && input.body !== null;
-      if (!isOversized || !requestHeldBody || isBinaryContentType(effectiveContentType)) throw error;
-      oversizedRequestPassthrough = true;
-    }
+    // F-32: oversized (>16MiB) Request-held bodies fail closed like every
+    // other read error, exactly as the Azure/Bedrock/Vertex/Kiro readers
+    // throw past their cap. Forwarding the (intact) original unstripped
+    // would let a large history smuggle forged assistant text past the
+    // strip on tools-enabled turns (e.g. the GitLab-Duo path, whose fetch
+    // constructs a Request, and the Anthropic compat layer above, which
+    // forwards oversized bodies unchanged expecting this strip below it).
+    rawBody = await readOllamaRequestText(input, init);
+    strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
     // Fail closed on non-JSON bodies the stripper cannot inspect: explicit
     // non-string bodies without a JSON content-type, binary/multipart
     // content-types, and text/* bodies that are not a JSON object/array
@@ -1443,7 +1436,7 @@ export function createAssistantTextStripFetch(
         // F-32: replaying a consumed Request stream body as text can make
         // the Request constructor reject the disturbed original body;
         // rebuild from its URL with the already-merged headers/body.
-        if (forwardedBody === undefined && rawBody === undefined && !oversizedRequestPassthrough) throw error;
+        if (forwardedBody === undefined && rawBody === undefined) throw error;
         const rebuildBody = forwardedBody ?? rawBody ?? input.body;
         const rebuildInit: RequestInit & { duplex?: string } = { ...(init ?? {}), ...forwardedInit, body: rebuildBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive };
         if (!(rebuildBody instanceof ReadableStream)) delete (rebuildInit as Record<string, unknown>)["duplex"];
