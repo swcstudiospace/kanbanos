@@ -139,6 +139,12 @@ const server = createServer((req, res) => {
   const settleInFlight = () => { if (!settledInFlight) { settledInFlight = true; serverInFlight -= 1; responsesFinished += 1; lastResponseFinishedAt = Date.now(); } };
   res.once('finish', settleInFlight); res.once('close', settleInFlight);
   wire.push({ url: req.url, headers: { ...req.headers } });
+  // F-13: distinct-version (3.19.9) endpoints for the packaged GitHub leg
+  // below, so the 3.19.1 package cached by the earlier present/packaged-wire
+  // legs cannot satisfy that leg from cache without a download request.
+  if (req.url.endsWith('/KanbanOS-3.19.9.AppImage')) { res.end(packageBytes); return; }
+  if (req.url.endsWith('/__api__-gh')) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ tag_name: 'v3.19.9', assets: [{ name: 'KanbanOS-3.19.9.AppImage', browser_download_url: 'https://github.com/swcstudiospace/kanbanos/releases/download/v3.19.9/KanbanOS-3.19.9.AppImage', size: packageBytes.length }] })); return; }
+  if (req.url.endsWith('/latest-gh.yml')) { res.writeHead(200, { 'Content-Type': 'text/yaml' }); res.end('version: 3.19.9\nreleaseNotes: fixture\nfiles:\n  - url: KanbanOS-3.19.9.AppImage\n    sha512: ' + packageSha512 + '\n    size: ' + packageBytes.length + '\n'); return; }
   if (req.url.endsWith('/KanbanOS-3.19.1.AppImage')) { res.end(packageBytes); return; }
   if (req.url.endsWith('/__api__')) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ tag_name: 'v3.19.1', assets: [{ name: 'KanbanOS-3.19.1.AppImage', browser_download_url: 'https://github.com/swcstudiospace/kanbanos/releases/download/v3.19.1/KanbanOS-3.19.1.AppImage', size: packageBytes.length }] })); return; }
   res.writeHead(200, { 'Content-Type': 'text/yaml' });
@@ -458,7 +464,9 @@ try {
     request: (options) => new Promise((resolveReq, rejectReq) => {
       const rawUrl = String(options?.href ?? options?.url ?? ((options?.host ?? '') + (options?.path ?? '')) ?? '');
       ghRequests.push({ url: rawUrl, headers: { ...(options?.headers ?? {}) } });
-      const localPath = rawUrl.includes('api.github.com') ? '/__api__' : rawUrl.includes('.AppImage') ? '/KanbanOS-3.19.1.AppImage' : '/latest.yml';
+      // F-13: route to the distinct-version (3.19.9) endpoints so this leg
+      // cannot reuse the 3.19.1 package cached by earlier legs.
+      const localPath = rawUrl.includes('api.github.com') ? '/__api__-gh' : rawUrl.includes('.AppImage') ? '/KanbanOS-3.19.9.AppImage' : '/latest-gh.yml';
       const req = httpGet(feedUrl.replace(/\/$/, '') + localPath, { headers: options?.headers ?? {} }, (resp) => { resp.statusCode = 200; resolveReq(resp); });
       req.on('error', rejectReq);
     }),
@@ -851,6 +859,12 @@ assert.equal(result.packagedGitHubWireExecution?.state, "update-downloaded", `pa
 assert.equal(result.packagedGitHubWireExecution?.downloadError, null, `packaged-github-wire: download must succeed (error=${result.packagedGitHubWireExecution?.downloadError})`);
 const ghReqUrls = (result.packagedGitHubWireExecution?.requests ?? []).map((r) => String(r.url ?? ""));
 assert.ok(ghReqUrls.length >= 2 && ghReqUrls.some((u) => u.includes("github.com")), `packaged-github-wire: real GitHub provider must issue wire requests (urls=${ghReqUrls.join(",")})`);
+// F-13: the check requests above (release-info + latest.yml) already satisfy
+// the >=2/github.com assertion, and earlier legs cache 3.19.1 — so require a
+// recorded download-asset request through the intercepted executor. This leg
+// serves distinct version 3.19.9 (see fixture), which cannot hit that cache.
+const ghDownloadReqUrls = ghReqUrls.filter((u) => u.includes("/KanbanOS-3.19.9.AppImage"));
+assert.ok(ghDownloadReqUrls.length >= 1 && ghDownloadReqUrls.some((u) => u.includes("github.com")), `packaged-github-wire: a download-asset request must be recorded through the intercepted executor (urls=${ghReqUrls.join(",")})`);
 assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.requests ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential on the GitHub wire");
 assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.logs ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential in logs");
 assert.equal(result.packagedGitHubFeed?.provider, "github", `packaged: GitHub provider must be selected (feed=${JSON.stringify(result.packagedGitHubFeed)})`);

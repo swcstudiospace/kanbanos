@@ -13,6 +13,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+// F-15 (review): this source-text gate runs no platform leg and takes no
+// flags. Reject the behavioral smoke's platform flags (--appimage/--nsis/
+// --platform-leg/--*-if-*) and any other/unknown flag loudly, so a stale
+// chained invocation exits 1 instead of PASSing on text assertions alone
+// and being mistaken for platform evidence.
+const unsupportedArgs = process.argv.slice(2);
+if (unsupportedArgs.length > 0) {
+  console.error(
+    `FAIL auto-update-source-security-smoke: unsupported flag(s) ${unsupportedArgs.join(" ")} — this source-text gate runs no platform leg; invoke auto-update-source-security-behavioral-smoke.mjs with --appimage/--nsis/--platform-leg for platform evidence`,
+  );
+  process.exit(1);
+}
+
 const source = readFileSync(
   resolve(import.meta.dirname, "../src/main/autoUpdater.ts"),
   "utf8",
@@ -168,9 +181,12 @@ assert.equal(resolverCalls.length, 0, "resolveKanbanOSJwtToken must never be cal
 // NSIS gate: packaged win32 install verifies the actual installer file and
 // blocks install on failure before prepare/install; the download-phase
 // electron-updater callback is a no-op only because this gate replaced it.
-assert.match(source, /process\.platform === "win32" && app\.isPackaged[\s\S]*?verifyWindowsUpdateInstaller\(installerPath\)/);
 assert.match(source, /autoUpdater\.verifyUpdateCodeSignature = async \(\) => null;/);
 const installBody = bodyOf("quitAndInstallUpdate");
+// F-14 (review): anchor the win32+packaged guard inside quitAndInstallUpdate
+// itself, directly enclosing the verify call (bounded span), instead of a
+// whole-file match an earlier override-installation check could satisfy.
+assert.match(installBody, /if \(process\.platform === "win32" && app\.isPackaged\) \{[\s\S]{0,800}?await verifyWindowsUpdateInstaller\(installerPath\)/, "win32+packaged guard must directly enclose verifyWindowsUpdateInstaller(installerPath) inside quitAndInstallUpdate");
 const verifyIdx = installBody.indexOf("await verifyWindowsUpdateInstaller(installerPath)");
 assert.notEqual(verifyIdx, -1);
 assert.ok(verifyIdx < installBody.indexOf("onBeforeQuitAndInstall"), "verification must precede install preparation");
