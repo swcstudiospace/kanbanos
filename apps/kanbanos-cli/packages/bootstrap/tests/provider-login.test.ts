@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { providerLoginRulesFileSchema } from "@kanbanos/shared";
 import type { OAuthCredential } from "@kanbanos/auth";
@@ -6,6 +9,7 @@ import {
   createSharedCredentialSink,
   materializeLoginProvider,
   resolveProviderLoginRulesPath,
+  validateGoogleVertexCredentialEntry,
   validateProviderFields,
 } from "../src/provider-login-port.js";
 import {
@@ -92,6 +96,22 @@ describe("provider login port", () => {
       }),
     ).toBe("/cfg/provider/omp-provider-login.generated.json");
     expect(resolveProviderLoginRulesPath({})).toBeUndefined();
+  });
+
+  it("F-33: validates google-vertex adcPath/project/location at the bootstrap boundary", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-bootstrap-adc-"));
+    const adcPath = join(dir, "adc.json");
+    writeFileSync(adcPath, "{}", "utf8");
+    await expect(validateGoogleVertexCredentialEntry({ adcPath, project: "my-project", location: "us-central1" })).resolves.toBeUndefined();
+    for (const bad of ["adc.json", "./adc.json", "../adc.json", "sub/adc.json"]) {
+      await expect(validateGoogleVertexCredentialEntry({ adcPath: bad })).rejects.toMatchObject({ code: -32602 });
+    }
+    await expect(validateGoogleVertexCredentialEntry({ adcPath, project: "bad_project" })).rejects.toMatchObject({ code: -32602 });
+    for (const project of ["proj.", "proj-", "proj.:x", "proj:x-", "proj..x"]) {
+      await expect(validateGoogleVertexCredentialEntry({ adcPath, project })).rejects.toMatchObject({ code: -32602 });
+    }
+    await expect(validateGoogleVertexCredentialEntry({ adcPath, location: "bad/location" })).rejects.toMatchObject({ code: -32602 });
+    await expect(validateGoogleVertexCredentialEntry({ adcPath: "/nonexistent-outside/adc.json" })).rejects.toMatchObject({ code: -32602 });
   });
 
   it("validates fields locally as complete, partial or empty", () => {
@@ -352,6 +372,96 @@ describe("provider login port", () => {
     expect(created[0]?.initialConfig?.api?.baseUrl).toBe(
       "https://bedrock-mantle.eu-west-1.api.aws/openai/v1",
     );
+  });
+
+  it("substitutes the full tenant host for the your-resource placeholder when materializing (azure)", async () => {
+    const created: { templateId?: string; initialConfig?: { api?: { baseUrl?: string } } }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          [
+            "omp-azure",
+            {
+              templateId: "omp-azure",
+              api: {
+                type: "azure-openai-responses",
+                baseUrl: "https://your-resource.openai.azure.com/openai/v1",
+              },
+            },
+          ],
+        ]),
+      }),
+      createPersonalProvider: async (input: { templateId?: string }) => {
+        created.push(input);
+        return { providerId: "omp-azure-personal" };
+      },
+    };
+    // *.azure.cn / *.cognitiveservices.azure.* tenants: the whole placeholder host
+    // segment must be replaced, not just its first label, so the materialized
+    // hostname equals the login-pinned tenantHost the azure shim enforces.
+    for (const tenantHost of ["myres.openai.azure.cn", "myres.cognitiveservices.azure.com"]) {
+      created.length = 0;
+      await expect(
+        materializeLoginProvider(configService as never, {
+          providerId: "azure",
+          providerName: "Azure OpenAI",
+          accessToken: "az-tok",
+          templateIds: ["omp-azure"],
+          endpoint: JSON.stringify({ tenantHost }),
+        }),
+      ).resolves.toEqual(["omp-azure-personal"]);
+      expect(created[0]?.initialConfig?.api?.baseUrl).toBe(`https://${tenantHost}/openai/v1`);
+    }
+  });
+
+  it("refuses non-bare Azure tenantHost values at materialization instead of injecting path/host parts", async () => {
+    const created: { templateId?: string }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          ["omp-azure", { templateId: "omp-azure", api: { type: "azure-openai-responses", baseUrl: "https://your-resource.openai.azure.com/openai/v1" } }],
+        ]),
+      }),
+      createPersonalProvider: async (input: { templateId?: string }) => { created.push(input); return { providerId: "omp-azure-personal" }; },
+    };
+    for (const tenantHost of [
+      "myres.openai.azure.com/attacker",
+      "https://myres.openai.azure.com",
+      "myres.openai.azure.com:443",
+      "myres.openai.azure.com?x=1",
+      "myres.openai.azure.com#x",
+      "user@myres.openai.azure.com",
+      "evil.com",
+      "your-resource.openai.azure.com",
+      "a.b.openai.azure.com",
+      // '$' sequences would be expanded by String.replace substitution patterns.
+      "$&foo.openai.azure.com",
+      "$$foo.openai.azure.com",
+      "$'foo.openai.azure.com",
+    ]) {
+      await expect(materializeLoginProvider(configService as never, {
+        providerId: "azure", providerName: "Azure OpenAI", accessToken: "az-tok", templateIds: ["omp-azure"],
+        endpoint: JSON.stringify({ tenantHost }),
+      })).rejects.toThrow(/Login endpoint metadata is invalid/);
+    }
+    expect(created).toEqual([]);
+  });
+
+  it("refuses bare your-resource Azure template host at materialization instead of keeping placeholder", async () => {
+    const created: { templateId?: string }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          ["omp-azure", { templateId: "omp-azure", api: { type: "azure-openai-responses", baseUrl: "https://your-resource/openai/v1" } }],
+        ]),
+      }),
+      createPersonalProvider: async (input: { templateId?: string }) => { created.push(input); return { providerId: "omp-azure-personal" }; },
+    };
+    await expect(materializeLoginProvider(configService as never, {
+      providerId: "azure", providerName: "Azure OpenAI", accessToken: "az-tok", templateIds: ["omp-azure"],
+      endpoint: JSON.stringify({ tenantHost: "myres.openai.azure.com" }),
+    })).rejects.toThrow(/Login endpoint metadata is invalid/);
+    expect(created).toEqual([]);
   });
 
   it("writes provider credentials into the shared credential store namespace", async () => {

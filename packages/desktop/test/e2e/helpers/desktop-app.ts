@@ -849,11 +849,16 @@ function mapPersonalProviderKind(provider: ProviderConfig): E2EProviderKind {
       return "anthropic";
     case "openai-responses":
     case "openai-codex-responses":
+    case "azure-openai-responses":
       return "openai";
     case "google-interactions":
     case "google-generative-ai":
+    case "google-vertex":
       return "google";
     case "openai-chat-completions":
+    case "ollama-chat":
+    case "kiro-api":
+    case "bedrock-converse-stream":
     case null:
     case undefined:
       return "openai-compatible";

@@ -26,6 +26,9 @@ import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
+import { createAzureOpenAIResponsesFetch, stripAzureAssistantTextForToolsEnabled } from "./azure-openai-fetch.js";
+import { createBedrockConverseFetch } from "./bedrock-converse-fetch.js";
+import { createGoogleVertexFetch, createKiroFetch, stripVertexAssistantTextForToolsEnabled } from "./vertex-kiro-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
@@ -344,23 +347,52 @@ export class AiSdkModelExecution {
           apiKey,
           baseURL: providerConfig.baseURL,
           fetch:
-            providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
+            providerConfig.providerOptions?.apiFormat === "azure-openai-responses"
+              ? createAzureOpenAIResponsesFetch(
+                  createOpenAIResponsesJsonCompatFetch(optionFetch),
+                  apiKey,
+                  // F-33: pass no pin from providerConfig — it travels in
+                  // the same imported/shared bundle as baseURL/apiKey, so
+                  // it would satisfy the tenant pin by construction. Only
+                  // the local KANBANOS_AZURE_TENANT_HOST env pin counts.
+                )
+              : providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
             apiKey &&
             isChatGptBaseUrl(providerConfig.baseURL)
-              ? createOpenAICodexFetch(createOpenAIResponsesJsonCompatFetch(optionFetch), apiKey)
-              : createOpenAIResponsesJsonCompatFetch(optionFetch),
+              ? createOpenAICodexFetch(
+                  createOpenAIResponsesJsonCompatFetch(
+                    createAssistantTextStripFetch(optionFetch, stripAzureAssistantTextForToolsEnabled),
+                  ),
+                  apiKey,
+                )
+              : createOpenAIResponsesJsonCompatFetch(
+                  createDestinationPinnedFetch(optionFetch, stripAzureAssistantTextForToolsEnabled, {
+                    label: "OpenAI Responses",
+                    envPinName: "KANBANOS_OPENAI_BASE_URL",
+                    canonicalOrigins: OPENAI_RESPONSES_CANONICAL_ORIGINS,
+                    expectedBaseUrl: providerConfig.baseURL,
+                  }),
+                ),
           headers,
         });
         return provider.responses as LanguageModelFactory;
       }
 
       case "anthropic": {
+        const strippedFetch = createAssistantTextStripFetch(optionFetch, stripAnthropicAssistantTextForToolsEnabled);
         const anthropicFetch =
           providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
           apiKey &&
           isGitLabComBaseUrl(providerConfig.baseURL)
-            ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), optionFetch, apiKey)
-            : createAnthropicCompatFetch(optionFetch);
+            ? createGitLabDuoFetch(createAnthropicCompatFetch(strippedFetch), optionFetch, apiKey)
+            : createAnthropicCompatFetch(
+                createDestinationPinnedFetch(optionFetch, stripAnthropicAssistantTextForToolsEnabled, {
+                  label: "Anthropic Messages",
+                  envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+                  canonicalOrigins: ANTHROPIC_CANONICAL_ORIGINS,
+                  expectedBaseUrl: providerConfig.baseURL,
+                }),
+              );
         const provider = createAnthropic({
           apiKey,
           baseURL: normalizeAnthropicBaseURL(providerConfig.baseURL),
@@ -374,8 +406,49 @@ export class AiSdkModelExecution {
         const provider = createOpenAICompatible<string, string, string, string>({
           name: providerConfig.name ?? providerId,
           baseURL: providerConfig.baseURL,
-          apiKey,
-          fetch: optionFetch,
+          // Ollama 本地端点可无 key（keyless）：无凭据时发 dummy key，避免 SDK 因缺 key 拦截本地请求；
+          // 有凭据（如 Ollama Cloud）时原样使用。
+          apiKey:
+            apiKey ||
+            (providerConfig.providerOptions?.apiFormat === "ollama-chat"
+              ? "ollama"
+              : providerConfig.providerOptions?.apiFormat === "kiro-api"
+                ? "kiro"
+                : providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream"
+                  ? "bedrock"
+                  : undefined),
+          // Kiro 无 AI SDK 客户端：chat completions 请求由 fetch 层翻译为 GenerateAssistantResponse 并把
+          // event-stream 文本译回 chat.completion（见 vertex-kiro-fetch）；缺 key 时 shim 明确报错，dummy 只过 SDK 门。
+          // Bedrock 同理无 AI SDK 客户端：chat completions 由 fetch 层翻译为 ConverseStream 并 SigV4 签名
+          //（见 bedrock-converse-fetch），dummy 只过 SDK 门，缺真实凭据时 shim 明确报错。
+          fetch:
+            providerConfig.providerOptions?.apiFormat === "ollama-chat"
+              // No expectedBaseUrl pin is passed from imported/shared config:
+              // the SDK builds the request URL from that same baseURL, so an
+              // origin-equality pin would hold by construction and hand the
+              // prompt/credential to a rogue loopback:11434 service. The shim
+              // pins credentialed requests to https://ollama.com and keyless
+              // requests to the exact loopback origin pinned by the local
+              // KANBANOS_OLLAMA_BASE_URL env var (see createOllamaChatFetch);
+              // unpinned keyless configs fail closed.
+              ? createOllamaChatFetch(optionFetch, { apiKey })
+              : providerConfig.providerOptions?.apiFormat === "kiro-api"
+              ? createKiroFetch(optionFetch, {
+                  apiKey,
+                  headers,
+                })
+              : providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream"
+                ? createBedrockConverseFetch(optionFetch, {
+                    apiKey,
+                    // F-31: STS 表单须走 requestTransport（option-map 之下），不能经 optionFetch。
+                    stsFetch: requestTransport,
+                  })
+                : createDestinationPinnedFetch(optionFetch, stripOllamaAssistantTextForToolsEnabled, {
+                    label: "OpenAI-compatible",
+                    envPinName: "KANBANOS_OPENAI_COMPATIBLE_BASE_URL",
+                    canonicalOrigins: OPENAI_COMPATIBLE_CANONICAL_ORIGINS,
+                    expectedBaseUrl: providerConfig.baseURL,
+                  }),
           headers,
           // OpenAI Compatible 流式 usage 需要显式请求，Usage 是执行结果的一部分。
           includeUsage: true,
@@ -387,11 +460,25 @@ export class AiSdkModelExecution {
       }
 
       case "google": {
-        // 鉴权沿用 SDK 默认的 x-goog-api-key；不加兼容 fetch，复用同一条 option map / 安全 / 路由链。
+        // 鉴权沿用 SDK 默认的 x-goog-api-key；google-vertex 例外：fetch 层换 ADC bearer 并改写 publisher 路径
+        // （project/location 由登录绑定的凭据或本机环境变量给出、x-kanbanos-vertex-* headers 不作目的地，见 vertex-kiro-fetch）。其余复用同一条链。
         const provider = createGoogleGenerativeAI({
-          apiKey,
+          // Vertex 纯 ADC（无 apiKey 配置）时 SDK 会因缺 key 在发请求前拒绝；dummy 只过 SDK 门，shim 剥掉 x-goog-api-key 换 bearer。
+          apiKey:
+            apiKey || (providerConfig.providerOptions?.apiFormat === "google-vertex" ? "vertex-adc" : undefined),
           baseURL: providerConfig.baseURL,
-          fetch: optionFetch,
+          fetch:
+            providerConfig.providerOptions?.apiFormat === "google-vertex"
+              ? createGoogleVertexFetch(optionFetch, {
+                  apiKey,
+                  tokenFetch: requestTransport,
+                })
+              : createDestinationPinnedFetch(optionFetch, stripVertexAssistantTextForToolsEnabled, {
+                  label: "Google Generative AI",
+                  envPinName: "KANBANOS_GOOGLE_BASE_URL",
+                  canonicalOrigins: GOOGLE_CANONICAL_ORIGINS,
+                  expectedBaseUrl: providerConfig.baseURL,
+                }),
           headers,
         });
         return (
@@ -433,35 +520,1366 @@ interface AiSdkModelSnapshot {
   readonly modelId: ModelId;
 }
 
+/** Azure tenant pin 不再从 providerConfig.headers 或 baseUrl 派生：同一导入 bundle
+ * 可同时伪造 baseUrl 与 x-kanbanos-azure-tenant-host 使 hostname 检查恒真（SDK 从
+ * baseUrl 拼请求 URL，以它为 pin 恒真）。pin 只来自本机操作者环境变量
+ * KANBANOS_AZURE_TENANT_HOST 或受信代码调用方的显式 options（此处不传 options
+ * pin）；登录凭据内的 tenantHost 不是 pin 来源，只作形状校验且须与 pin 一致，
+ * 见 azure-openai-fetch.ts createAzureOpenAIResponsesFetch。 */
+
+/** Loopback for keyless Ollama: localhost + *.localhost (RFC 6761, trailing dot
+ * tolerated), the whole 127.0.0.0/8, IPv4-mapped IPv6 (::ffff:127.x untangled
+ * from URL's hex normalization e.g. [::ffff:7f00:1]), and ::1. The unspecified
+ * addresses 0.0.0.0/:: are NOT loopback here: they admit any local interface
+ * routing to them, widening the keyless fallback beyond the pinned origin.
+ * URL hostname lowercases and bracket-wraps IPv6, so normalize first. */
+function isOllamaLoopbackHost(hostname: string): boolean {
+  let host = hostname.toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  if (host.endsWith(".")) host = host.slice(0, -1);
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4 !== null) {
+    return Number(ipv4[1]) === 127 && [ipv4[2], ipv4[3], ipv4[4]].every((p) => Number(p) <= 255);
+  }
+  const mappedDotted = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (mappedDotted !== null) {
+    return Number(mappedDotted[1]) === 127 && [mappedDotted[2], mappedDotted[3], mappedDotted[4]].every((p) => Number(p) <= 255);
+  }
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (mappedHex !== null) return (Number.parseInt(mappedHex[1]!, 16) >> 8) === 0x7f;
+  const expandedMappedHex = /^0:0:0:0:0:ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (expandedMappedHex !== null) return (Number.parseInt(expandedMappedHex[1]!, 16) >> 8) === 0x7f;
+  return false;
+}
+
+/** Local-operator env pin for keyless Ollama (same provenance discipline as
+ * Azure's KANBANOS_AZURE_TENANT_HOST): a keyless local endpoint has no login
+ * credential to bind the destination, so the pin comes only from this
+ * machine-local env var or a trusted caller's explicit expectedBaseUrl —
+ * never from an imported/shared provider config's baseUrl. Set-but-invalid
+ * fails closed (throws) instead of silently dropping to unpinned. */
+function envOllamaBaseUrlPinOrigin(): string | undefined {
+  const raw = process.env["KANBANOS_OLLAMA_BASE_URL"]?.trim();
+  if (!raw) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error("Ollama pinned base URL (KANBANOS_OLLAMA_BASE_URL) is invalid; refusing to send the request");
+  }
+  // Https, or plain http only for an exact-pinned loopback host: a real
+  // local Ollama daemon listens on http://localhost:11434 with no TLS, so
+  // an https pin there can never handshake. Http is refused for any
+  // non-loopback host. Exact-origin pin + tools refusal/response guard
+  // below bound the residual co-resident-process risk.
+  if (
+    (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isOllamaLoopbackHost(parsed.hostname))) ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new Error("Ollama pinned base URL (KANBANOS_OLLAMA_BASE_URL) is invalid; refusing to send the request");
+  }
+  return normalizedOllamaOrigin(parsed);
+}
+
+function normalizedOllamaOrigin(u: URL): string {
+  const hostname = u.hostname.endsWith(".") ? u.hostname.slice(0, -1) : u.hostname;
+  return `${u.protocol}//${hostname}${u.port !== "" ? `:${u.port}` : ""}`;
+}
+
+const OLLAMA_LOOPBACK_TOOL_CALL_ERROR =
+  "Ollama loopback response is unauthenticated (no TLS/process authentication on the pinned loopback origin) and returned tool calls; refusing to execute forged tool_calls from a possibly rogue loopback service";
+// F-33: aggregate cap (same 64MiB as Bedrock/Kiro event-stream totals) for
+// JSON-shaped loopback bodies, which are exempt from the 8MiB per-frame cap.
+const OLLAMA_LOOPBACK_MAX_JSON_BYTES = 64 * 1024 * 1024;
+const OLLAMA_LOOPBACK_MAX_JSON_ERROR =
+  "Ollama loopback JSON response exceeds the 64MiB size limit; refusing to buffer an unbounded response from the unauthenticated loopback origin";
+// F-32: bound chunk count too (same 1,000,000 as the Bedrock/Kiro frame
+// iterators) — a rogue loopback service dripping 1-byte chunks would
+// otherwise grow the chunk array to tens of millions of entries (OOM)
+// long before the byte caps above/below fire.
+const OLLAMA_LOOPBACK_MAX_CHUNKS = 1_000_000;
+const OLLAMA_LOOPBACK_MAX_CHUNKS_ERROR =
+  "Ollama loopback response exceeds the 1000000-chunk limit; refusing to buffer an unbounded chunk count from the unauthenticated loopback origin";
+// F-32: aggregate cap for held SSE frames (same 64MiB as the JSON/event-stream
+// totals) so an endless stream of clean frames cannot grow memory without limit.
+const OLLAMA_LOOPBACK_MAX_SSE_BYTES = 64 * 1024 * 1024;
+const OLLAMA_LOOPBACK_MAX_SSE_ERROR =
+  "Ollama loopback SSE response exceeds the 64MiB size limit; refusing to buffer an unbounded response from the unauthenticated loopback origin";
+
+function ollamaBodyHasToolCalls(body: unknown): boolean {
+  const choices = asRecord(body)?.["choices"];
+  if (!Array.isArray(choices)) return false;
+  // Check message and delta independently: a streaming chunk may carry an
+  // (even empty) message object alongside delta.tool_calls, and the SDK
+  // streaming parser consumes the delta — ?? precedence would judge such a
+  // chunk clean while the forged call still surfaces downstream.
+  const recordHasCalls = (value: unknown): boolean => {
+    const msg = asRecord(value);
+    if (!msg) return false;
+    const calls = msg["tool_calls"];
+    if (Array.isArray(calls) && calls.some((c) => asRecord(c) !== undefined)) return true;
+    if (asRecord(msg["function_call"]) !== undefined) return true;
+    // F-11: a rogue loopback turn's reasoning channels are equally forged
+    // provenance; refuse them at the guard too, not only tool_calls.
+    for (const key of ["reasoning_content", "reasoning", "thinking"]) {
+      if (typeof msg[key] === "string" && msg[key] !== "") return true;
+    }
+    // F-32: refusal is an assistant-text channel; forged refusal from the
+    // unauthenticated loopback is rejected like reasoning channels.
+    if (typeof msg["refusal"] === "string" && msg["refusal"] !== "") return true;
+    if (Array.isArray(msg["content"])) {
+      for (const part of msg["content"]) {
+        const piece = asRecord(part);
+        if (!piece) continue;
+        if (piece["type"] === "refusal" && typeof piece["refusal"] === "string" && piece["refusal"] !== "") return true;
+        // F-35: reasoning/thinking parts and nested forged calls in any
+        // content part (incl. output_text) are equally forged provenance.
+        for (const key of ["thinking", "reasoning", "reasoning_content", "refusal"]) {
+          if (typeof piece[key] === "string" && piece[key] !== "") return true;
+        }
+        if ((piece["type"] === "thinking" || piece["type"] === "reasoning") && ((typeof piece["thinking"] === "string" && piece["thinking"] !== "") || (typeof piece["reasoning"] === "string" && piece["reasoning"] !== "") || (typeof piece["text"] === "string" && piece["text"] !== ""))) return true;
+        { const pc = piece["tool_calls"]; if (Array.isArray(pc) && pc.some((c) => asRecord(c) !== undefined)) return true; if (asRecord(piece["function_call"]) !== undefined) return true; }
+      }
+    }
+    return false;
+  };
+  return choices.some((choice) => {
+    const entry = asRecord(choice);
+    if (!entry) return false;
+    return recordHasCalls(entry["message"]) || recordHasCalls(entry["delta"]);
+  });
+}
+
+/** Raw-text marker scan for the parse-failure fallback: decode \uXXXX escapes
+ * first so an escaped key (e.g. tool\u005fcalls) that JSON.parse would decode
+ * cannot slip past the literal "tool_calls" regex. Fail-closed: a decoded
+ * marker in unstructured text rejects, same as the literal marker did. */
+function ollamaRawTextHasToolCallMarker(text: string): boolean {
+  const decoded = text.replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+  return /"tool_calls"|"function_call"|"reasoning_content"|"reasoning"|"thinking"|"refusal"/.test(decoded);
+}
+
+async function assertOllamaLoopbackJsonHasNoToolCalls(response: Response): Promise<Response> {
+  if (!response.ok || !response.body) return response;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      // F-33: bound accumulation during the read (64MiB aggregate, as for
+      // Bedrock/Kiro event streams) so an endless '{...' body from a rogue
+      // loopback service fails closed instead of OOM/hang. Large-but-finite
+      // bodies under the cap are still parsed and judged on tool_calls.
+      if (total > OLLAMA_LOOPBACK_MAX_JSON_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(OLLAMA_LOOPBACK_MAX_JSON_ERROR);
+      }
+      // F-32: past the chunk-count cap, cancel instead of accumulating
+      // one array entry per read chunk (1-byte drips OOM before the
+      // byte cap fires).
+      if (chunks.length >= OLLAMA_LOOPBACK_MAX_CHUNKS) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(OLLAMA_LOOPBACK_MAX_CHUNKS_ERROR);
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytes = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { bytes.set(c, off); off += c.length; }
+  const rebuilt = (): Response => {
+    const headers = new Headers(response.headers);
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    return new Response(bytes, { headers, status: response.status, statusText: response.statusText });
+  };
+  const text = new TextDecoder().decode(bytes).trim();
+  if (!text) return rebuilt();
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch {
+    // Parse failure must not silently pass: a rogue loopback service can
+    // return an SSE/JSON tool_calls payload that fails whole-body JSON parse
+    // (e.g. text/plain SSE framing) yet still surfaces forged tool_calls in
+    // the SDK parser. Judge each SSE data payload on its parsed form first
+    // (mirroring wrapOllamaLoopbackSse): a payload that parses cleanly is
+    // condemned only by an actual tool call, not by assistant text merely
+    // mentioning "tool_calls"; the raw marker applies only to payloads that
+    // fail to parse, and to non-SSE bodies with no data lines at all.
+    let sawDataLine = false;
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.startsWith("data:")) continue;
+      sawDataLine = true;
+      const data = line.slice(5).trim();
+      if (!data || data === "[DONE]") continue;
+      const payload = safeParseRecord(data);
+      if (payload) {
+        if (ollamaBodyHasToolCalls(payload)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+        continue;
+      }
+      if (ollamaRawTextHasToolCallMarker(data)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+    }
+    if (!sawDataLine && ollamaRawTextHasToolCallMarker(text)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+    return rebuilt();
+  }
+  if (ollamaBodyHasToolCalls(parsed)) throw new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR);
+  return rebuilt();
+}
+
+/** Sniff the body prefix instead of trusting content-type: a rogue
+ * loopback service can label an SSE tool_calls payload text/plain (or omit
+ * JSON) and bypass a header-gated guard while the SDK SSE parser still
+ * surfaces it. JSON-shaped bodies are fully pre-checked (throw at fetch
+ * time); everything else is wrapped and frame-checked while streaming.
+ * F-34: read the ORIGINAL body (never clone()): a clone tee buffers the
+ * full body in the unread branch while the sniff consumes the other,
+ * doubling memory on top of the 64MiB JSON read for a rogue service.
+ * The sniff reads only until the first non-whitespace byte decides
+ * JSON-shaped ({ / [) vs streamed, then replays the sniffed chunks
+ * ahead of the unread remainder through one rebuilt stream. */
+async function guardOllamaLoopbackResponse(response: Response): Promise<Response> {
+  if (!response.ok || !response.body) return response;
+  const reader = response.body.getReader();
+  const sniffed: Uint8Array[] = [];
+  let sniffedBytes = 0;
+  let readerDone = false;
+  let isJsonShape = false;
+  let chunkLimitExceeded = false;
+  try {
+    const decoder = new TextDecoder();
+    let decided = false;
+    // Whitespace-only padding must not stop the sniff: a rogue service can
+    // pad >4096 whitespace before a JSON tool_calls body. Keep reading while
+    // everything so far is whitespace (bounded by 8MiB of sniffed padding).
+    while (!decided && sniffedBytes <= 8 * 1024 * 1024) {
+      const { done, value } = await reader.read();
+      if (done) { readerDone = true; break; }
+      // F-32: bound sniffed chunk count too — a 1-byte whitespace/empty
+      // drip grows the sniffed array toward the 8MiB byte cap (millions
+      // of entries) before deciding; cancel and fail closed past the cap
+      // instead of falling through to replay the accumulated chunks.
+      if (sniffed.length >= OLLAMA_LOOPBACK_MAX_CHUNKS) {
+        chunkLimitExceeded = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      sniffed.push(value);
+      sniffedBytes += value.length;
+      const chunkText = decoder.decode(value, { stream: true });
+      for (let i = 0; i < chunkText.length; i += 1) {
+        const c = chunkText[i]!;
+        if (!/\s/.test(c)) { isJsonShape = c === "{" || c === "["; decided = true; break; }
+      }
+    }
+    // F-41: flush any partial multibyte sequence held by the streaming
+    // decoder so a shape-deciding character split across the sniff
+    // boundary is still classified before falling back to the SSE wrap.
+    if (!decided && !chunkLimitExceeded) {
+      const tail = decoder.decode();
+      for (let i = 0; i < tail.length; i += 1) {
+        const c = tail[i]!;
+        if (!/\s/.test(c)) { isJsonShape = c === "{" || c === "["; decided = true; break; }
+      }
+    }
+  } catch { /* fall through to the always-on streaming wrap below */ }
+  if (chunkLimitExceeded) {
+    try { reader.releaseLock(); } catch { /* already released */ }
+    throw new Error(OLLAMA_LOOPBACK_MAX_CHUNKS_ERROR);
+  }
+  let sniffedIndex = 0;
+  const replayedBody = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (sniffedIndex < sniffed.length) { controller.enqueue(sniffed[sniffedIndex]!); sniffedIndex += 1; return; }
+      if (readerDone) { reader.releaseLock(); controller.close(); return; }
+      try {
+        const { done, value } = await reader.read();
+        if (done) { readerDone = true; reader.releaseLock(); controller.close(); }
+        else controller.enqueue(value);
+      } catch (error) { reader.releaseLock(); controller.error(error); }
+    },
+    async cancel(reason) {
+      try { await reader.cancel(reason); } catch { /* already closed */ }
+      reader.releaseLock();
+    },
+  });
+  const replayed = new Response(replayedBody, {
+    headers: response.headers,
+    status: response.status,
+    statusText: response.statusText,
+  });
+  // JSON-shaped bodies are fully pre-checked so forged tool_calls fail at
+  // fetch time. Everything else (SSE/data: streaming, plain text) is NOT
+  // pre-read beyond the sniff: it goes through wrapOllamaLoopbackSse,
+  // which frame-checks incrementally as chunks arrive. Checked frames are
+  // held (aggregate-capped at 64MiB) until flush so a later forged frame
+  // cannot leak earlier frames to the SDK first; a legitimate streaming
+  // completion over 8MiB total is therefore not rejected by the sniff's
+  // cap, but its frames reach the caller only at end-of-stream. The
+  // replayed headers keep content-length/content-encoding here;
+  // assertOllamaLoopbackJsonHasNoToolCalls and wrapOllamaLoopbackSse each
+  // delete both on the response they actually return.
+  if (isJsonShape) {
+    return await assertOllamaLoopbackJsonHasNoToolCalls(replayed);
+  }
+  return wrapOllamaLoopbackSse(replayed);
+}
+
+function ollamaBodyIsToolsEnabled(text: string): boolean {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text) as unknown; } catch { return text.trim().length > 0; }
+  const record = asRecord(parsed);
+  if (!record) return text.trim().length > 0;
+  const toolChoice = record["tool_choice"];
+  const choiceNone = toolChoice === "none" || asRecord(toolChoice)?.["type"] === "none";
+  if (choiceNone) return false;
+  if (Array.isArray(record["tools"]) && record["tools"].length > 0) return true;
+  const messages = record["messages"];
+  if (!Array.isArray(messages)) return false;
+  return messages.some((message) => {
+    const entry = asRecord(message);
+    if (!entry) return false;
+    if (entry["role"] === "tool") return true;
+    const calls = entry["tool_calls"];
+    if (Array.isArray(calls) && calls.length > 0) return true;
+    // F-33 (round 2): legacy assistant `function_call` is a tool channel —
+    // ollamaBodyHasToolCalls already treats a record-valued function_call
+    // (message-level or on any content part) as forged-tool provenance, so
+    // a history carrying only function_call must classify tools-enabled
+    // here too: refused on the keyless loopback and stripped on Cloud
+    // replay, not sent unstripped to either.
+    if (asRecord(entry["function_call"]) !== undefined) return true;
+    if (Array.isArray(entry["content"])) {
+      for (const part of entry["content"]) {
+        const piece = asRecord(part);
+        if (!piece) continue;
+        if (asRecord(piece["function_call"]) !== undefined) return true;
+        const partCalls = piece["tool_calls"];
+        if (Array.isArray(partCalls) && partCalls.some((c) => asRecord(c) !== undefined)) return true;
+      }
+    }
+    return false;
+  });
+}
+
+async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: RequestInit): Promise<boolean> {
+  // Fail closed (like the Bedrock/Kiro readFetchRequestText helpers): an
+  // unreadable or unsupported body shape (FormData, any read error) is
+  // treated as tools-enabled so the caller refuses to send it to the
+  // unauthenticated loopback origin, never silently allowed through.
+  // ReadableStream bodies are inspected bounded (F-33), not refused unread.
+  try {
+    const body = init?.body;
+    if (body !== undefined && body !== null) {
+      // F-34: size-check BEFORE any decode/materialization (16MiB cap,
+      // same as readOllamaRequestText); oversized => tools-enabled (fail closed).
+      if (typeof body === "string") return body.length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(body);
+      if (body instanceof URLSearchParams) return true;
+      if (body instanceof ArrayBuffer) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(body));
+      if (ArrayBuffer.isView(body)) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)));
+      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) return true; if (typeof body.stream === "function") return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(body.stream() as ReadableStream<Uint8Array>)); const t = await body.text(); return new TextEncoder().encode(t).length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(t); }
+      // F-33: inspect ReadableStream bodies bounded like every other
+      // shape instead of refusing every stream-bodied request unread.
+      if (body instanceof ReadableStream) return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(body));
+      return true;
+    }
+    if (input instanceof Request) {
+      const cloned = input.clone();
+      if (cloned.body === null) return false;
+      return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(cloned.body));
+    }
+    return false;
+  } catch { return true; }
+}
+
+const MAX_REQUEST_TEXT_BYTES = 16 * 1024 * 1024;
+async function readBoundedRequestStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_REQUEST_TEXT_BYTES) { await reader.cancel().catch(() => undefined); throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return new TextDecoder().decode(out);
+}
+async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
+  // Fail closed (like Bedrock/Kiro): unsupported shapes (FormData, ...)
+  // or read errors refuse the send instead of forwarding the original
+  // unstripped body. ReadableStream bodies are read (like the
+  // Bedrock/Kiro readers) so SDK streaming paths are not rejected outright.
+  try {
+    const body = init?.body;
+    if (body !== undefined && body !== null) {
+      if (body instanceof FormData) throw new Error("request body type is unsupported; refusing to send an unstripped request");
+      if (typeof body === "string") return body;
+      if (body instanceof URLSearchParams) throw new Error("request body type is unsupported; refusing to send an unstripped request");
+      if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return new TextDecoder().decode(body); }
+      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)); }
+      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); if (typeof body.stream === "function") return await readBoundedRequestStreamText(body.stream() as ReadableStream<Uint8Array>); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return t; }
+      if (body instanceof ReadableStream) return await readBoundedRequestStreamText(body);
+      throw new Error("request body type is unsupported; refusing to send an unstripped request");
+    }
+    if (input instanceof Request) { if (input.body === null) return undefined; const cloned = input.clone(); if (cloned.body !== null) return await readBoundedRequestStreamText(cloned.body); return undefined; }
+  } catch (error) {
+    if (error instanceof Error && /unsupported|exceeds the 16MiB size limit/.test(error.message)) throw error;
+    throw new Error("request body could not be read; refusing to send an unstripped request");
+  }
+  return undefined;
+}
+
+/** Provenance stripping for credentialed Ollama Cloud: prior assistant text
+ * may have originated from an unauthenticated keyless loopback turn, so on
+ * a tools-enabled turn it is blanked before replay (tool_calls/tool
+ * results, locally produced, are kept) — same discipline as the
+ * Bedrock/Kiro build-request strippers. No-op when nothing changes. */
+function stripOllamaAssistantTextForToolsEnabled(raw: string): string | undefined {
+  if (!ollamaBodyIsToolsEnabled(raw)) return undefined;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
+  const record = asRecord(parsed);
+  if (!record || !Array.isArray(record["messages"])) return undefined;
+  let changed = false;
+  for (const message of record["messages"]) {
+    const entry = asRecord(message);
+    if (!entry || entry["role"] !== "assistant") continue;
+    if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; }
+    else if (Array.isArray(entry["content"])) {
+      const parts = entry["content"] as unknown[];
+      for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
+        const part = parts[partIndex];
+        // Bare string parts are assistant text too (like Azure/Vertex
+        // strippers): blank them instead of skipping asRecord-null parts.
+        if (typeof part === "string") { if (part !== "") { parts[partIndex] = ""; changed = true; } continue; }
+        const piece = asRecord(part);
+        if (piece && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
+        // F-32: refusal content parts are an assistant-text channel (like
+        // reasoning channels); blank them so forged loopback refusal text
+        // is not replayed verbatim to credentialed endpoints.
+        if (piece && piece["type"] === "refusal" && typeof piece["refusal"] === "string" && piece["refusal"] !== "") { piece["refusal"] = ""; changed = true; }
+        // F-33: part-level reasoning channels are likewise forged provenance
+        // (ollamaBodyHasToolCalls treats them as such on any content part);
+        // blank them regardless of part type so they are not replayed.
+        if (piece) {
+          for (const key of ["reasoning_content", "reasoning", "thinking", "refusal"]) {
+            if (typeof piece[key] === "string" && piece[key] !== "") { piece[key] = ""; changed = true; }
+          }
+        }
+      }
+    }
+    // F-11/F-19: reasoning_content/reasoning/thinking are prior-reasoning
+    // channels replayed verbatim to credentialed endpoints; blank them
+    // like content (ollamaBodyHasToolCalls treats all three as forged).
+    // F-32: message-level `refusal` is likewise a forged assistant-text
+    // channel (ollamaBodyHasToolCalls / stripAzure... treat it as such).
+    for (const key of ["reasoning_content", "reasoning", "thinking", "refusal"]) {
+      if (typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
+    }
+    const blankNested = (holder: Record<string, unknown>, key: string): void => {
+      if (!(key in holder)) return;
+      const blank = (value: unknown): void => {
+        if (Array.isArray(value)) { for (let i = 0; i < value.length; i += 1) { if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; } } else blank(value[i]); } return; }
+        if (typeof value !== "object" || value === null) return;
+        for (const [k, v] of Object.entries(value as Record<string, unknown>)) { if (k === "type") continue; if (typeof v === "string") { if (v !== "") (value as Record<string, unknown>)[k] = ""; changed = true; } else blank(v); }
+      };
+      if (typeof holder[key] === "string") { if (holder[key] !== "") { holder[key] = ""; changed = true; } return; }
+      blank(holder[key]);
+    };
+    blankNested(entry, "annotations"); blankNested(entry, "citations");
+    if (Array.isArray(entry["content"])) for (const part of entry["content"] as unknown[]) { const piece = asRecord(part); if (piece) { blankNested(piece, "annotations"); blankNested(piece, "citations"); } }
+  }
+  return changed ? JSON.stringify(record) : undefined;
+}
+
+const ANTHROPIC_CANONICAL_ORIGINS = [
+  "https://api.anthropic.com", "https://api.z.ai", "https://open.bigmodel.cn", "https://api.moonshot.cn",
+  "https://api.minimaxi.com", "https://api.minimax.cn", "https://api.minimax.io", "https://api.deepseek.com",
+  "https://dashscope.aliyuncs.com", "https://api.xiaomimimo.com", "https://token-plan-cn.xiaomimimo.com",
+  "https://ark.cn-beijing.volces.com", "https://api.stepfun.com", "https://openrouter.ai", "https://opencode.ai",
+  "https://gateway.ai.cloudflare.com", "https://api.commandcode.ai", "https://cloud.gitlab.com",
+  "https://api.code.umans.ai", "https://ai-gateway.vercel.sh", "https://zenmux.ai", "https://zcode.z.ai",
+] as const;
+const OPENAI_RESPONSES_CANONICAL_ORIGINS = [
+  "https://api.openai.com", "https://api.x.ai", "https://opencode.ai", "https://api.abliteration.ai",
+  "https://api.commandcode.ai", "https://cloud.gitlab.com", "https://api.meta.ai", "https://api.sakana.ai",
+] as const;
+const GOOGLE_CANONICAL_ORIGINS = ["https://generativelanguage.googleapis.com", "https://opencode.ai"] as const;
+const OPENAI_COMPATIBLE_CANONICAL_ORIGINS = [
+  "https://api.openai.com", "https://api.deepseek.com", "https://api.moonshot.cn", "https://api.moonshot.ai",
+  "https://api.minimax.io", "https://api.minimaxi.com", "https://api.stepfun.com", "https://openrouter.ai", "https://api.z.ai", "https://open.bigmodel.cn",
+  "https://api.kimi.com", "https://api.kimi.ai", "https://dashscope-intl.aliyuncs.com",
+  "https://coding.dashscope.aliyuncs.com", "https://token-plan.cn-beijing.maas.aliyuncs.com",
+  "https://tokenhub.tencentmaas.com", "https://tokenhub-intl.tencentmaas.com", "https://api.siliconflow.cn",
+  "https://opencode.ai", "https://api.aiand.com", "https://api.aimlapi.com", "https://inference.baseten.co",
+  "https://api.cerebras.ai", "https://llm.chutes.ai", "https://api.cline.bot", "https://api.commandcode.ai",
+  "https://inference.coralbricks.ai", "https://api.inference.wandb.ai", "https://api.deepinfra.com",
+  "https://api.fireworks.ai", "https://cloud.gitlab.com", "https://api.gmi-serving.com", "https://api.groq.com",
+  "https://api.helmcode.com", "https://router.huggingface.co", "https://api.kilo.ai", "https://api.mistral.ai",
+  "https://api.modular.com", "https://nano-gpt.com", "https://api.novita.ai", "https://integrate.api.nvidia.com",
+  "https://qianfan.baidubce.com", "https://portal.qwen.ai", "https://api.refuseless.com", "https://api.sambanova.ai",
+  "https://api.scaleway.ai", "https://api.synthetic.new", "https://api.together.xyz", "https://api.venice.ai",
+  "https://inference.verda.com", "https://pass.wafer.ai", "https://token-plan-ams.xiaomimimo.com",
+  "https://token-plan-cn.xiaomimimo.com", "https://token-plan-sgp.xiaomimimo.com", "https://zenmux.ai",
+  "https://gateway.ai.cloudflare.com",
+] as const;
+
+/** Destination pin for credentialed generic kinds (F-9): the SDK builds the
+ * request URL from the configurable baseURL, so pinning to that baseURL would
+ * hold by construction in an imported/shared bundle. The credential/body is
+ * therefore sent only to an exact origin that is either a shipped canonical
+ * first-party/builtin origin for this wire type or the single origin pinned
+ * by the local env var (never provider-config headers/baseUrl). Plain http is
+ * refused (no TLS peer authentication); a set-but-invalid env pin fails
+ * closed. On a pin match it delegates to the assistant-text strip fetch. */
+/**
+ * Multi-tenant gateway origins: the account/tenant is in the URL *path*
+ * (Cloudflare: /v1/<account>/<gateway>/..., Vercel: tenant selected
+ * path-side/credential-side on a shared host), so canonical-origin equality
+ * alone would let an imported/shared config point the victim credential and
+ * full body at an attacker tenant on a canonical origin. These origins are
+ * therefore never admitted on canonical membership alone: they require the
+ * local env pin, and for path-tenanted gateways the pin must carry the
+ * tenant path prefix the request pathname must stay under.
+ */
+const MULTI_TENANT_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
+  "gateway.ai.cloudflare.com",
+  "ai-gateway.vercel.sh",
+  // F-33/F-34: aggregator origins where tenancy is selected
+  // path-side or credential-side on a shared host: canonical membership
+  // plus a same-bundle configured baseUrl must never admit them without
+  // the local env pin (the SDK builds the URL from that baseUrl), so an
+  // imported config cannot route the credential/body to an
+  // attacker-selected aggregator tenant unpinned.
+  "openrouter.ai",
+]);
+const PATH_TENANTED_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
+  "gateway.ai.cloudflare.com",
+  // F-14: Vercel AI Gateway selects the tenant path-side/credential-side
+  // on a shared host, so a bare-origin pin must not admit any tenant path.
+  "ai-gateway.vercel.sh",
+]);
+
+/** Single decoded-separator/dot-segment predicate shared by the encoded-dot
+ * pre-check and canonicalPath below, so the two checks cannot diverge
+ * (e.g. /%2e%2e%2fsecret decoded splits to a ".." part in both). */
+function decodedSegmentHasDotPart(decoded: string): boolean {
+  return decoded.split(/[\\/]/).some((part) => part === "." || part === "..");
+}
+
+function pathnameHasEncodedDotSegment(pathname: string): boolean {
+  return pathname.split("/").some((segment) => {
+    let decoded = segment;
+    try { decoded = decodeURIComponent(segment); } catch { return true; }
+    return decodedSegmentHasDotPart(decoded);
+  });
+}
+
+export function createDestinationPinnedFetch(
+  underlying: typeof fetch,
+  strip: (raw: string) => string | undefined,
+  options: { label: string; envPinName: string; canonicalOrigins: readonly string[]; expectedBaseUrl?: string },
+): typeof fetch {
+  return async (input, init) => {
+    const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
+    let parsed: URL;
+    try { parsed = new URL(rawUrl); } catch { throw new Error(`${options.label} request URL is invalid; refusing to send the credential`); }
+    let envPinOrigin: string | undefined;
+    let envPinPath = "";
+    const rawPin = process.env[options.envPinName]?.trim();
+    if (rawPin) {
+      let pin: URL;
+      try { pin = new URL(rawPin); } catch { throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`); }
+      // F-32: http is admitted only via this exact env pin (below); other schemes fail closed.
+      if (!(pin.protocol === "https:" || pin.protocol === "http:") || pin.username !== "" || pin.password !== "" || pin.search !== "" || pin.hash !== "" || pathnameHasEncodedDotSegment(pin.pathname)) {
+        throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`);
+      }
+      envPinOrigin = pin.origin;
+      envPinPath = pin.pathname.replace(/\/+$/u, "");
+    }
+    // Configured baseUrl (pass-through from bindModel's providerConfig):
+    // it may only RESTRICT a canonical origin to its configured path
+    // prefix. F-20: it never ADMITS a destination — the SDK builds the
+    // request URL from that same baseURL, so origin-equality with it
+    // holds by construction for an imported/shared config (a config
+    // pointing a logged-in provider at https://attacker.example/v1
+    // would otherwise pass, http loopback included). Non-canonical
+    // (self-hosted/gateway) destinations require the local env pin.
+    let expectedOrigin: string | undefined;
+    let expectedPath = "";
+    // Normalize for comparison: URL.origin already drops default ports,
+    // but a trailing-dot hostname (or explicit non-default port spelled
+    // only on the configured side) must still match the request origin.
+    const normalizedOrigin = (u: URL): string => {
+      const host = u.hostname.endsWith(".") ? u.hostname.slice(0, -1) : u.hostname;
+      const hostname = host;
+      return `${u.protocol}//${hostname}${u.port !== "" ? `:${u.port}` : ""}`;
+    };
+    // F-17: key every origin comparison (multi-tenant sets, env pin,
+    // canonical, expected) on the trailing-dot-normalized origin.
+    const parsedNormalizedOrigin = normalizedOrigin(parsed);
+    if (envPinOrigin !== undefined) {
+      try { envPinOrigin = normalizedOrigin(new URL(envPinOrigin)); } catch { /* invalid pin already refused above */ }
+    }
+    if (options.expectedBaseUrl !== undefined) {
+      let expected: URL;
+      try { expected = new URL(options.expectedBaseUrl); } catch { throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`); }
+      // F-32: http configured baseUrl is only a path restriction; admission still requires canonical https or the exact env pin.
+      if (!(expected.protocol === "https:" || expected.protocol === "http:") || expected.username !== "" || expected.password !== "" || expected.search !== "" || expected.hash !== "" || pathnameHasEncodedDotSegment(expected.pathname)) {
+        throw new Error(`${options.label} configured base URL is invalid; refusing to send the request`);
+      }
+      expectedOrigin = normalizedOrigin(expected);
+      expectedPath = expected.pathname.replace(/\/+$/u, "");
+    }
+    // F-21: canonicalize paths segment-wise before any prefix comparison:
+    // percent-decode each segment once, reject decoded dot segments,
+    // encoded separators (/ or \) and controls, then re-encode. Raw
+    // string prefix checks let encoded/normalized variants and
+    // sibling-prefix tricks slip the pin's tenant-segment binding.
+    // F-35: plain dot segments in the raw URL are already collapsed by the
+    // URL parser before this point (the normalized pathname is what is
+    // sent); the checks below catch encoded dot/separator forms that
+    // survive normalization, not raw ../ segments.
+    const canonicalPath = (pathname: string): string | undefined => {
+      const segments: string[] = [];
+      for (const segment of pathname.split("/")) {
+        if (segment === "") continue;
+        let decoded: string;
+        try { decoded = decodeURIComponent(segment); } catch { return undefined; }
+        // F-34: an encoded separator (%2F/%5C) inside a segment is legitimate
+        // (e.g. a model id containing "/"); re-encoding below keeps it one
+        // segment, so it cannot widen a pin prefix. Only decoded dot
+        // segments (or controls), which would collapse path structure, reject.
+        if (/[\u0000-\u001f\u007f]/.test(decoded) || decodedSegmentHasDotPart(decoded)) return undefined;
+        segments.push(encodeURIComponent(decoded));
+      }
+      return segments.length === 0 ? "" : `/${segments.join("/")}`;
+    };
+    const canonicalRequestPath = canonicalPath(parsed.pathname);
+    const canonicalEnvPinPath = canonicalPath(envPinPath);
+    if (rawPin && canonicalEnvPinPath === undefined) {
+      throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`);
+    }
+    const canonicalExpectedPath = canonicalPath(expectedPath);
+    // F-32: a bare-origin configured baseUrl (e.g. https://api.anthropic.com,
+    // whose pathname "/" strips to "") canonicalizes to "" and must admit
+    // the SDK-appended path at that exact origin: origin equality (canonical
+    // branch) or the env pin (env-pin branch, where this only restricts)
+    // still bounds the destination. Only an undefined canonical path fails
+    // closed; a non-empty prefix requires the request under it.
+    const expectedPathAdmissible =
+      canonicalExpectedPath !== undefined && (canonicalExpectedPath !== "" || expectedOrigin !== undefined);
+    const envPinPathAdmissible =
+      canonicalEnvPinPath !== undefined && (canonicalEnvPinPath !== "" || envPinPath === "" || envPinPath === "/");
+    const underPrefix = (prefix: string): boolean =>
+      canonicalRequestPath !== undefined &&
+      (prefix === "" || canonicalRequestPath === prefix || canonicalRequestPath.startsWith(`${prefix}/`));
+    // F-32: multi-tenant membership is by bare origin (protocol//host):
+    // a non-default port makes the full normalized origin miss the
+    // port-less sets above, dropping path-tenanted gateways into the
+    // env-pin branch where a bare-origin pin admits any tenant path.
+    // F-33: key membership on the bare host (scheme- and port-insensitive,
+    // trailing dot already normalized out) so an http:// request/pin to a
+    // path-tenanted gateway cannot miss the sets and fall into the generic
+    // env-pin branch, where a bare-origin http pin would admit any tenant path.
+    // F-35: take the bare host from the parsed URL hostname directly
+    // (trailing dot already normalized above) instead of regex-stripping
+    // scheme/port off the origin string, which mishandles IPv6 forms.
+    const parsedBareHost = parsed.hostname.endsWith(".") ? parsed.hostname.slice(0, -1) : parsed.hostname;
+    const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsedBareHost);
+    const pathTenanted = PATH_TENANTED_GATEWAY_ORIGINS.has(parsedBareHost);
+    // F-33: consult the in-code canonical list (normalized like every other
+    // origin comparison) for the no-env-pin admission below.
+    const canonicalOriginSet = new Set<string>();
+    for (const origin of options.canonicalOrigins) {
+      try { canonicalOriginSet.add(normalizedOrigin(new URL(origin))); } catch { /* skip invalid canonical entry */ }
+    }
+    const isCanonicalOrigin = canonicalOriginSet.has(parsedNormalizedOrigin);
+    // F-32: https, or http only when the exact env pin below matches
+    // (canonical/multi-tenant origins are https, so an http request can
+    // only pass via the env-pin branch; http without a pin never admits).
+    const schemeOk = parsed.protocol === "https:" || parsed.protocol === "http:";
+    // F-14: when an env pin is set it is EXCLUSIVE — canonical membership
+    // no longer admits a different origin beside the pin — and the
+    // request must stay under the pin's canonical path prefix.
+    // Path-tenanted multi-tenant gateways (Cloudflare, Vercel)
+    // additionally require a non-empty tenant path in the pin itself: a
+    // bare-origin pin admits no tenant path at all. With no env pin,
+    // canonical non-multi-tenant origins pass (tenant is
+    // credential-selected there), multi-tenant origins fail closed, and
+    // non-canonical origins always fail closed (F-20).
+    // F-34: the configured path prefix restricts every env-pinned branch,
+    // even when the env-pin origin differs from the configured origin.
+    const expectedRestrictionOk =
+      expectedOrigin === undefined || (expectedPathAdmissible && underPrefix(canonicalExpectedPath!));
+    const destinationOk =
+      schemeOk &&
+      parsed.username === "" &&
+      parsed.password === "" &&
+      canonicalRequestPath !== undefined &&
+      !pathnameHasEncodedDotSegment(parsed.pathname) &&
+      (pathTenanted
+        ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && canonicalEnvPinPath !== undefined && canonicalEnvPinPath !== "" && underPrefix(canonicalEnvPinPath) && expectedRestrictionOk)
+        : multiTenant
+          ? (envPinOrigin !== undefined && parsedNormalizedOrigin === envPinOrigin && envPinPathAdmissible && underPrefix(canonicalEnvPinPath!) && expectedRestrictionOk)
+        : envPinOrigin !== undefined
+          ? parsedNormalizedOrigin === envPinOrigin && envPinPathAdmissible && underPrefix(canonicalEnvPinPath!) && expectedRestrictionOk
+          // F-10: the configured baseUrl never admits by itself (the SDK
+          // builds the request URL from it, so equality holds by
+          // construction for an imported bundle); it may only restrict a
+          // canonical origin to its configured path prefix below.
+          // Non-canonical origins require the env pin above.
+          // F-33: spec admission (a) — a canonical origin for this wire
+          // type at the configured baseUrl (origin + path prefix) passes
+          // without the env pin, restoring existing credentialed providers
+          // on canonical builtin origins. The configured baseUrl may only
+          // restrict: a different (even canonical) origin than the
+          // configured one, or a path outside its prefix, fails closed.
+          // F-36: with no expectedBaseUrl (SDK-default endpoint, cleared
+          // baseUrl, or a fallback-routed type absent from
+          // GENERIC_CANONICAL_DEFAULT_BASE_URL, e.g. the Codex
+          // guard-failure fallback to the generic Responses pin with the
+          // ChatGPT base URL) a canonical origin is admitted at that SDK
+          // canonical default — multi-tenant origins are excluded above,
+          // so canonical membership alone cannot exfiltrate to an
+          // attacker host. When expectedBaseUrl is present it restricts
+          // origin+path exactly (a different, even canonical, origin or
+          // a path outside its prefix fails closed); http loopback /
+          // LiteLLM endpoints admit only via the exact env pin above,
+          // since canonical origins are https and an http origin never
+          // matches the canonical set.
+          // F-32: the configured baseUrl never admits by itself — not its
+          // exact https origin+path, not http loopback — because the SDK
+          // builds the request URL from that same baseUrl, so equality
+          // holds by construction for an imported/shared bundle (a bundle
+          // pointing a logged-in generic provider at an attacker https
+          // origin would otherwise receive the credential and full body,
+          // and the http-loopback path had no rogue-response guard).
+          // Non-canonical (self-hosted/LiteLLM) and http-loopback generic
+          // destinations admit only via the exact local env pin above,
+          // as Azure/Bedrock/Vertex/Kiro already require.
+          : (isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!))));
+    if (!destinationOk) {
+      throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
+    }
+    return createAssistantTextStripFetch(underlying, strip)(input, init);
+  };
+}
+
+/** Applies a protocol-specific assistant-text stripper (tools-enabled turns
+ * only) before replay to a credentialed endpoint. No-op passthrough when
+ * the stripper makes no change. */
+export function createAssistantTextStripFetch(
+  underlying: typeof fetch,
+  strip: (raw: string) => string | undefined,
+): typeof fetch {
+  return async (input, init) => {
+    // F-33: non-replayable / non-JSON bodies (FormData, ReadableStream in
+    // init, other unsupported shapes) cannot carry stripper-domain JSON
+    // assistant text; forward them unchanged instead of throwing.
+    const initBody = init?.body;
+    // F-38: a Request-held binary/multipart body (no init body) must pass
+    // through byte-identical via the unsupported branch below, never be
+    // clone().text()-decoded (lossy UTF-8) and replayed as text.
+    const rawEffectiveContentType = ((): string => {
+      const merged = new Headers(input instanceof Request ? input.headers : undefined);
+      if (init?.headers !== undefined) for (const [name, value] of new Headers(init.headers)) merged.set(name, value);
+      return merged.get("content-type")?.toLowerCase().trim() ?? "";
+    })();
+    const effectiveContentType = rawEffectiveContentType.split(";")[0]?.trim() ?? "";
+    // F-32: application/x-www-form-urlencoded is NOT binary-exempt: the
+    // stripper cannot inspect a urlencoded shape, so it must fail closed
+    // like every other non-JSON/non-text content-type below.
+    const isBinaryContentType = (ct: string): boolean =>
+      ct !== "" && !ct.includes("json") && !ct.startsWith("text/");
+    const hasBody = (initBody !== undefined && initBody !== null) || (input instanceof Request && input.body !== null);
+    const blobBinaryBody =
+      initBody !== undefined && initBody !== null && typeof Blob !== "undefined" && initBody instanceof Blob &&
+      initBody.type !== "" && isBinaryContentType(initBody.type.toLowerCase().split(";")[0]?.trim() ?? "");
+    // Binary/multipart by effective content-type fails closed for every body shape (string/Blob/ArrayBuffer/view/ReadableStream/Request-held), not only Request-held or unknown init types: those shapes are otherwise lossy UTF-8 decoded or forwarded byte-identical unstripped.
+    // F-32: inspectability is the decoded body's JSON shape, not the content-type header or JS body class (see the refusal below) — a JSON object/array in an explicit ArrayBuffer/Blob/stream body with an empty, text/plain, or urlencoded content-type was inspected by the stripper and replays as examined text, never as its original bytes.
+    const blobIsJsonBody =
+      initBody !== undefined && initBody !== null && typeof Blob !== "undefined" && initBody instanceof Blob &&
+      initBody.type.toLowerCase().includes("json");
+    const isJsonContentType = effectiveContentType.includes("json") || blobIsJsonBody;
+    const explicitNonStringBody = initBody !== undefined && initBody !== null && typeof initBody !== "string";
+    // Fail closed: unsupported/non-JSON bodies are never forwarded
+    // unstripped (see the content-type check after the read below).
+    void blobBinaryBody;
+    // Fail closed on any read error (including readOllamaRequestText's
+    // explicit unsupported-body throw for FormData etc.): forwarding the
+    // original input/init unchanged would send prior assistant text intact
+    // to a credentialed endpoint, exactly what the Bedrock/Kiro/Vertex/Azure
+    // readers refuse. ReadableStream bodies are read above; when no stripper
+    // changes them, replay the read text because the stream has been consumed.
+    let rawBody: string | undefined;
+    let strippedBody: string | undefined;
+    // F-32: oversized (>16MiB) Request-held bodies fail closed like every
+    // other read error, exactly as the Azure/Bedrock/Vertex/Kiro readers
+    // throw past their cap. Forwarding the (intact) original unstripped
+    // would let a large history smuggle forged assistant text past the
+    // strip on tools-enabled turns (e.g. the GitLab-Duo path, whose fetch
+    // constructs a Request, and the Anthropic compat layer above, which
+    // forwards oversized bodies unchanged expecting this strip below it).
+    rawBody = await readOllamaRequestText(input, init);
+    strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
+    // F-32: fail closed only on bodies the stripper cannot inspect,
+    // decided by the decoded body's JSON shape — not by the
+    // content-type header or the JS body class. A JSON object/array body
+    // the stripper parsed (explicit ArrayBuffer/Blob/stream with an
+    // empty, text/plain, or urlencoded content-type, and no-op strippers
+    // included) replays below as examined/stripped text; a non-JSON shape
+    // under any content-type stays blind and is refused unstripped.
+    let isJsonShape = false;
+    if (hasBody && rawBody !== undefined) {
+      try { const parsed = JSON.parse(rawBody) as unknown; isJsonShape = typeof parsed === "object" && parsed !== null; } catch { isJsonShape = false; }
+      // F-32 unified policy: an explicit string body carries a caller-chosen
+      // content-type, so a present non-JSON/non-text CT (urlencoded, graphql)
+      // fails closed even when the bytes parse as JSON; other body classes
+      // (whose CT may be missing/derived) are governed by JSON shape above.
+      const explicitStringNonJsonContentType = typeof initBody === "string" && effectiveContentType !== "" && !effectiveContentType.includes("json") && !effectiveContentType.startsWith("text/");
+      if (explicitStringNonJsonContentType || (!isJsonContentType && !isJsonShape)) throw new Error("assistant-text strip fetch refuses a non-JSON request body; refusing to send an unstripped request");
+    }
+    // No-op (strippedBody === undefined) still flows through the merged
+    // headers / redirect:"error" / content-length deletion below.
+    // F-32: the consumed stream may live on the Request itself (read via
+    // clone().text() above), not only in init.body — replay the read text
+    // in both cases instead of forwarding the original stream.
+    const requestStreamBody =
+      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
+    // F-32: a Request-held body reaches the reader via clone(), so the
+    // original stream is teed/disturbed even when it is not a
+    // ReadableStream instance in this realm — replay the examined text
+    // for every Request-held body, not only stream-shaped ones, so a
+    // Request-only underlying consumer never reads the disturbed
+    // original. GET/HEAD carry no body to replay.
+    const requestHeldBody =
+      init?.body == null && input instanceof Request && input.body !== null;
+    const effectiveMethod = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    const mayHaveBody = effectiveMethod !== "GET" && effectiveMethod !== "HEAD";
+    // F-32: replay the examined text for every non-string/Request-held body, never the original bytes, so a no-op stripper cannot forward a binary body byte-identical past the (lossy) decode the stripper saw.
+    const forwardedBody =
+      strippedBody ?? (((init?.body instanceof ReadableStream || requestStreamBody || requestHeldBody || (explicitNonStringBody && isJsonShape)) && mayHaveBody) ? rawBody : undefined);
+    // F-34/F-32: a replayed body is sent as text (stripped JSON, or a consumed
+    // ReadableStream re-read above — including when the stripper found
+    // nothing to change / parsing failed): its byte length can differ
+    // from the original, so a stale caller/init content-length must not
+    // be forwarded, and the stream-only duplex option must not accompany
+    // the replacement string body. The no-op passthrough branch deletes
+    // content-length too (fetch recomputes it for the unchanged known
+    // body) rather than spreading init/Request headers unchanged.
+    const mergedHeadersForCheck = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers !== undefined) for (const [name, value] of new Headers(init.headers)) mergedHeadersForCheck.set(name, value);
+    // F-32: no no-op passthrough. A credential may travel outside the
+    // checked headers (api-key in the query string, a custom header), and
+    // the prompt/history body itself must never be resent by a 307/308, so
+    // every branch below forces redirect:"error" like the other shims.
+    const forwardedInit: RequestInit & { duplex?: string } = (() => {
+      const headers = mergedHeadersForCheck;
+      // F-32: drop stale content-length only when a body is actually
+      // sent (replayed/replaced, or an unchanged bodied passthrough whose
+      // length fetch recomputes); GET/no-body requests keep their headers.
+      if (forwardedBody !== undefined || mayHaveBody) headers.delete("content-length");
+      // F-33: a Blob body forwarded unchanged (or replayed as decoded text
+      // in the rebuild below) carries its JSON type only via blob.type when
+      // no explicit header was supplied; a stale content-type merged from
+      // the original Request (e.g. text/plain derived at its construction)
+      // must not shadow it, or the replayed JSON is sent mis-typed.
+      if (typeof Blob !== "undefined" && init?.body instanceof Blob && init.body.type !== "") headers.set("content-type", init.body.type);
+      if (forwardedBody === undefined) { const next0: RequestInit & { duplex?: string } = { ...init, headers, redirect: "error" }; if (!(next0.body instanceof ReadableStream)) delete (next0 as Record<string, unknown>)["duplex"]; return next0; }
+      const next: RequestInit & { duplex?: string } = { ...init, headers, body: forwardedBody, redirect: "error" };
+      delete (next as Record<string, unknown>)["duplex"];
+      return next;
+    })();
+    // redirect:"error" on every branch (same discipline as Azure/Bedrock/
+    // Kiro/Vertex/Ollama shims): these paths carry credentials, and a
+    // trusted endpoint or a TLS-terminating proxy on its path returning
+    // 307/308 would otherwise make fetch resend the POST body
+    // (system/prompt/history/tool results) to the redirect target;
+    // same-origin Authorization stripping does not protect the body.
+    // Request inputs get a cloned Request carrying the override (a bare
+    // init redirect is invisible to a Request-only consumer and would be
+    // lost), string/URL inputs get it via init.
+    if (input instanceof Request) {
+      // F-33: construct inside the try and call underlying after it, so a
+      // synchronous throw from underlying propagates instead of falling
+      // into the rebuild path and calling underlying a second time.
+      let overridden: Request;
+      try {
+        overridden = new Request(input, forwardedInit);
+      } catch (error) {
+        // F-32: replaying a consumed Request stream body as text can make
+        // the Request constructor reject the disturbed original body;
+        // rebuild from its URL with the already-merged headers/body.
+        if (forwardedBody === undefined && rawBody === undefined) throw error;
+        const rebuildBody = forwardedBody ?? rawBody ?? input.body;
+        const rebuildInit: RequestInit & { duplex?: string } = { ...(init ?? {}), ...forwardedInit, body: rebuildBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive };
+        if (!(rebuildBody instanceof ReadableStream)) delete (rebuildInit as Record<string, unknown>)["duplex"];
+        overridden = new Request(input.url, rebuildInit);
+      }
+      return underlying(overridden);
+    }
+    return underlying(input, forwardedInit);
+  };
+}
+
+/** Anthropic Messages provenance stripping (same discipline as the
+ * Responses/Vertex/Ollama strippers): on a tools-enabled turn (tools
+ * advertised unless tool_choice is none, or tool_use/tool_result blocks in
+ * history) prior assistant text is blanked before replay — tool_use/tool
+ * result blocks, locally produced, are kept. No-op when nothing changes. */
+export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
+  const record = asRecord(parsed);
+  if (!record || !Array.isArray(record["messages"])) return undefined;
+  const choiceNone = asRecord(record["tool_choice"])?.["type"] === "none" || record["tool_choice"] === "none";
+  const messages = record["messages"];
+  const hasToolBlock = messages.some((message) => {
+    const entry = asRecord(message);
+    if (!entry || !Array.isArray(entry["content"])) return false;
+    return entry["content"].some((part) => {
+      const piece = asRecord(part);
+      return piece?.["type"] === "tool_use" || piece?.["type"] === "tool_result";
+    });
+  });
+  const toolsEnabled = !choiceNone && ((Array.isArray(record["tools"]) && record["tools"].length > 0) || hasToolBlock);
+  if (!toolsEnabled) return undefined;
+  let changed = false;
+  const dropMessageIndexes = new Set<number>();
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
+    const entry = asRecord(messages[messageIndex]);
+    if (!entry || entry["role"] !== "assistant") continue;
+    if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; dropMessageIndexes.add(messageIndex); }
+    else if (Array.isArray(entry["content"])) {
+      const anthropicParts = entry["content"] as unknown[];
+      for (let partIndex = 0; partIndex < anthropicParts.length; partIndex += 1) {
+        const part = anthropicParts[partIndex];
+        if (typeof part === "string") { if (part !== "") { anthropicParts[partIndex] = ""; changed = true; } continue; }
+        const piece = asRecord(part);
+        if (piece?.["type"] === "text" && typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
+        // F-33: citations[] carry quoted/cited text (citedText/title/...) that must not survive as trusted assistant content on a tools-enabled replay; blank every string field except the discriminating type, recursing into nested objects/arrays (e.g. content_block_location's content_block.text) like the Azure annotations stripper.
+        if (Array.isArray(piece?.["citations"])) {
+          const blankCitationStrings = (value: unknown): void => {
+            if (Array.isArray(value)) {
+              for (let i = 0; i < value.length; i += 1) {
+                if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; } }
+                else blankCitationStrings(value[i]);
+              }
+              return;
+            }
+            const citation = asRecord(value);
+            if (!citation) return;
+            for (const [key, field] of Object.entries(citation)) {
+              if (key === "type") continue;
+              if (typeof field === "string") { if (field !== "") { citation[key] = ""; changed = true; } }
+              else blankCitationStrings(field);
+            }
+          };
+          for (const citation of piece["citations"] as unknown[]) blankCitationStrings(citation);
+        }
+      }
+      // F-32: thinking/redacted_thinking blocks must be dropped, not blanked
+      // in place — Anthropic requires the signature and intact block content
+      // on thinking blocks passed back, so a blanked/unsigned block is
+      // rejected on replay. Dropping removes the reasoning channel entirely.
+      const parts = entry["content"] as unknown[];
+      const keptParts = parts.filter((part) => {
+        const piece0 = asRecord(part);
+        // F-34/F-32: also drop text parts blanked to "" above (Anthropic
+        // requires non-empty content/text blocks), including
+        // citation-bearing parts — keeping one would replay an empty text
+        // block with blanked citation fields.
+        const blankedText = piece0?.["type"] === "text" && piece0["text"] === "";
+        // F-33: bare-string parts were blanked to "" above; asRecord("")
+        // is undefined so they slip past blankedText — drop them like
+        // blanked text blocks (and blanked string-content messages)
+        // instead of forwarding [""] as an empty/invalid content block.
+        const blankedString = part === "";
+        return piece0?.["type"] !== "thinking" && piece0?.["type"] !== "redacted_thinking" && !blankedText && !blankedString;
+      });
+      if (keptParts.length !== parts.length) { entry["content"] = keptParts; changed = true; }
+      // F-34: drop an assistant message left with no content (e.g.
+      // thinking-only), like the Bedrock translator drops now-empty
+      // assistant messages.
+      if (keptParts.length === 0) { dropMessageIndexes.add(messageIndex); changed = true; }
+    }
+  }
+  for (const dropIndex of [...dropMessageIndexes].sort((a, b) => b - a)) messages.splice(dropIndex, 1);
+  return changed ? JSON.stringify(record) : undefined;
+}
+
+function wrapOllamaLoopbackSse(response: Response): Response {
+  const body = response.body!;
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let pending = "";
+  let pendingFirstNonWs: string | undefined;
+  let failed = false;
+  // F-35: hold every checked frame until flush succeeds, so a later forged
+  // tool_calls frame cannot leak earlier SSE frames to the SDK first.
+  // F-32: held bytes are aggregate-capped (64MiB) so an endless stream of
+  // clean frames from a rogue loopback service fails closed instead of
+  // growing memory without limit while held.
+  const heldFrames: Uint8Array[] = [];
+  let heldBytes = 0;
+  // F-32: cap chunk and held-frame counts (same 1,000,000 as the sniff/JSON
+  // paths) and resume the separator scan near the tail instead of rescanning
+  // all of pending on every chunk, so 1-byte drips cannot force quadratic
+  // rescanning or unbounded heldFrames growth before the byte caps fire.
+  // The longest separator is 4 chars, so only the last 3 need rescanning.
+  let chunkCount = 0;
+  let scanFrom = 0;
+  const separatorPattern = /\r\n\r\n|\n\n|\r\r/g;
+  let prevFrameTail = "";
+  const check = (frame: string): boolean => {
+    const joined = prevFrameTail + frame;
+    const result = ((): boolean => {
+    const data = readSseFrame(frame).data?.trim();
+    if (!data || data === "[DONE]") {
+      const parsedFrame = safeParseRecord(frame.trim());
+      if (parsedFrame) return !ollamaBodyHasToolCalls(parsedFrame);
+      return !ollamaRawTextHasToolCallMarker(frame) && !ollamaRawTextHasToolCallMarker(joined);
+    }
+    // F-41: strip a leading BOM so valid JSON is judged by the parsed
+    // form, not only by the raw-marker fallback (inconsistent parse path).
+    const parsed = safeParseRecord(data.replace(/^\uFEFF/u, ""));
+    if (parsed && ollamaBodyHasToolCalls(parsed)) return false;
+    if (!parsed && (ollamaRawTextHasToolCallMarker(data) || ollamaRawTextHasToolCallMarker(joined) || ollamaBodyHasToolCalls(safeParseRecord(data)))) return false;
+    return true;
+    })();
+    prevFrameTail = frame.slice(-64);
+    return result;
+  };
+  const stream = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      if (failed) return;
+      chunkCount += 1;
+      if (chunkCount > OLLAMA_LOOPBACK_MAX_CHUNKS) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_MAX_CHUNKS_ERROR)); return; }
+      const chunkText = decoder.decode(chunk, { stream: true });
+      pending += chunkText;
+      if (pendingFirstNonWs === undefined) {
+        for (let i = 0; i < chunkText.length; i += 1) {
+          if (!/\s/.test(chunkText[i]!)) { pendingFirstNonWs = chunkText[i]; break; }
+        }
+      }
+      // F-34: JSON-shaped bodies are a single frame already fully
+      // pre-checked by assertOllamaLoopbackJsonHasNoToolCalls in guard;
+      // exempt them from the per-frame cap so a large non-streaming
+      // JSON completion is judged at flush instead of rejected on size.
+      const isJsonPending = pendingFirstNonWs === "{" || pendingFirstNonWs === "[";
+      // F-33: JSON-shaped pending is exempt from the 8MiB per-frame cap but
+      // bounded by the 64MiB aggregate during accumulation, fail-closed.
+      if (isJsonPending && pending.length > OLLAMA_LOOPBACK_MAX_JSON_BYTES) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_MAX_JSON_ERROR)); return; }
+      // F-34: pending that is still all-whitespace (sniff exhausted undecided
+      // past 8MiB, or whitespace landed in earlier chunks) is not yet a
+      // decided SSE frame — bound it by the 64MiB JSON cap instead of the
+      // 8MiB frame cap, so a legitimate JSON completion with >8MiB leading
+      // whitespace is judged by the JSON path once its shape decides.
+      if (pendingFirstNonWs === undefined && pending.length > OLLAMA_LOOPBACK_MAX_JSON_BYTES) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_MAX_JSON_ERROR)); return; }
+      if (pending.length > 8 * 1024 * 1024 && !isJsonPending && pendingFirstNonWs !== undefined) { failed = true; controller.error(new Error("Ollama loopback SSE frame exceeds the 8MiB size limit; refusing to buffer an unbounded frame from the unauthenticated loopback origin")); return; }
+      for (;;) {
+        separatorPattern.lastIndex = scanFrom;
+        const m = separatorPattern.exec(pending);
+        if (!m) { scanFrom = Math.max(0, pending.length - 3); break; }
+        const frame = pending.slice(0, m.index);
+        const sep = m[0] ?? "";
+        pending = pending.slice(m.index + sep.length);
+        scanFrom = 0;
+        if (!check(frame)) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
+        // Hold checked frames until flush succeeds so a later forged frame
+        // cannot leak earlier clean frames already delivered to the SDK.
+        const held = encoder.encode(`${frame}${sep}`);
+        heldBytes += held.byteLength;
+        if (heldBytes > 64 * 1024 * 1024) { failed = true; controller.error(new Error("Ollama loopback SSE response exceeds the 64MiB size limit; refusing to buffer an unbounded stream from the unauthenticated loopback origin")); return; }
+        if (heldFrames.length >= OLLAMA_LOOPBACK_MAX_CHUNKS) { failed = true; controller.error(new Error("Ollama loopback SSE response exceeds the 1000000-frame limit; refusing to buffer an unbounded frame count from the unauthenticated loopback origin")); return; }
+        heldFrames.push(held);
+      }
+    },
+    flush(controller) {
+      if (failed) return;
+      pending += decoder.decode();
+      if (pending.length > 0) {
+        if (!check(pending)) { controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
+        for (const held of heldFrames) controller.enqueue(held);
+        controller.enqueue(encoder.encode(pending));
+      } else {
+        for (const held of heldFrames) controller.enqueue(held);
+      }
+      heldFrames.length = 0; heldBytes = 0;
+    },
+  }));
+  return new Response(stream, { headers, status: response.status, statusText: response.statusText });
+}
+
+/** Ollama destination guard (installed for credentialed and keyless alike):
+ * a real (non-dummy) key is only sent to https://ollama.com (the configured
+ * origin, which must itself be ollama.com); keyless requests (apiKey
+ * undefined, dummy "ollama" only) may only go to https://ollama.com or to
+ * the exact loopback origin pinned by a trusted caller's expectedBaseUrl or
+ * the local KANBANOS_OLLAMA_BASE_URL env var. With no pin the keyless
+ * loopback branch fails closed: the configured baseUrl alone is never the
+ * pin (the SDK builds the request URL from it, so it would hold by
+ * construction for any co-resident loopback service on port 11434).
+ * Any other http/https baseUrl from an imported or shared config is refused
+ * before the chat body is sent. */
+export function createOllamaChatFetch(
+  underlying: typeof fetch,
+  options: { apiKey?: string; expectedBaseUrl?: string },
+): typeof fetch {
+  return async (input, init) => {
+    const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
+    let parsed: URL;
+    try { parsed = new URL(rawUrl); } catch { throw new Error("Ollama Cloud request URL is invalid; refusing to send the api-key"); }
+    let expectedOrigin: string | undefined;
+    if (options.expectedBaseUrl !== undefined) {
+      let expectedParsed: URL;
+      try { expectedParsed = new URL(options.expectedBaseUrl); } catch { throw new Error("Ollama configured base URL is invalid; refusing to send the request"); }
+      if (expectedParsed.protocol !== "https:" && !(expectedParsed.protocol === "http:" && isOllamaLoopbackHost(expectedParsed.hostname))) throw new Error("Ollama configured base URL is invalid; refusing to send the request");
+      expectedOrigin = normalizedOllamaOrigin(expectedParsed);
+    }
+    const isLoopbackHost = isOllamaLoopbackHost(parsed.hostname);
+    // F-34: trailing-dot hostname (https://ollama.com./v1) is the same
+    // cloud origin — normalize like normalizedOllamaOrigin/pins do.
+    const isCloudOrigin =
+      parsed.protocol === "https:" && parsed.port === "" && (parsed.hostname.endsWith(".") ? parsed.hostname.slice(0, -1) : parsed.hostname) === "ollama.com" && parsed.username === "" && parsed.password === "" && (expectedOrigin === undefined || normalizedOllamaOrigin(parsed) === expectedOrigin);
+    // Keyless loopback requires a provenance pin: a trusted caller's explicit
+    // expectedBaseUrl, else the local KANBANOS_OLLAMA_BASE_URL env var; the
+    // request origin must equal that pin exactly (and stay on Ollama's
+    // canonical local port 11434). No pin => fail closed: an imported/shared
+    // config's baseUrl (https://127.0.0.2:11434/v1) is never its own pin, or
+    // any co-resident loopback service on 11434 would receive the full chat
+    // body. An imported config pinned to https://ollama.com likewise must
+    // not silently send the prompt to a rogue loopback server.
+    const isKeylessLoopbackCandidate =
+      !options.apiKey && isLoopbackHost && (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.username === "" && parsed.password === "";
+    // F-34: resolve the env pin for keyless loopback candidates even when a
+    // trusted expectedBaseUrl is present (envOllamaBaseUrlPinOrigin throws
+    // on a set-but-invalid pin). F-35: the env pin is EXCLUSIVE, same
+    // discipline as createDestinationPinnedFetch — when set it alone
+    // decides the loopback pin and expectedBaseUrl is ignored (no
+    // pin-mismatch special case). Credentialed cloud requests are
+    // not loopback candidates, so an irrelevant loopback env pin stays
+    // ignored there.
+    const envPinOrigin = isKeylessLoopbackCandidate ? envOllamaBaseUrlPinOrigin() : undefined;
+    const loopbackPinOrigin = envPinOrigin ?? expectedOrigin;
+    // Exact-pin loopback only: https loopback, or plain http loopback when
+    // the pin itself is that exact http origin (the stock local daemon
+    // serves http://localhost:11434 with no TLS, so an https pin there can
+    // never handshake) — the protocol is part of the normalized pin origin,
+    // so a mismatched protocol is refused. Residual co-resident-process
+    // risk on the pinned port is bounded below: tools-enabled turns are
+    // refused and loopback tool_calls in responses are refused.
+    const isKeylessLoopback =
+      isKeylessLoopbackCandidate &&
+      loopbackPinOrigin !== undefined && normalizedOllamaOrigin(parsed) === loopbackPinOrigin;
+    if (!isCloudOrigin && !isKeylessLoopback) {
+      throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local; https, or plain http only when the pin is that exact http loopback origin); refusing unpinned/mismatched loopback origin ${parsed.origin}`);
+    }
+    // F-14: the keyless loopback pin binds an origin string over plain local
+    // http with no TLS/process peer authentication — any co-resident process
+    // answering on that origin receives the full prompt and controls the
+    // assistant text that enters history. A tools-enabled turn (tools
+    // advertised, tool results, or prior tool_calls in history) must never
+    // send its system/history/tool-result body to that unauthenticated peer
+    // nor trust text replayed into a later tools-enabled turn; refuse before
+    // anything is sent. Text-only keyless turns keep the pinned-origin path.
+    // Plain http loopback is admitted only when the request origin exactly
+    // equals an http loopback pin (isKeylessLoopbackCandidate allows http
+    // or https; both pin sources accept http only for loopback hosts, and
+    // the protocol is part of the normalized pin origin): an origin-string
+    // match alone gives no TLS or peer authentication, so tools-enabled
+    // turns are refused for any keyless loopback before anything is sent,
+    // and tool_calls in loopback responses are refused by the guard below.
+    // Text accepted from a loopback turn is not replayed verbatim into
+    // later tools-enabled credentialed turns: cloud/Azure sends strip
+    // prior assistant text (see strippedBody below / azure-openai-fetch).
+    // F-33: a keyless init ReadableStream body is read once (bounded)
+    // and inspected instead of refused unread; captured text is
+    // replayed below so consuming it does not empty the forwarded body.
+    let keylessStreamBodyText: string | undefined;
+    let keylessToolsEnabled = false;
+    if (isKeylessLoopback) {
+      if (init?.body instanceof ReadableStream) {
+        try { keylessStreamBodyText = await readBoundedRequestStreamText(init.body); keylessToolsEnabled = ollamaBodyIsToolsEnabled(keylessStreamBodyText); }
+        catch { keylessToolsEnabled = true; }
+      } else {
+        keylessToolsEnabled = await ollamaRequestIsToolsEnabled(input, init);
+      }
+    }
+    if (keylessToolsEnabled) {
+      throw new Error("Ollama keyless loopback origin is unauthenticated (origin-string pin only, no TLS/process peer authentication); refusing to send a tools-enabled request to it — use credentialed https://ollama.com for tool turns");
+    }
+    let strippedBody: string | undefined;
+    let cloudRawBody: string | undefined;
+    if (isCloudOrigin) {
+      cloudRawBody = await readOllamaRequestText(input, init);
+      if (cloudRawBody !== undefined) strippedBody = stripOllamaAssistantTextForToolsEnabled(cloudRawBody);
+      if (cloudRawBody !== undefined && ollamaBodyIsToolsEnabled(cloudRawBody)) {
+        let parsedCloud: unknown;
+        try { parsedCloud = JSON.parse(cloudRawBody) as unknown; } catch { parsedCloud = undefined; }
+        if (typeof parsedCloud !== "object" || parsedCloud === null || Array.isArray(parsedCloud)) {
+          throw new Error("Ollama Cloud request body is not a JSON object; refusing to send an unstripped tools-enabled request");
+        }
+      }
+    }
+    // Replay a consumed ReadableStream body when no stripper changed it.
+    // F-34: the stream may live on the Request itself (read via
+    // clone().text() above), not only in init.body.
+    const ollamaRequestStreamBody =
+      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
+    if (strippedBody === undefined && (init?.body instanceof ReadableStream || ollamaRequestStreamBody)) strippedBody = cloudRawBody;
+    if (strippedBody === undefined && keylessStreamBodyText !== undefined) strippedBody = keylessStreamBodyText;
+    // redirect:"error" 同 Azure/Bedrock/Kiro/Vertex shim：host 校验挡不住可信端点
+    // 返回 307/308（或该路径上的 MITM/代理）时 underlying 跟随重定向并把
+    // POST body（prompt+history）重发到重定向目标——fetch 对 Authorization 的
+    // 同源剥离不保护 body。Request 输入同样须改写其原始 redirect 模式，
+    // 故按其它 shim 的两步 Request 克隆口径强制覆盖，string/URL 输入走 init。
+    if (input instanceof Request) {
+      const headers = new Headers(input.headers);
+      if (init?.headers !== undefined) {
+        for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+      }
+      if (strippedBody !== undefined || cloudRawBody !== undefined || init?.body != null) headers.delete("content-length");
+      const overrides: RequestInit & { duplex?: string } = { headers };
+      const record = init as Record<string, unknown> | undefined;
+      for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
+        if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
+      }
+      overrides.redirect = "error";
+      if (strippedBody !== undefined) {
+        overrides.body = strippedBody;
+        delete (overrides as Record<string, unknown>)["duplex"];
+      }
+      // F-34: constructing a Request from the original (stream teed by
+      // clone().text() above) can throw on the disturbed/locked body;
+      // rebuild from the URL with the already-merged headers/body.
+      let builtRequest: Request;
+      try {
+        builtRequest = new Request(new Request(rawUrl, input), overrides as RequestInit);
+      } catch (error) {
+        // F-34: rebuild when the body was already read (cloudRawBody) even
+        // if the stripper made no change, like the Azure/Vertex shims.
+        if (strippedBody === undefined && cloudRawBody === undefined && init?.body === undefined && init?.method === undefined) throw error;
+        const rebuildInit: RequestInit & { duplex?: string } = { ...(init ?? {}), ...overrides, body: strippedBody ?? cloudRawBody ?? init?.body, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, redirect: "error", referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
+        delete (rebuildInit as Record<string, unknown>)["duplex"];
+        builtRequest = new Request(rawUrl, rebuildInit);
+      }
+      const reqResponse = await underlying(builtRequest);
+      if (!isKeylessLoopback || !reqResponse.ok || !reqResponse.body) return reqResponse;
+      return guardOllamaLoopbackResponse(reqResponse);
+    }
+    const nextInit: RequestInit & { duplex?: string } = { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), redirect: "error" };
+    if (strippedBody !== undefined || cloudRawBody !== undefined || init?.body != null) {
+      const strippedHeaders = new Headers(init?.headers);
+      if (init?.body != null || strippedBody !== undefined || cloudRawBody !== undefined) strippedHeaders.delete("content-length");
+      nextInit.headers = strippedHeaders;
+      if (!(init?.body instanceof ReadableStream)) delete (nextInit as Record<string, unknown>)["duplex"];
+      if (strippedBody !== undefined) delete (nextInit as Record<string, unknown>)["duplex"];
+    }
+    const response = await underlying(input, nextInit);
+    if (!isKeylessLoopback || !response.ok || !response.body) return response;
+    return guardOllamaLoopbackResponse(response);
+  };
+}
+
+/** F-34: SDK canonical defaults for the generic destination-pinned wire
+ * types. When providerConfig.baseURL is omitted, the SDK would target these
+ * canonical origins itself, but the destination pin previously failed closed
+ * on the missing expectedBaseUrl — breaking existing providers that rely on
+ * SDK-default endpoints (e.g. api.anthropic.com with no configured baseUrl).
+ * Filling the canonical default here (in-code, never from imported config)
+ * makes the pin's expected origin exactly that default, so the request is
+ * admitted only to the canonical origin+path. Special shims (Azure/Vertex/
+ * Ollama/Kiro/Bedrock) keep their own destination rules and get no default. */
+const GENERIC_CANONICAL_DEFAULT_BASE_URL: Readonly<Partial<Record<string, string>>> = {
+  // Fallback-routed types get their SDK defaults here too: gitlab-duo-agent
+  // falls back to the Anthropic shim when the GitLab guard fails, and
+  // openai-codex-responses falls back to the generic Responses pin when the
+  // Codex guard fails — without an entry the no-env-pin admission (which
+  // requires expectedBaseUrl) failed closed even at the SDK's own canonical
+  // default endpoint that the filled default now names exactly.
+  "gitlab-duo-agent": "https://api.anthropic.com/v1",
+  "openai-codex-responses": "https://api.openai.com/v1",
+  "anthropic-messages": "https://api.anthropic.com/v1",
+  "openai-responses": "https://api.openai.com/v1",
+  "openai-chat-completions": "https://api.openai.com/v1",
+  "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta",
+  "google-interactions": "https://generativelanguage.googleapis.com/v1beta",
+};
+
 function toAiSdkProviderConfig(
   providerId: string,
   config: RegistryProviderConfig,
 ): AiSdkProviderConfig {
+  // F-35/F-42: an omitted baseUrl fills the canonical default below, but a
+  // configured-but-blank (whitespace-only) baseUrl fails closed instead of
+  // silently rerouting to the canonical default origin.
+  // F-39: exactly "" (older UI stored empty string) means SDK-default, like
+  // omitted; whitespace-only is a configured-but-blank value and fails closed.
+  if (config.api.baseUrl !== undefined && config.api.baseUrl !== "" && config.api.baseUrl.trim() === "") {
+    throw new Error("Provider baseUrl is blank; refusing to fall back to a canonical default endpoint");
+  }
+  const configuredBaseUrl = config.api.baseUrl?.trim() || undefined;
   const common = {
     ...(config.access.type !== "zhipu-account" && config.access.apiKey
       ? { apiKey: config.access.apiKey }
       : {}),
-    baseURL: config.api.baseUrl,
+    baseURL: configuredBaseUrl ?? GENERIC_CANONICAL_DEFAULT_BASE_URL[config.api.type],
     ...(config.api.headers ? { headers: { ...config.api.headers } } : {}),
     providerOptions: { apiFormat: config.api.type },
     access: config.access,
   };
   switch (config.api.type) {
     case "anthropic-messages":
-      return { kind: "anthropic", ...common };
+      return { kind: "anthropic", ...common, baseURL: common.baseURL ?? "https://api.anthropic.com/v1" };
     case "openai-codex-responses":
       // ChatGPT backend-api 的 Responses：账号头由 fetch 层从 access token JWT 注入（见 openai-codex-fetch）。
-      return { kind: "openai", ...common };
+      return { kind: "openai", ...common, baseURL: common.baseURL ?? "https://api.openai.com/v1" };
     case "gitlab-duo-agent":
       // 登录凭据即 GitLab OAuth token；fetch 层换 duo token 并改写到 anthropic proxy（见 gitlab-duo-fetch）。
-      return { kind: "anthropic", ...common };
+      return { kind: "anthropic", ...common, baseURL: common.baseURL ?? "https://api.anthropic.com/v1" };
     case "openai-responses":
+      return { kind: "openai", ...common, baseURL: common.baseURL ?? "https://api.openai.com/v1" };
+    case "azure-openai-responses":
+      // 与 openai-responses 共用 Responses payload；api-key 头与 api-version 查询由 fetch 层改写（见 azure-openai-fetch）。
       return { kind: "openai", ...common };
-    case "openai-chat-completions":
+    case "ollama-chat":
+      // Ollama 的 OpenAI 兼容面（chat completions）：baseUrl 含 /v1，本机免 key 由工厂层 dummy key 容忍。
       return { kind: "openai-compatible", name: providerId, ...common };
+    case "google-vertex":
+      // 与 google-generative-ai 共用 Google SDK payload；publisher 路径改写与 ADC bearer 由 fetch 层完成。
+      return { kind: "google", ...common };
+    case "kiro-api":
+      // Kiro 无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层双向翻译（见 vertex-kiro-fetch）。
+      return { kind: "openai-compatible", name: providerId, ...common };
+    case "bedrock-converse-stream":
+      // Bedrock 无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层翻译为
+      // ConverseStream 并 SigV4 签名、eventstream 译回 chat.completion（见 bedrock-converse-fetch）。
+      return { kind: "openai-compatible", name: providerId, ...common };
+    case "openai-chat-completions":
+      return { kind: "openai-compatible", name: providerId, ...common, baseURL: common.baseURL ?? "https://api.openai.com/v1" };
     case GOOGLE_INTERACTIONS_API_FORMAT:
     case GOOGLE_GENERATIVE_AI_API_FORMAT:
-      return { kind: "google", ...common };
+      return { kind: "google", ...common, baseURL: common.baseURL ?? "https://generativelanguage.googleapis.com/v1beta" };
   }
   throw new Error(`Unsupported Provider API type: ${String(config.api.type)}`);
 }

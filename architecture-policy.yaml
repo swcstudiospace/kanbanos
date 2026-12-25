@@ -28,7 +28,7 @@ modules:
   - id: auth
     roots: [packages/auth/src, packages/auth/vitest.config.ts]
     managed: true
-    requires: []
+    requires: [shared]
     publicEntrypoints:
       - packages/auth/src/index.ts
       - packages/auth/src/contract.ts

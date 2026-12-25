@@ -5122,6 +5122,449 @@
           "z-ai/glm-5v-turbo"
         ]
       }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "templateNameMap": {
+        "zh-CN": "Amazon Bedrock",
+        "en-US": "Amazon Bedrock"
+      },
+      "config": {
+        "access": {
+          "type": "api-key"
+        },
+        "api": {
+          "type": "bedrock-converse-stream",
+          "baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com"
+        },
+        "builtinModelIds": [
+          "us.anthropic.claude-opus-5-5",
+          "anthropic.claude-3-5-haiku-20241022-v1:0",
+          "anthropic.claude-3-5-sonnet-20240620-v1:0",
+          "anthropic.claude-3-5-sonnet-20241022-v2:0",
+          "anthropic.claude-3-haiku-20240307-v1:0",
+          "anthropic.claude-3-opus-20240229-v1:0",
+          "anthropic.claude-3-sonnet-20240229-v1:0",
+          "anthropic.claude-haiku-5-5",
+          "anthropic.claude-opus-4-6-v1",
+          "anthropic.claude-opus-4-7",
+          "anthropic.claude-opus-4-8",
+          "anthropic.claude-opus-5",
+          "anthropic.claude-opus-5-5",
+          "anthropic.claude-sonnet-5",
+          "anthropic.claude-sonnet-5-5",
+          "apac.amazon.nova-lite-v1:0",
+          "apac.amazon.nova-micro-v1:0",
+          "apac.amazon.nova-pro-v1:0",
+          "apac.anthropic.claude-sonnet-4-20250514-v1:0",
+          "au.anthropic.claude-haiku-4-5-20251001-v1:0",
+          "au.anthropic.claude-haiku-5-5",
+          "au.anthropic.claude-opus-4-6-v1",
+          "au.anthropic.claude-opus-4-7",
+          "au.anthropic.claude-opus-4-8",
+          "au.anthropic.claude-opus-5",
+          "au.anthropic.claude-opus-5-5",
+          "au.anthropic.claude-sonnet-4-5-20250929-v1:0",
+          "au.anthropic.claude-sonnet-4-6",
+          "au.anthropic.claude-sonnet-5",
+          "au.anthropic.claude-sonnet-5-5",
+          "ca.amazon.nova-lite-v1:0",
+          "ca.anthropic.claude-haiku-5-5",
+          "ca.anthropic.claude-sonnet-5-5",
+          "cohere.command-r-plus-v1:0",
+          "cohere.command-r-v1:0",
+          "deepseek.v3-v1:0",
+          "deepseek.v3.2",
+          "deepseek.v3.2-v1:0",
+          "eu.amazon.nova-2-lite-v1:0",
+          "eu.amazon.nova-lite-v1:0",
+          "eu.amazon.nova-micro-v1:0",
+          "eu.amazon.nova-pro-v1:0",
+          "eu.anthropic.claude-3-5-haiku-20241022-v1:0",
+          "eu.anthropic.claude-3-5-sonnet-20240620-v1:0",
+          "eu.anthropic.claude-3-5-sonnet-20241022-v2:0",
+          "eu.anthropic.claude-3-7-sonnet-20250219-v1:0",
+          "eu.anthropic.claude-3-haiku-20240307-v1:0",
+          "eu.anthropic.claude-3-opus-20240229-v1:0",
+          "eu.anthropic.claude-3-sonnet-20240229-v1:0",
+          "eu.anthropic.claude-fable-5",
+          "eu.anthropic.claude-fable-5-1",
+          "eu.anthropic.claude-fable-5-2",
+          "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+          "eu.anthropic.claude-haiku-5-5",
+          "eu.anthropic.claude-opus-4-1-20250805-v1:0",
+          "eu.anthropic.claude-opus-4-20250514-v1:0",
+          "eu.anthropic.claude-opus-4-5-20251101-v1:0",
+          "eu.anthropic.claude-opus-4-6-v1",
+          "eu.anthropic.claude-opus-4-7",
+          "eu.anthropic.claude-opus-4-8",
+          "eu.anthropic.claude-opus-5",
+          "eu.anthropic.claude-opus-5-5",
+          "eu.anthropic.claude-sonnet-4-20250514-v1:0",
+          "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+          "eu.anthropic.claude-sonnet-4-6",
+          "eu.anthropic.claude-sonnet-5",
+          "eu.anthropic.claude-sonnet-5-5",
+          "eu.mistral.pixtral-large-2502-v1:0",
+          "global.amazon.ergo-1.0",
+          "global.amazon.nova-2-lite-v1:0",
+          "global.anthropic.claude-fable-5",
+          "global.anthropic.claude-fable-5-1",
+          "global.anthropic.claude-fable-5-2",
+          "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+          "global.anthropic.claude-haiku-5-5",
+          "global.anthropic.claude-opus-4-5-20251101-v1:0",
+          "global.anthropic.claude-opus-4-6-v1",
+          "global.anthropic.claude-opus-4-7",
+          "global.anthropic.claude-opus-4-8",
+          "global.anthropic.claude-opus-5",
+          "global.anthropic.claude-opus-5-5",
+          "global.anthropic.claude-sonnet-4-20250514-v1:0",
+          "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+          "global.anthropic.claude-sonnet-4-6",
+          "global.anthropic.claude-sonnet-5",
+          "global.anthropic.claude-sonnet-5-5",
+          "global.moonshotai.kimi-k3",
+          "global.moonshotai.kimi-k3.1",
+          "global.openai.gpt-5.6-luna",
+          "global.openai.gpt-5.6-sol",
+          "global.openai.gpt-5.6-terra",
+          "global.openai.gpt-6-astra",
+          "global.openai.gpt-6-luna",
+          "global.openai.gpt-6-sol",
+          "global.openai.gpt-6.1-sol",
+          "global.openai.gpt-6.1-terra",
+          "global.openai.gpt-6.2-astra",
+          "global.openai.gpt-6.2-sol",
+          "global.xai.grok-4.6",
+          "global.xai.grok-4.7",
+          "global.zai.glm-5.3",
+          "global.zai.glm-5.4",
+          "google.gemma-3-27b-it",
+          "google.gemma-3-4b-it",
+          "google.gemma-4-26b-a4b",
+          "google.gemma-4-31b",
+          "google.gemma-4-e2b",
+          "in.anthropic.claude-haiku-4-5-20251001-v1:0",
+          "in.anthropic.claude-opus-5",
+          "in.anthropic.claude-sonnet-5",
+          "in.moonshotai.kimi-k3",
+          "in.moonshotai.kimi-k3.1",
+          "in.openai.gpt-5.6-luna",
+          "in.openai.gpt-5.6-terra",
+          "jp.amazon.nova-2-lite-v1:0",
+          "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
+          "jp.anthropic.claude-haiku-5-5",
+          "jp.anthropic.claude-opus-4-7",
+          "jp.anthropic.claude-opus-4-8",
+          "jp.anthropic.claude-opus-5-5",
+          "jp.anthropic.claude-sonnet-4-5-20250929-v1:0",
+          "jp.anthropic.claude-sonnet-4-6",
+          "jp.anthropic.claude-sonnet-5",
+          "jp.anthropic.claude-sonnet-5-5",
+          "meta.llama3-1-405b-instruct-v1:0",
+          "meta.llama3-1-70b-instruct-v1:0",
+          "meta.llama3-1-8b-instruct-v1:0",
+          "minimax.minimax-m2",
+          "minimax.minimax-m2.1",
+          "minimax.minimax-m2.5",
+          "mistral.devstral-2-123b",
+          "mistral.magistral-small-2509",
+          "mistral.ministral-3-14b-instruct",
+          "mistral.ministral-3-3b-instruct",
+          "mistral.ministral-3-8b-instruct",
+          "mistral.mistral-large-2402-v1:0",
+          "mistral.mistral-large-3-675b-instruct",
+          "mistral.pixtral-large-2502-v1:0",
+          "mistral.voxtral-mini-3b-2507",
+          "mistral.voxtral-small-24b-2507",
+          "moonshot.kimi-k2-thinking",
+          "moonshotai.kimi-k2.5",
+          "nvidia.nemotron-nano-12b-v2",
+          "nvidia.nemotron-nano-3-30b",
+          "nvidia.nemotron-nano-9b-v2",
+          "nvidia.nemotron-super-3-120b",
+          "openai.gpt-6-astra",
+          "openai.gpt-6-luna",
+          "openai.gpt-6-sol",
+          "openai.gpt-6.1-sol",
+          "openai.gpt-6.1-terra",
+          "openai.gpt-6.2-astra",
+          "openai.gpt-6.2-sol",
+          "openai.gpt-oss-120b",
+          "openai.gpt-oss-120b-1:0",
+          "openai.gpt-oss-20b",
+          "openai.gpt-oss-20b-1:0",
+          "openai.gpt-oss-safeguard-120b",
+          "openai.gpt-oss-safeguard-20b",
+          "qwen.qwen3-235b-a22b-2507-v1:0",
+          "qwen.qwen3-32b-v1:0",
+          "qwen.qwen3-coder-30b-a3b-v1:0",
+          "qwen.qwen3-coder-480b-a35b-v1:0",
+          "qwen.qwen3-coder-next",
+          "qwen.qwen3-next-80b-a3b",
+          "qwen.qwen3-vl-235b-a22b",
+          "us-gov.anthropic.claude-fable-5",
+          "us-gov.anthropic.claude-fable-5-1",
+          "us-gov.anthropic.claude-fable-5-2",
+          "us-gov.anthropic.claude-haiku-4-5-20251001-v1:0",
+          "us-gov.anthropic.claude-haiku-5-5",
+          "us-gov.anthropic.claude-opus-4-1-20250805-v1:0",
+          "us-gov.anthropic.claude-opus-4-5-20251101-v1:0",
+          "us-gov.anthropic.claude-opus-4-6-v1",
+          "us-gov.anthropic.claude-opus-4-7",
+          "us-gov.anthropic.claude-opus-4-8",
+          "us-gov.anthropic.claude-opus-5",
+          "us-gov.anthropic.claude-opus-5-5",
+          "us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0",
+          "us-gov.anthropic.claude-sonnet-4-6",
+          "us-gov.anthropic.claude-sonnet-5",
+          "us-gov.anthropic.claude-sonnet-5-5",
+          "us-gov.openai.gpt-oss-120b-1:0",
+          "us-gov.openai.gpt-oss-20b-1:0",
+          "us.amazon.ergo-1.0",
+          "us.amazon.nova-2-lite-v1:0",
+          "us.amazon.nova-lite-v1:0",
+          "us.amazon.nova-micro-v1:0",
+          "us.amazon.nova-premier-v1:0",
+          "us.amazon.nova-pro-v1:0",
+          "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+          "us.anthropic.claude-fable-5",
+          "us.anthropic.claude-fable-5-1",
+          "us.anthropic.claude-fable-5-2",
+          "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+          "us.anthropic.claude-haiku-5-5",
+          "us.anthropic.claude-opus-4-1-20250805-v1:0",
+          "us.anthropic.claude-opus-4-20250514-v1:0",
+          "us.anthropic.claude-opus-4-5-20251101-v1:0",
+          "us.anthropic.claude-opus-4-6-v1",
+          "us.anthropic.claude-opus-4-7",
+          "us.anthropic.claude-opus-4-8",
+          "us.anthropic.claude-opus-5",
+          "us.anthropic.claude-sonnet-4-20250514-v1:0",
+          "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+          "us.anthropic.claude-sonnet-4-6",
+          "us.anthropic.claude-sonnet-5",
+          "us.anthropic.claude-sonnet-5-5",
+          "us.deepseek.r1-v1:0",
+          "us.meta.llama3-1-70b-instruct-v1:0",
+          "us.meta.llama3-1-8b-instruct-v1:0",
+          "us.meta.llama3-2-11b-instruct-v1:0",
+          "us.meta.llama3-2-1b-instruct-v1:0",
+          "us.meta.llama3-2-3b-instruct-v1:0",
+          "us.meta.llama3-2-90b-instruct-v1:0",
+          "us.meta.llama3-3-70b-instruct-v1:0",
+          "us.meta.llama4-maverick-17b-instruct-v1:0",
+          "us.meta.llama4-scout-17b-instruct-v1:0",
+          "us.mistral.pixtral-large-2502-v1:0",
+          "us.moonshotai.kimi-k3",
+          "us.moonshotai.kimi-k3.1",
+          "us.openai.gpt-5.4",
+          "us.openai.gpt-5.5",
+          "us.openai.gpt-5.6-luna",
+          "us.openai.gpt-5.6-sol",
+          "us.openai.gpt-5.6-terra",
+          "us.openai.gpt-6-astra",
+          "us.openai.gpt-6-luna",
+          "us.openai.gpt-6-sol",
+          "us.openai.gpt-6.1-sol",
+          "us.openai.gpt-6.1-terra",
+          "us.openai.gpt-6.2-astra",
+          "us.openai.gpt-6.2-sol",
+          "us.writer.palmyra-x4-v1:0",
+          "us.writer.palmyra-x5-v1:0",
+          "us.xai.grok-4.6",
+          "us.xai.grok-4.7",
+          "us.zai.glm-5.3",
+          "us.zai.glm-5.4",
+          "writer.palmyra-x4-v1:0",
+          "writer.palmyra-x5-v1:0",
+          "xai.grok-4.3",
+          "xai.grok-4.6",
+          "zai.glm-4.7",
+          "zai.glm-4.7-flash",
+          "zai.glm-5"
+        ],
+        "loginKind": "device-code"
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "templateNameMap": {
+        "zh-CN": "Azure OpenAI",
+        "en-US": "Azure OpenAI"
+      },
+      "config": {
+        "access": {
+          "type": "api-key"
+        },
+        "api": {
+          "type": "azure-openai-responses",
+          "baseUrl": "https://your-resource.openai.azure.com/openai/v1"
+        },
+        "builtinModelIds": [
+          "gpt-5.5",
+          "codex-mini",
+          "gpt-4",
+          "gpt-4-32k",
+          "gpt-4-turbo",
+          "gpt-4-turbo-vision",
+          "gpt-4.1",
+          "gpt-4.1-mini",
+          "gpt-4.1-nano",
+          "gpt-4o",
+          "gpt-4o-mini",
+          "gpt-5",
+          "gpt-5-codex",
+          "gpt-5-mini",
+          "gpt-5-nano",
+          "gpt-5-pro",
+          "gpt-5.1",
+          "gpt-5.1-chat",
+          "gpt-5.1-codex",
+          "gpt-5.1-codex-max",
+          "gpt-5.1-codex-mini",
+          "gpt-5.2",
+          "gpt-5.2-chat",
+          "gpt-5.2-codex",
+          "gpt-5.3-chat",
+          "gpt-5.3-codex",
+          "gpt-5.4",
+          "gpt-5.4-mini",
+          "gpt-5.4-nano",
+          "gpt-5.4-pro",
+          "gpt-5.6-luna",
+          "gpt-5.6-sol",
+          "gpt-5.6-terra",
+          "gpt-6-astra",
+          "gpt-6-luna",
+          "gpt-6-sol",
+          "gpt-6.1-sol",
+          "gpt-6.1-terra",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
+          "gpt-chat-latest",
+          "gpt-oss-120b",
+          "o1",
+          "o1-mini",
+          "o3",
+          "o3-mini",
+          "o4-mini"
+        ]
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "templateNameMap": {
+        "zh-CN": "Google Vertex AI",
+        "en-US": "Google Vertex AI"
+      },
+      "config": {
+        "access": {
+          "type": "api-key"
+        },
+        "api": {
+          "type": "google-vertex",
+          "baseUrl": "https://aiplatform.googleapis.com"
+        },
+        "builtinModelIds": [
+          "gemini-4-neon",
+          "gemini-3-flash-preview",
+          "gemini-3.1-flash-lite",
+          "gemini-3.1-pro-preview",
+          "gemini-3.1-pro-preview-customtools",
+          "gemini-3.5-flash",
+          "gemini-3.5-flash-lite",
+          "gemini-3.8-flash",
+          "gemini-4-argon",
+          "gemini-4-carbon",
+          "gemini-4-hydrogen"
+        ],
+        "loginKind": "device-code"
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "templateNameMap": {
+        "zh-CN": "Ollama Cloud",
+        "en-US": "Ollama Cloud"
+      },
+      "config": {
+        "access": {
+          "type": "api-key",
+          "apiKeyManagementUrl": "https://ollama.com/settings/keys"
+        },
+        "api": {
+          "type": "ollama-chat",
+          "baseUrl": "https://ollama.com/v1"
+        },
+        "builtinModelIds": [
+          "gpt-oss:120b",
+          "beam",
+          "clef:27b",
+          "cogito-2.1:671b",
+          "deepseek-v3.1:671b",
+          "deepseek-v3.2",
+          "deepseek-v4-flash",
+          "deepseek-v4-flash:0731",
+          "deepseek-v4-flash:preview",
+          "deepseek-v4-pro",
+          "deepseek-v4-pro:0813",
+          "deepseek-v4-pro:preview",
+          "deepseek-v4.1-flash",
+          "deepseek-v4.1-flash:1017",
+          "devstral-2:123b",
+          "devstral-small-2:24b",
+          "ergo",
+          "gemini-3-flash-preview",
+          "gemma3:12b",
+          "gemma3:27b",
+          "gemma3:4b",
+          "gemma4:31b",
+          "glm-4.6",
+          "glm-4.7",
+          "glm-5",
+          "glm-5.1",
+          "glm-5.2",
+          "glm-5.3",
+          "glm-5.3-flash",
+          "glm-5.4",
+          "gpt-oss:20b",
+          "hy4",
+          "inkling-2-small",
+          "kimi-k2-thinking",
+          "kimi-k2.5",
+          "kimi-k2.6",
+          "kimi-k2.7-code",
+          "kimi-k2:1t",
+          "kimi-k3",
+          "kimi-k3.1-pro",
+          "mimo-v2.6-flash",
+          "mimo-v2.6-pro",
+          "minimax-m2",
+          "minimax-m2.1",
+          "minimax-m2.5",
+          "minimax-m2.7",
+          "minimax-m3",
+          "minimax-m3.1-flash",
+          "ministral-3:14b",
+          "ministral-3:3b",
+          "ministral-3:8b",
+          "mistral-large-3:675b",
+          "mistral-large-4",
+          "muse-spark-open",
+          "nemotron-3-nano:30b",
+          "nemotron-3-super",
+          "nemotron-3-ultra",
+          "qwen3-coder-next",
+          "qwen3-coder:480b",
+          "qwen3-next:80b",
+          "qwen3-vl:235b",
+          "qwen3-vl:235b-instruct",
+          "qwen3.5:397b",
+          "rnj-1:8b"
+        ]
+      }
     }
   ],
   "templateModelRules": [
@@ -87082,6 +87525,7334 @@
         "optionSpecs": {
           "maxOutputTokens": {
             "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-3-5-haiku-20241022-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-3-5-sonnet-20240620-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-3-5-sonnet-20241022-v2:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-3-haiku-20240307-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-3-opus-20240229-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-3-sonnet-20240229-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-haiku-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-opus-4-6-v1",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-opus-4-7",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-opus-4-8",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-opus-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-opus-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-sonnet-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "anthropic.claude-sonnet-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "apac.amazon.nova-lite-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 300000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 10000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "apac.amazon.nova-micro-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 10000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "apac.amazon.nova-pro-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 300000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 10000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "apac.anthropic.claude-sonnet-4-20250514-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "au.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "au.anthropic.claude-haiku-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "au.anthropic.claude-opus-4-6-v1",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "au.anthropic.claude-opus-4-7",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "au.anthropic.claude-opus-4-8",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "au.anthropic.claude-opus-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "au.anthropic.claude-opus-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "au.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "au.anthropic.claude-sonnet-4-6",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "au.anthropic.claude-sonnet-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "au.anthropic.claude-sonnet-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "ca.amazon.nova-lite-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 300000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 10000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "ca.anthropic.claude-haiku-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "ca.anthropic.claude-sonnet-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "cohere.command-r-plus-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "cohere.command-r-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "deepseek.v3-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 163840,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 81920
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "deepseek.v3.2",
+      "config": {
+        "properties": {
+          "contextWindow": 163840,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 81920
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "deepseek.v3.2-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 163840,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 81920
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.amazon.nova-2-lite-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65535
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.amazon.nova-lite-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 300000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 10000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.amazon.nova-micro-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 10000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.amazon.nova-pro-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 300000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 10000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-3-5-haiku-20241022-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-3-5-sonnet-20240620-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-3-5-sonnet-20241022-v2:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-3-7-sonnet-20250219-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-3-haiku-20240307-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-3-opus-20240229-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-3-sonnet-20240229-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-fable-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-fable-5-1",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-fable-5-2",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-haiku-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-opus-4-1-20250805-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-opus-4-20250514-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-opus-4-5-20251101-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-opus-4-6-v1",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-opus-4-7",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-opus-4-8",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-opus-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-opus-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-sonnet-4-20250514-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-sonnet-4-6",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-sonnet-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.anthropic.claude-sonnet-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "eu.mistral.pixtral-large-2502-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.amazon.ergo-1.0",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.amazon.nova-2-lite-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65535
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-fable-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-fable-5-1",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-fable-5-2",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-haiku-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-opus-4-5-20251101-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-opus-4-6-v1",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-opus-4-7",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-opus-4-8",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-opus-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-opus-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-sonnet-4-20250514-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-sonnet-4-6",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-sonnet-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.anthropic.claude-sonnet-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.moonshotai.kimi-k3",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.moonshotai.kimi-k3.1",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.openai.gpt-5.6-luna",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.openai.gpt-5.6-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.openai.gpt-5.6-terra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.openai.gpt-6-astra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.openai.gpt-6-luna",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.openai.gpt-6-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.openai.gpt-6.1-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.openai.gpt-6.1-terra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.openai.gpt-6.2-astra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.openai.gpt-6.2-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.xai.grok-4.6",
+      "config": {
+        "properties": {
+          "contextWindow": 500000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 500000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.xai.grok-4.7",
+      "config": {
+        "properties": {
+          "contextWindow": 524288,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 524288
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.zai.glm-5.3",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "global.zai.glm-5.4",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "google.gemma-3-27b-it",
+      "config": {
+        "properties": {
+          "contextWindow": 202752,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "google.gemma-3-4b-it",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "google.gemma-4-26b-a4b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32768
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "google.gemma-4-31b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32768
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "google.gemma-4-e2b",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "in.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "in.anthropic.claude-opus-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "in.anthropic.claude-sonnet-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "in.moonshotai.kimi-k3",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "in.moonshotai.kimi-k3.1",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "in.openai.gpt-5.6-luna",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "in.openai.gpt-5.6-terra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "jp.amazon.nova-2-lite-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65535
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "jp.anthropic.claude-haiku-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "jp.anthropic.claude-opus-4-7",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "jp.anthropic.claude-opus-4-8",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "jp.anthropic.claude-opus-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "jp.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "jp.anthropic.claude-sonnet-4-6",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "jp.anthropic.claude-sonnet-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "jp.anthropic.claude-sonnet-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "meta.llama3-1-405b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "meta.llama3-1-70b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "meta.llama3-1-8b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "minimax.minimax-m2",
+      "config": {
+        "properties": {
+          "contextWindow": 204608,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "minimax.minimax-m2.1",
+      "config": {
+        "properties": {
+          "contextWindow": 196608,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "minimax.minimax-m2.5",
+      "config": {
+        "properties": {
+          "contextWindow": 196608,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 98304
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "mistral.devstral-2-123b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "mistral.magistral-small-2509",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 40000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "mistral.ministral-3-14b-instruct",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "mistral.ministral-3-3b-instruct",
+      "config": {
+        "properties": {
+          "contextWindow": 256000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "mistral.ministral-3-8b-instruct",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "mistral.mistral-large-2402-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "mistral.mistral-large-3-675b-instruct",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "mistral.pixtral-large-2502-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "mistral.voxtral-mini-3b-2507",
+      "config": {
+        "properties": {
+          "contextWindow": 32768,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "mistral.voxtral-small-24b-2507",
+      "config": {
+        "properties": {
+          "contextWindow": 32768,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "moonshot.kimi-k2-thinking",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "moonshotai.kimi-k2.5",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "nvidia.nemotron-nano-12b-v2",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "nvidia.nemotron-nano-3-30b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "nvidia.nemotron-nano-9b-v2",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "nvidia.nemotron-super-3-120b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-6-astra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-6-luna",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-6-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-6.1-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-6.1-terra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-6.2-astra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-6.2-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-oss-120b",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-oss-120b-1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-oss-20b",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-oss-20b-1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-oss-safeguard-120b",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "openai.gpt-oss-safeguard-20b",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "qwen.qwen3-235b-a22b-2507-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "qwen.qwen3-32b-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 32768,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "qwen.qwen3-coder-30b-a3b-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "qwen.qwen3-coder-480b-a35b-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "qwen.qwen3-coder-next",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "qwen.qwen3-next-80b-a3b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "qwen.qwen3-vl-235b-a22b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-fable-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-fable-5-1",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-fable-5-2",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-haiku-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-opus-4-1-20250805-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-opus-4-5-20251101-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-opus-4-6-v1",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-opus-4-7",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-opus-4-8",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-opus-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-opus-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-sonnet-4-6",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-sonnet-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.anthropic.claude-sonnet-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.openai.gpt-oss-120b-1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us-gov.openai.gpt-oss-20b-1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.amazon.ergo-1.0",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.amazon.nova-2-lite-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65535
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.amazon.nova-lite-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 300000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 10000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.amazon.nova-micro-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 10000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.amazon.nova-premier-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 10000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.amazon.nova-pro-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 300000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 10000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-fable-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-fable-5-1",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-fable-5-2",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-haiku-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-opus-4-1-20250805-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-opus-4-20250514-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-opus-4-5-20251101-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-opus-4-6-v1",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-opus-4-7",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-opus-4-8",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-opus-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-opus-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-sonnet-4-20250514-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 64000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-sonnet-4-6",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-sonnet-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.anthropic.claude-sonnet-5-5",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.deepseek.r1-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32768
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.meta.llama3-1-70b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.meta.llama3-1-8b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.meta.llama3-2-11b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.meta.llama3-2-1b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 131000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.meta.llama3-2-3b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 131000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.meta.llama3-2-90b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.meta.llama3-3-70b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.meta.llama4-maverick-17b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.meta.llama4-scout-17b-instruct-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 10000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.mistral.pixtral-large-2502-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.moonshotai.kimi-k3",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.moonshotai.kimi-k3.1",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-5.4",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-5.5",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-5.6-luna",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-5.6-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-5.6-terra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-6-astra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-6-luna",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-6-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-6.1-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-6.1-terra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-6.2-astra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.openai.gpt-6.2-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.writer.palmyra-x4-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 122880,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.writer.palmyra-x5-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 1040000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.xai.grok-4.6",
+      "config": {
+        "properties": {
+          "contextWindow": 500000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 500000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.xai.grok-4.7",
+      "config": {
+        "properties": {
+          "contextWindow": 524288,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 524288
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.zai.glm-5.3",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "us.zai.glm-5.4",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "writer.palmyra-x4-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 122880,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "writer.palmyra-x5-v1:0",
+      "config": {
+        "properties": {
+          "contextWindow": 1040000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "xai.grok-4.3",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "xai.grok-4.6",
+      "config": {
+        "properties": {
+          "contextWindow": 500000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 500000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "zai.glm-4.7",
+      "config": {
+        "properties": {
+          "contextWindow": 202752,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "zai.glm-4.7-flash",
+      "config": {
+        "properties": {
+          "contextWindow": 202752,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-amazon-bedrock",
+      "modelId": "zai.glm-5",
+      "config": {
+        "properties": {
+          "contextWindow": 202752,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "codex-mini",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 100000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-4",
+      "config": {
+        "properties": {
+          "contextWindow": 8192,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-4-32k",
+      "config": {
+        "properties": {
+          "contextWindow": 32768,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32768
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-4-turbo",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-4-turbo-vision",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-4.1",
+      "config": {
+        "properties": {
+          "contextWindow": 1047576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32768
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-4.1-mini",
+      "config": {
+        "properties": {
+          "contextWindow": 1047576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32768
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-4.1-nano",
+      "config": {
+        "properties": {
+          "contextWindow": 1047576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32768
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-4o",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-4o-mini",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5",
+      "config": {
+        "properties": {
+          "contextWindow": 400000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5-codex",
+      "config": {
+        "properties": {
+          "contextWindow": 272000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5-mini",
+      "config": {
+        "properties": {
+          "contextWindow": 400000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5-nano",
+      "config": {
+        "properties": {
+          "contextWindow": 400000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5-pro",
+      "config": {
+        "properties": {
+          "contextWindow": 400000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.1",
+      "config": {
+        "properties": {
+          "contextWindow": 400000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.1-chat",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.1-codex",
+      "config": {
+        "properties": {
+          "contextWindow": 272000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.1-codex-max",
+      "config": {
+        "properties": {
+          "contextWindow": 272000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.1-codex-mini",
+      "config": {
+        "properties": {
+          "contextWindow": 272000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.2",
+      "config": {
+        "properties": {
+          "contextWindow": 400000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.2-chat",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.2-codex",
+      "config": {
+        "properties": {
+          "contextWindow": 272000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.3-chat",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 16384
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.3-codex",
+      "config": {
+        "properties": {
+          "contextWindow": 272000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.4",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.4-mini",
+      "config": {
+        "properties": {
+          "contextWindow": 400000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.4-nano",
+      "config": {
+        "properties": {
+          "contextWindow": 400000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.4-pro",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.5",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.6-luna",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.6-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-5.6-terra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-6-astra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-6-luna",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-6-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-6.1-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-6.1-terra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-6.2-astra",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-6.2-sol",
+      "config": {
+        "properties": {
+          "contextWindow": 1050000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-chat-latest",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "gpt-oss-120b",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "o1",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 100000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "o1-mini",
+      "config": {
+        "properties": {
+          "contextWindow": 128000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "o3",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 100000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "o3-mini",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 100000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-azure",
+      "modelId": "o4-mini",
+      "config": {
+        "properties": {
+          "contextWindow": 200000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 100000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "modelId": "gemini-3-flash-preview",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "modelId": "gemini-3.1-flash-lite",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "modelId": "gemini-3.1-pro-preview",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "modelId": "gemini-3.1-pro-preview-customtools",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "modelId": "gemini-3.5-flash",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "modelId": "gemini-3.5-flash-lite",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "modelId": "gemini-3.8-flash",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "modelId": "gemini-4-argon",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "modelId": "gemini-4-carbon",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "modelId": "gemini-4-hydrogen",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-google-vertex",
+      "modelId": "gemini-4-neon",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "beam",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "clef:27b",
+      "config": {
+        "properties": {
+          "contextWindow": 65536,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "cogito-2.1:671b",
+      "config": {
+        "properties": {
+          "contextWindow": 163840,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "deepseek-v3.1:671b",
+      "config": {
+        "properties": {
+          "contextWindow": 163840,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 163840
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "deepseek-v3.2",
+      "config": {
+        "properties": {
+          "contextWindow": 163840,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "deepseek-v4-flash",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "deepseek-v4-flash:0731",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "deepseek-v4-flash:preview",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "deepseek-v4-pro",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "deepseek-v4-pro:0813",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "deepseek-v4-pro:preview",
+      "config": {
+        "properties": {
+          "contextWindow": 524288,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "deepseek-v4.1-flash",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 384000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "deepseek-v4.1-flash:1017",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 384000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "devstral-2:123b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "devstral-small-2:24b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "ergo",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "gemini-3-flash-preview",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "gemma3:12b",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "gemma3:27b",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "gemma3:4b",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 8192
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "gemma4:31b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "glm-4.6",
+      "config": {
+        "properties": {
+          "contextWindow": 202752,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "glm-4.7",
+      "config": {
+        "properties": {
+          "contextWindow": 202752,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "glm-5",
+      "config": {
+        "properties": {
+          "contextWindow": 202752,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "glm-5.1",
+      "config": {
+        "properties": {
+          "contextWindow": 202752,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "glm-5.2",
+      "config": {
+        "properties": {
+          "contextWindow": 976000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "glm-5.3",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "glm-5.3-flash",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "glm-5.4",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "gpt-oss:120b",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "gpt-oss:20b",
+      "config": {
+        "properties": {
+          "contextWindow": 131072,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "hy4",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "inkling-2-small",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "kimi-k2-thinking",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "kimi-k2.5",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "kimi-k2.6",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "kimi-k2.7-code",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "kimi-k2:1t",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "kimi-k3",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 1048576
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "kimi-k3.1-pro",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 1048576
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "mimo-v2.6-flash",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "mimo-v2.6-pro",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "minimax-m2",
+      "config": {
+        "properties": {
+          "contextWindow": 204800,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "minimax-m2.1",
+      "config": {
+        "properties": {
+          "contextWindow": 204800,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "minimax-m2.5",
+      "config": {
+        "properties": {
+          "contextWindow": 204800,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "minimax-m2.7",
+      "config": {
+        "properties": {
+          "contextWindow": 196608,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 196608
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "minimax-m3",
+      "config": {
+        "properties": {
+          "contextWindow": 512000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "minimax-m3.1-flash",
+      "config": {
+        "properties": {
+          "contextWindow": 1000000,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 524288
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "ministral-3:14b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "ministral-3:3b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "ministral-3:8b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "mistral-large-3:675b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "mistral-large-4",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 262144
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "muse-spark-open",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "nemotron-3-nano:30b",
+      "config": {
+        "properties": {
+          "contextWindow": 1048576,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "nemotron-3-super",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "nemotron-3-ultra",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 128000
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "qwen3-coder-next",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "qwen3-coder:480b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "qwen3-next:80b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32768
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "qwen3-vl:235b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 32768
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "qwen3-vl:235b-instruct",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 131072
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "qwen3.5:397b",
+      "config": {
+        "properties": {
+          "contextWindow": 262144,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": true,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 65536
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-ollama-cloud",
+      "modelId": "rnj-1:8b",
+      "config": {
+        "properties": {
+          "contextWindow": 32768,
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "maxOutputTokens": {
+            "max": 4096
+          },
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
           }
         }
       }

@@ -2,8 +2,9 @@
 // 共享凭据库（凭据只写凭据库，不进结果、日志或错误信息）。
 // 规格：specs/provider-onboarding.md。
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   createSharedKanbanOSCredentialStore,
   type SharedKanbanOSCredentialStore,
@@ -137,6 +138,7 @@ function unsupportedLoginMessage(
 function substituteEndpointTokens(
   templateBaseUrl: string,
   endpoint: string | undefined,
+  templateApiType?: string,
 ): string | undefined {
   const tokenKeys = [
     ["<account>", "accountId"],
@@ -148,10 +150,57 @@ function substituteEndpointTokens(
     if (presentTokens.length > 0) {
       throw new Error("Login endpoint metadata is missing; sign in again");
     }
+    // F-40: an Azure placeholder template needs endpoint tenantHost
+    // metadata; fail with the login-metadata error instead of silently
+    // keeping the placeholder (or reaching JSON.parse(undefined)).
+    const hostForUndefined = (() => { try { return new URL(templateBaseUrl).hostname; } catch { return ""; } })();
+    if (templateApiType === "azure-openai-responses" && (hostForUndefined === "your-resource" || hostForUndefined.startsWith("your-resource."))) {
+      throw new Error("Login endpoint metadata is missing; sign in again");
+    }
     return undefined;
   }
   if (templateBaseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)) {
     return endpoint + templateBaseUrl.slice(SNOWFLAKE_PLACEHOLDER_ORIGIN.length);
+  }
+  // F-41: only a placeholder HOST triggers substitution — the substring in a
+  // path/query of an already-real tenant URL must not fail materialization.
+  const templateHost = (() => { try { return new URL(templateBaseUrl).hostname; } catch { return ""; } })();
+  if (templateApiType === "azure-openai-responses" && (templateHost === "your-resource" || templateHost.startsWith("your-resource."))) {
+    // Azure 模板占位 tenant：登录绑定的 tenantHost（endpoint 元数据）替换整个占位 host 段，
+    // 使物化出的 Personal Provider 指向操作者自己的 tenant 而非 your-resource；
+    // 只换首标签会保留模板的 .openai.azure.com 后缀，与 *.azure.cn/*.cognitiveservices.* pin 不符。
+    let tenantHost: unknown;
+    try {
+      const parsed: unknown = JSON.parse(endpoint);
+      tenantHost =
+        typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)["tenantHost"]
+          : undefined;
+    } catch {
+      throw new Error("Login endpoint metadata is invalid; sign in again");
+    }
+    if (typeof tenantHost !== "string" || tenantHost.trim() === "") {
+      throw new Error("Login endpoint metadata is invalid; sign in again");
+    }
+    // Bare Azure hostname only (same shape as the auth login layer): no
+    // scheme, '/', '@', '?', '#', or port may be injected into baseUrl.
+    const trimmedHost = tenantHost.trim().toLowerCase();
+    const bareTenantHost = trimmedHost.endsWith(".") ? trimmedHost.slice(0, -1) : trimmedHost;
+    if (
+      !/^[a-z0-9][a-z0-9-]*\.(?:openai|cognitiveservices)\.azure\.(?:com|cn)$/.test(bareTenantHost) ||
+      bareTenantHost.startsWith("your-resource.")
+    ) {
+      throw new Error("Login endpoint metadata is invalid; sign in again");
+    }
+    // Replacer function: a string replacement would expand `$` sequences
+    // ($&, $', $$, ...) in a caller-controlled host as substitution patterns.
+    const substituted = templateBaseUrl.replace(/your-resource\.[^/]+/, () => bareTenantHost);
+    if (substituted === templateBaseUrl) {
+      // "your-resource" without a dotted host suffix (e.g. https://your-resource/openai/v1):
+      // the regex is a no-op and would silently keep the placeholder host.
+      throw new Error("Login endpoint metadata is invalid; sign in again");
+    }
+    return substituted;
   }
   if (presentTokens.length === 0) return undefined;
   let metadata: Record<string, unknown>;
@@ -208,7 +257,7 @@ export async function materializeLoginProvider(
     const substitutedBaseUrl =
       templateBaseUrl === undefined
         ? undefined
-        : substituteEndpointTokens(templateBaseUrl, input.endpoint);
+        : substituteEndpointTokens(templateBaseUrl, input.endpoint, template?.api?.type);
     const apiOverride =
       substitutedBaseUrl === undefined
         ? undefined
@@ -260,29 +309,125 @@ const CREDENTIAL_ENTRY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   "cloudflare-ai-gateway": ["token", "accountId", "gatewayId"],
   "cloudflare-workers-ai": ["token", "accountId"],
   "bedrock-mantle": ["token", "region"],
+  "google-vertex": ["adcPath"],
+  // amazon-bedrock: sessionToken 可选（auth 层透传），必填三项在此声明；region 走下方 idPattern 校验。
+  "amazon-bedrock": ["accessKeyId", "secretAccessKey", "region", "accountId"],
+  "azure": ["apiKey", "tenantHost"],
 };
 
-function credentialEntryFlow(
+function isUnderRoot(filePath: string, root: string): boolean {
+  const rel = relative(root, filePath);
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel))
+  );
+}
+
+/** F-33: bootstrap-boundary validation for google-vertex credential-entry
+ * fields, mirroring the auth layer (validateGoogleVertexAdcPath) and the
+ * runtime shim — so this port never forwards a bare/relative or
+ * non-contained ADC reference, or a project/location the runtime regexes
+ * would only reject at fetch time, to materializeLoginProvider. Format +
+ * realpath containment under home/tmp only (cwd is not trusted); the auth
+ * layer still does the full file parse/fingerprint at begin/poll. Never
+ * echoes the entered path. */
+export async function validateGoogleVertexCredentialEntry(fields: {
+  readonly adcPath: string;
+  readonly project?: string;
+  readonly location?: string;
+}): Promise<void> {
+  // F-41: preserve raw path discipline — padded paths are rejected, not trimmed.
+  if (fields.adcPath !== fields.adcPath.trim()) {
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC path is invalid");
+  }
+  const adcPath = fields.adcPath;
+  const project = fields.project?.trim() ?? "";
+  const location = fields.location?.trim() ?? "";
+  if (project.length > 0 && (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:[.:][A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/.test(project) || project.includes(".."))) {
+    throw new ProtocolRequestError(-32602, "Google Vertex project is invalid");
+  }
+  if (location.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(location)) {
+    throw new ProtocolRequestError(-32602, "Google Vertex location is invalid");
+  }
+  const pathLike =
+    !/[\u0000-\u001f\u007f]/.test(adcPath) &&
+    (adcPath.startsWith("/") || adcPath.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(adcPath) || /^~[\\/]/.test(adcPath));
+  if (!pathLike) {
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file is invalid");
+  }
+  const expanded = adcPath === "~" ? homedir() : /^~[\\/]/.test(adcPath) ? join(homedir(), adcPath.slice(2)) : adcPath;
+  let real: string;
+  try {
+    real = await realpath(resolve(expanded));
+  } catch {
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file is invalid");
+  }
+  const roots = await Promise.all(
+    [homedir(), tmpdir()].map(async (root) => {
+      try { return await realpath(root); } catch { return resolve(root); }
+    }),
+  );
+  if (!roots.some((root) => isUnderRoot(real, root))) {
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file is invalid");
+  }
+  const st = await stat(real).catch(() => undefined);
+  if (st === undefined || !st.isFile()) {
+    throw new ProtocolRequestError(-32602, "Google Vertex ADC credentials file is invalid");
+  }
+}
+
+async function credentialEntryFlow(
   providerId: string,
   fields: Readonly<Record<string, string>> | undefined,
-): ProviderCredentialEntryFlow {
+): Promise<ProviderCredentialEntryFlow> {
   const required = CREDENTIAL_ENTRY_FIELDS[providerId] ?? ["token", "accountId", "gatewayId"];
   const values: Record<string, string> = {};
   const missing: string[] = [];
   for (const name of required) {
-    const value = fields?.[name]?.trim() ?? "";
+    const rawValue = fields?.[name] ?? "";
+    const value = rawValue.trim();
     if (value === "") missing.push(name);
-    else values[name] = value;
+    else values[name] = (providerId === "amazon-bedrock" && (name === "accessKeyId" || name === "secretAccessKey" || name === "region" || name === "accountId")) || (providerId === "azure" && (name === "apiKey" || name === "tenantHost")) || (providerId === "google-vertex" && name === "adcPath") ? rawValue : value;
+  }
+  // 可选字段透传仅限声明它的 provider（amazon-bedrock sessionToken）；其余 provider 即使
+  // 调用方带了 stray sessionToken 也不得进入 values（auth 层按各 provider spec 拒绝/忽略）。
+  if (providerId === "amazon-bedrock") {
+    // Preserve raw sessionToken (like access keys above): auth layer rejects
+    // leading/trailing whitespace instead of this layer trimming it away.
+    const rawSessionToken = fields?.["sessionToken"] ?? "";
+    if (rawSessionToken.length > 0) values["sessionToken"] = rawSessionToken;
+  }
+  // google-vertex 可选目的地绑定：project/location 透传到 auth 层写入 materialized 凭据。
+  if (providerId === "google-vertex") {
+    for (const name of ["project", "location"] as const) {
+      const value = fields?.[name]?.trim() ?? "";
+      if (value.length > 0) values[name] = value;
+    }
   }
   if (missing.length > 0) {
     throw new ProtocolRequestError(-32602, `${providerId} requires fields: ${missing.join(", ")}`);
   }
+  if (providerId === "google-vertex" && values["adcPath"] !== undefined) {
+    await validateGoogleVertexCredentialEntry({
+      adcPath: values["adcPath"],
+      ...(values["project"] !== undefined ? { project: values["project"] } : {}),
+      ...(values["location"] !== undefined ? { location: values["location"] } : {}),
+    });
+  }
   const idPattern = /^[A-Za-z0-9_-]+$/;
   for (const name of ["accountId", "gatewayId", "region"]) {
-    if (values[name] !== undefined && !idPattern.test(values[name])) {
+    // F-35: amazon-bedrock region/accountId have provider-specific auth
+    // validation (known region / 12-digit account, raw-whitespace checks);
+    // skip this Cloudflare-shaped pattern so failures name the real field.
+    if (providerId === "amazon-bedrock") continue;
+    if (values[name] !== undefined && !idPattern.test(values[name].trim())) {
       throw new ProtocolRequestError(
         -32602,
-        "Cloudflare account id and gateway id may only contain letters, digits, '-' and '_'",
+        // Stable pre-existing contract for Cloudflare providers; per-field
+        // wording only for non-Cloudflare id fields (e.g. bedrock-mantle region).
+        providerId.startsWith("cloudflare-")
+          ? "Cloudflare account id and gateway id may only contain letters, digits, '-' and '_'"
+          : `${name} may only contain letters, digits, '-' and '_'`,
       );
     }
   }
@@ -363,7 +508,7 @@ export function createProviderLoginPort(
         mapping.flow.kind === "snowflake-oauth"
           ? snowflakeFlow(mapping.flow.providerId, params.fields?.account)
           : mapping.flow.kind === "credential-entry"
-            ? credentialEntryFlow(mapping.flow.providerId, params.fields)
+            ? await credentialEntryFlow(mapping.flow.providerId, params.fields)
             : mapping.flow;
       const started = await engine.begin(flow);
       providerByLoginId.set(started.loginId, entry);

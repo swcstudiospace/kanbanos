@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  KNOWN_AWS_REGIONS,
   classifyProviderLoginRule,
   collectLoginRuleHooks,
   declarativeProviderLoginFlow,
@@ -66,10 +67,18 @@ describe("provider login rules (generated)", () => {
     expect(classify("bedrock-mantle")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("antigravity-cli")).toEqual({ flow: "hook", hooks: ["antigravity-cli"] });
-    expect(classify("amazon-bedrock")).toEqual({ flow: "hook", hooks: ["aws-bedrock"] });
+    // amazon-bedrock 移出 hook（aws-bedrock 凭据录入登录原生执行），同 bedrock-mantle 口径。
+    expect(classify("amazon-bedrock")).toEqual({ flow: "declarative", hooks: [] });
+    // azure 经原生 credential-entry 登录产出 {apiKey, tenantHost} 登录绑定凭据。
+    expect(classify("azure")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("local")).toEqual({ flow: "keyless", hooks: [] });
     expect(classify("web")).toEqual({ flow: "keyless", hooks: [] });
     // bedrock-mantle 移出 keyless（凭据录入登录），见上方 declarative 断言。
+  });
+
+  it("KNOWN_AWS_REGIONS contains mx-central-1 but not the non-region mex-central-1", () => {
+    expect(KNOWN_AWS_REGIONS.has("mx-central-1")).toBe(true);
+    expect(KNOWN_AWS_REGIONS.has("mex-central-1")).toBe(false);
   });
 
   it("collectLoginRuleHooks ignores empty strings and non-object endpoint blocks", () => {
@@ -192,6 +201,20 @@ describe("declarativeProviderLoginFlow", () => {
     expect(declarativeProviderLoginFlow(entry("bedrock-mantle"))).toEqual({
       ok: true,
       flow: { kind: "credential-entry", providerId: "bedrock-mantle" },
+    });
+  });
+
+  it("maps the amazon-bedrock env-hook rule to the credential-entry flow", () => {
+    expect(declarativeProviderLoginFlow(entry("amazon-bedrock"))).toEqual({
+      ok: true,
+      flow: { kind: "credential-entry", providerId: "amazon-bedrock" },
+    });
+  });
+
+  it("maps the azure rule to the credential-entry flow", () => {
+    expect(declarativeProviderLoginFlow(entry("azure"))).toEqual({
+      ok: true,
+      flow: { kind: "credential-entry", providerId: "azure" },
     });
   });
 

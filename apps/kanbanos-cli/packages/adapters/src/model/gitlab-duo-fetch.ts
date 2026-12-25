@@ -145,14 +145,57 @@ export function createGitLabDuoFetch(
       for (const [name, value] of new Headers(init.headers)) requestHeaders.set(name, value);
     }
     const headers = mergeDuoHeaders(token.headers, requestHeaders);
+    // F-32: the body forwarded below may be stripped/rewritten by the
+    // compat+strip layers under `underlying`, changing its byte length;
+    // a stale caller content-length must never be forwarded with it
+    // (fetch recomputes it for the replayed known-length body).
+    headers.delete("content-length");
     const rewritten = new URL(
       `${GITLAB_ANTHROPIC_PROXY_BASE_URL}${url.pathname.replace(/^\/+/, "")}${url.search}`,
     );
     if (input instanceof Request) {
-      const request = new Request(rewritten, input);
-      request.headers.delete("x-api-key");
-      request.headers.delete("authorization");
-      for (const [name, value] of headers) request.headers.set(name, value);
+      // F-33: pass merged headers at construction (whole-table replacement)
+      // instead of mutating request.headers: under the fetch Headers guard
+      // for a Request, forbidden headers (content-length/authorization)
+      // cannot be deleted/overwritten via the Headers API in undici-style
+      // implementations, so a stale caller content-length carried on the
+      // cloned Request would survive. Merged headers already drop
+      // content-length/authorization/x-api-key (see mergeDuoHeaders/delete).
+      // F-33: a stream body needs duplex:"half" at every Request
+      // construction in Node/undici; without it construction throws (and
+      // with a disturbed stream the compat/strip layers below could then
+      // never read the body they must inspect). The strip fetch under
+      // compat(strippedFetch) reads this Request via clone() and replays
+      // the stripped text, so the body reaches the proxy stripped.
+      const streamBody = input.body !== null;
+      // F-32: preserve the original Request's (init-overridable) mode/
+      // credentials/cache/referrer/referrerPolicy/integrity/keepalive/signal
+      // on every reconstruction branch, and force redirect:"error" like the
+      // other credentialed shims — inheriting a follow redirect would resend
+      // the rewritten body (and duo headers) to the redirect target.
+      const preserved = {
+        method: init?.method ?? input.method,
+        mode: init?.mode ?? input.mode,
+        credentials: init?.credentials ?? input.credentials,
+        cache: init?.cache ?? input.cache,
+        referrer: init?.referrer ?? input.referrer,
+        referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy,
+        integrity: init?.integrity ?? input.integrity,
+        keepalive: init?.keepalive ?? input.keepalive,
+        signal: init?.signal ?? input.signal,
+      };
+      const initBody = init?.body;
+      let request: Request;
+      if (initBody != null) {
+        const isStream = initBody instanceof ReadableStream;
+        request = new Request(rewritten, { ...preserved, headers, body: initBody, redirect: "error", ...(isStream ? { duplex: "half" } : {}) } as RequestInit & { duplex?: string });
+      } else if (streamBody) {
+        const base = new Request(rewritten, { ...preserved, headers, body: input.body, redirect: "error", duplex: "half" } as RequestInit & { duplex?: string });
+        request = new Request(base, { headers, redirect: "error", duplex: "half" } as RequestInit & { duplex?: string });
+      } else {
+        const base = new Request(rewritten, { ...preserved, headers, redirect: "error" });
+        request = new Request(base, { headers, redirect: "error" });
+      }
       // 不透传 init：init 会覆盖已清理的 Request 头（PAT 可能被重新带上）。
       return underlying(request);
     }

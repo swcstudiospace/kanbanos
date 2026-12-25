@@ -4664,6 +4664,11 @@ const zhCN: Record<string, string> = {
   "settings.modelProvider.apiFormat.title.googleGenerateContent": "Google generateContent",
   "settings.modelProvider.apiFormat.title.gitlabDuoAgent": "GitLab Duo Agent",
   "settings.modelProvider.apiFormat.title.openaiCodexResponses": "OpenAI Codex Responses",
+  "settings.modelProvider.apiFormat.title.azureOpenaiResponses": "Azure OpenAI Responses",
+  "settings.modelProvider.apiFormat.title.ollamaChat": "Ollama chat",
+  "settings.modelProvider.apiFormat.title.googleVertex": "Google Vertex AI",
+  "settings.modelProvider.apiFormat.title.kiroApi": "Kiro API",
+  "settings.modelProvider.apiFormat.title.bedrockConverseStream": "Bedrock Converse stream",
   "settings.modelProvider.apiFormat.title.anthropicMessages": "Anthropic Messages",
   "settings.modelProvider.anthropicEndpoint": "Anthropic 接口地址",
   "settings.modelProvider.anthropicEndpointPlaceholder":

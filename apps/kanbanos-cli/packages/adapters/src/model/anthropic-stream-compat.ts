@@ -7,31 +7,92 @@ import {
 type ProviderFetch = typeof globalThis.fetch;
 
 const SSE_FRAME_SEPARATOR_PATTERN = /\r\n\r\n|\n\n|\r\r/;
+const MAX_ANTHROPIC_REQUEST_BYTES = 16 * 1024 * 1024;
+/** Bounded stream read (16MiB cap enforced during the read): returns
+ * undefined past the cap so caller forwards init unchanged, never an
+ * unbounded string. */
+async function readBoundedRequestText(stream: ReadableStream<Uint8Array> | null): Promise<string | undefined> {
+  if (stream === null) return undefined;
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_ANTHROPIC_REQUEST_BYTES) { await reader.cancel().catch(() => undefined); return undefined; }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return new TextDecoder().decode(out);
+}
 
 export function createAnthropicCompatFetch(baseFetch: ProviderFetch): ProviderFetch {
   return async (input, init) => {
-    const response = await baseFetch(input, applyAnthropicRequestBodyCompatibility(init));
+    const response = await baseFetch(input, await applyAnthropicRequestBodyCompatibility(input, init));
     return rewriteAnthropicJsonThinkingResponse(filterAnthropicStream(response));
   };
 }
 
 export const createAnthropicStreamCompatFetch = createAnthropicCompatFetch;
 
-function applyAnthropicRequestBodyCompatibility(
+async function applyAnthropicRequestBodyCompatibility(
+  input: RequestInfo | URL,
   init: RequestInit | undefined,
-): RequestInit | undefined {
-  if (typeof init?.body !== "string") return init;
+): Promise<RequestInit | undefined> {
+  // F-43: also rewrite a Request-carried string body (init without body).
+  let bodyText: string | undefined;
+  if (typeof init?.body === "string") bodyText = init.body;
+  else if (init?.body == null && input instanceof Request && input.body !== null) {
+    // F-33: bounded read (16MiB, same cap as every other body reader) —
+    // never materialize an unbounded Request body via clone().text().
+    // F-34: this rewrite is best-effort compatibility (memory-selector /
+    // mid-conversation system shape), not a security strip — the strip
+    // fetch below compat still runs on whatever is forwarded. A body past
+    // the bounded-read cap must therefore fall back to forwarding
+    // unchanged, exactly as the pre-existing string-body path did,
+    // instead of hard-failing legitimate large histories that previously
+    // succeeded. A clone/read error is different (F-32): the body is
+    // unreadable/disturbed, so forwarding `init` unchanged would send
+    // the request un-rewritten past direct compat callers that have no
+    // strip layer below — fail closed instead.
+    const ct = (init?.headers !== undefined ? new Headers(init.headers).get("content-type") : null) ?? input.headers.get("content-type") ?? "";
+    const ctBase = ct.toLowerCase().split(";")[0]?.trim() ?? "";
+    if (ctBase !== "" && !ctBase.includes("json") && !ctBase.startsWith("text/")) return init;
+    try { bodyText = await readBoundedRequestText(input.clone().body); } catch { throw new Error("Anthropic request body could not be read; refusing to forward it un-rewritten"); }
+    if (bodyText === undefined) return init;
+  }
+  if (bodyText === undefined) return init;
 
-  const body = safeParseRecord(init.body);
+  const body = safeParseRecord(bodyText);
   if (!body) return init;
   const restoredSelectorBody = restoreMemorySelectorMessageBoundaries(body);
   const restoredSystemBody = restoreMidConversationSystemStringContent(restoredSelectorBody);
   if (restoredSystemBody === body) return init;
 
-  return {
+  // Merge Request-carried headers first (init overrides), otherwise
+  // fetch(Request, init) would replace them and drop credentials.
+  // Only set headers when merging, and drop stale content-length/duplex
+  // for the rewritten body.
+  const hasRequestHeaders = input instanceof Request;
+  const next: RequestInit & { duplex?: string } = {
     ...init,
     body: JSON.stringify(restoredSystemBody),
   };
+  if (hasRequestHeaders || init.headers !== undefined) {
+    const headers = new Headers(hasRequestHeaders ? input.headers : undefined);
+    if (init.headers !== undefined) {
+      for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+    }
+    headers.delete("content-length");
+    next.headers = headers;
+  }
+  delete (next as Record<string, unknown>)["duplex"];
+  return next;
 }
 
 function restoreMemorySelectorMessageBoundaries(

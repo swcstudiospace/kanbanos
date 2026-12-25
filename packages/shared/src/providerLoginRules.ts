@@ -115,6 +115,45 @@ export const PROVIDER_LOGIN_NATIVE_CUSTOM_HOOKS: ReadonlySet<string> = new Set([
   "cloudflare-workers-ai",
 ]);
 
+/** F-34: single source of truth for known AWS regions, shared by auth login validation and the Bedrock runtime decoder so the two lists cannot drift. */
+export const KNOWN_AWS_REGIONS: ReadonlySet<string> = new Set([
+  "af-south-1",
+  "ap-east-1",
+  "ap-northeast-1",
+  "ap-northeast-2",
+  "ap-northeast-3",
+  "ap-south-1",
+  "ap-south-2",
+  "ap-southeast-1",
+  "ap-southeast-2",
+  "ap-southeast-3",
+  "ap-southeast-4",
+  "ap-southeast-5",
+  "ca-central-1",
+  "ca-west-1",
+  "cn-north-1",
+  "cn-northwest-1",
+  "eu-central-1",
+  "eu-central-2",
+  "eu-north-1",
+  "eu-south-1",
+  "eu-south-2",
+  "eu-west-1",
+  "eu-west-2",
+  "eu-west-3",
+  "il-central-1",
+  "me-central-1",
+  "me-south-1",
+  "mx-central-1",
+  "sa-east-1",
+  "us-east-1",
+  "us-east-2",
+  "us-gov-east-1",
+  "us-gov-west-1",
+  "us-west-1",
+  "us-west-2",
+]);
+
 /** 从一条 auth.login 规则里收集它引用的所有 hook 名（custom login、afterExchange、端点 url hook、authorizeUrl hook）。 */
 export function collectLoginRuleHooks(login: Readonly<Record<string, unknown>> | null): string[] {
   if (login === null) return [];
@@ -166,12 +205,29 @@ function requiredLoginRuleHooks(login: Readonly<Record<string, unknown>>): strin
  * - `hook`：其余情况（custom login、afterExchange/url hook、云凭据 env hook）。`hooks` 列出需要移植的 hook 名。
  */
 export function classifyProviderLoginRule(
-  entry: Pick<ProviderLoginRuleEntry, "login" | "envHook" | "allowsMissingApiKey">,
+  entry: Pick<ProviderLoginRuleEntry, "login" | "envHook" | "allowsMissingApiKey"> & {
+    readonly id?: string;
+  },
 ): ProviderLoginRuleClassification {
   const login = entry.login ?? {};
   const kind = asString(login.kind);
   // Bedrock Mantle: bearer token + region 的凭据录入由原生 credential-entry 流执行（非 keyless）。
   if (asString(entry.envHook) === "aws-bedrock-mantle") {
+    return { flow: "declarative", hooks: [] };
+  }
+  // Google Vertex ADC（同 oh-my-pi registry/hooks/env.ts 的 google-vertex-adc）：本机 ADC 文件路径的
+  // 凭据录入由原生 credential-entry 流执行（auth 层校验文件类型、只存路径引用），非 keyless。
+  if (asString(entry.envHook) === "google-vertex-adc") {
+    return { flow: "declarative", hooks: [] };
+  }
+  // Amazon Bedrock（omp env hook `aws-bedrock`）：IAM access key + region 的凭据录入由原生
+  // credential-entry 流执行（auth 层序列化进凭据库），非 keyless。
+  if (asString(entry.envHook) === "aws-bedrock") {
+    return { flow: "declarative", hooks: [] };
+  }
+  // Azure OpenAI：apiKey + tenantHost 的凭据录入由原生 credential-entry 流执行，
+  // 序列化 {apiKey, tenantHost} 登录绑定凭据供 azure shim 的 tenant pin 使用。
+  if (entry.id === "azure") {
     return { flow: "declarative", hooks: [] };
   }
   if (kind === "none" || entry.allowsMissingApiKey === true) {
@@ -323,6 +379,15 @@ export function declarativeProviderLoginFlow(
     return { ok: false, reason: "keyless", hooks: [], missing: [] };
   }
   if (asString(entry.envHook) === "aws-bedrock-mantle") {
+    return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
+  }
+  if (asString(entry.envHook) === "google-vertex-adc") {
+    return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
+  }
+  if (asString(entry.envHook) === "aws-bedrock") {
+    return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
+  }
+  if (entry.id === "azure") {
     return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
   }
   if (classification.flow !== "declarative" || entry.login === null) {

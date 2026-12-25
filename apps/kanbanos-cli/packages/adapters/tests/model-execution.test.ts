@@ -634,6 +634,15 @@ describe("AI SDK Provider execution", () => {
 });
 
 describe("createAnthropicCompatFetch", () => {
+  it("F-37: unreadable/disturbed Request body fails closed instead of forwarding it un-rewritten", async () => {
+    let calls = 0;
+    const fetch = createAnthropicCompatFetch(async () => { calls += 1; return sseResponse([]); });
+    const request = new Request("https://example.test/v1/messages", { method: "POST", body: JSON.stringify({ messages: [{ role: "system", content: [{ type: "text", text: "s" }] }] }) });
+    await request.text();
+    await expect(fetch(request)).rejects.toThrow(/could not be read; refusing to forward/);
+    expect(calls).toBe(0);
+  });
+
   it("rewrites provider built-in server tools into provider-executed MCP blocks", async () => {
     const fetch = createAnthropicCompatFetch(async () =>
       sseResponse([

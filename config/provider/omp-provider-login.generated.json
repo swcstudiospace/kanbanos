@@ -12,7 +12,8 @@
       "name": "Amazon Bedrock",
       "authKind": "cloud-credential",
       "login": null,
-      "envHook": "aws-bedrock"
+      "envHook": "aws-bedrock",
+      "templateIds": ["omp-amazon-bedrock"]
     },
     {
       "id": "antigravity-cli",
@@ -22,6 +23,13 @@
         "kind": "custom",
         "hook": "antigravity-cli"
       }
+    },
+    {
+      "id": "azure",
+      "name": "Azure OpenAI",
+      "authKind": "api-key",
+      "login": null,
+      "templateIds": ["omp-azure"]
     },
     {
       "id": "bedrock-mantle",
@@ -259,7 +267,8 @@
       "name": "Google Vertex AI",
       "authKind": "cloud-credential",
       "login": null,
-      "envHook": "google-vertex-adc"
+      "envHook": "google-vertex-adc",
+      "templateIds": ["omp-google-vertex"]
     },
     {
       "id": "kilo",

@@ -94,6 +94,7 @@ const MERGE_TARGETS = Object.freeze([
   "config/provider/kanbanos-builtin.json",
   "config/provider/kanbanos-builtin.test.json",
 ]);
+/** Previously committed on-disk catalog used as the emission-order oracle (see reorderStably). */
 
 /** oh-my-pi wire API -> KanbanOS ProviderApiType. Everything else is not executable by KanbanOS today. */
 const API_TYPE_BY_OMP_API = new Map([
@@ -103,6 +104,15 @@ const API_TYPE_BY_OMP_API = new Map([
   ["google-generative-ai", "google-generative-ai"],
   ["gitlab-duo-agent", "gitlab-duo-agent"],
   ["openai-codex-responses", "openai-codex-responses"],
+  // SPE-53329 U2e-1: Azure Responses 与 Ollama 兼容面已在适配器接线（specs/provider-onboarding.md）。
+  ["azure-openai-responses", "azure-openai-responses"],
+  ["ollama-chat", "ollama-chat"],
+  // SPE-53329 slice 2: Vertex（ADC bearer）与 Kiro（bearer + event-stream 翻译）已在适配器接线；
+  // kiro 在 TIER_D_PROVIDER_IDS 内（owner policy），映射只对未来解禁生效。
+  ["google-vertex", "google-vertex"],
+  ["kiro-api", "kiro-api"],
+  // SPE-53329 slice 3: Bedrock ConverseStream（SigV4）已在适配器接线；凭据录入为 IAM access key（见下）。
+  ["bedrock-converse-stream", "bedrock-converse-stream"],
 ]);
 const API_TYPE_META = Object.freeze({
   "openai-chat-completions": { suffix: "chat", label: "Chat Completions" },
@@ -111,7 +121,20 @@ const API_TYPE_META = Object.freeze({
   "google-generative-ai": { suffix: "gemini", label: "Gemini API" },
   "gitlab-duo-agent": { suffix: "agent", label: "GitLab Duo Agent" },
   "openai-codex-responses": { suffix: "codex", label: "OpenAI Codex Responses" },
+  "azure-openai-responses": { suffix: "azure", label: "Azure OpenAI Responses" },
+  "ollama-chat": { suffix: "ollama", label: "Ollama Chat" },
+  "google-vertex": { suffix: "vertex", label: "Google Vertex AI" },
+  "kiro-api": { suffix: "kiro", label: "Kiro" },
+  "bedrock-converse-stream": { suffix: "bedrock", label: "Bedrock Converse" },
 });
+/** Azure catalog 行不带可用的公开 endpoint（resource 名是运营者环境配置，见 omp resolveAzureConfig）；
+ * 模板用占位 host，用户在个人配置里把 your-resource 换成自己的 Azure resource 名后才可校验/调用。 */
+const AZURE_PLACEHOLDER_BASE_URL = "https://your-resource.openai.azure.com/openai/v1";
+/** Vertex catalog endpoint 带 {location} 模板（GOOGLE_VERTEX_BASE_URL），normalizeBaseUrl 后为 null；
+ * 模板用全球端点占位，project/location 由用户登录时录入凭据（或本机 env）给出；x-kanbanos-vertex-* headers 不被当作目的地。 */
+const VERTEX_PLACEHOLDER_BASE_URL = "https://aiplatform.googleapis.com";
+/** Kiro runtime endpoint 按 region 分 host（runtime.{region}.kiro.dev）；无 region 的模板用 us-east-1 占位，凭据里的 region 决定实际 host。 */
+const KIRO_PLACEHOLDER_BASE_URL = "https://runtime.us-east-1.kiro.dev";
 
 /**
  * oh-my-pi provider id -> KanbanOS templates that already serve it. Ids missing from the current
@@ -692,6 +715,14 @@ function declarativeLoginKind(auth) {
   if (!login && isRecord(auth?.env) && auth.env.hook === "aws-bedrock-mantle") {
     return "device-code";
   }
+  // Google Vertex ADC: 无 login 规则,凭据录入(ADC 路径引用)由原生 credential-entry 流执行,记 device-code（同 bedrock-mantle 口径）。
+  if (!login && isRecord(auth?.env) && auth.env.hook === "google-vertex-adc") {
+    return "device-code";
+  }
+  // Amazon Bedrock: 无 login 规则,凭据录入(IAM access key + region)由原生 credential-entry 流执行,记 device-code（同 bedrock-mantle 口径）。
+  if (!login && isRecord(auth?.env) && auth.env.hook === "aws-bedrock") {
+    return "device-code";
+  }
   if (!login) return undefined;
   // 原生 custom login(如 kilo 设备授权流)按 device-code 记 loginKind：用户码 + 验证 URL + 轮询。
   if (login.kind === "custom") {
@@ -866,11 +897,30 @@ function analyzeProvider({
       continue;
     }
     // bedrock-mantle 例外：凭据录入的 bearer token 走通用 openai-responses 客户端即可（oh-my-pi 同样有 bearer 分支）。
-    if (nativeAuthApis.includes(api) && providerId !== "bedrock-mantle") {
+    // amazon-bedrock 例外：凭据录入的 IAM access key 走 SigV4 ConverseStream fetch shim（见 bedrock-converse-fetch）。
+    if (
+      nativeAuthApis.includes(api) &&
+      providerId !== "bedrock-mantle" &&
+      providerId !== "amazon-bedrock"
+    ) {
       skips.nativeAuth += 1;
       continue;
     }
-    const baseUrl = normalizeBaseUrl(model.baseUrl);
+    let baseUrl = normalizeBaseUrl(model.baseUrl);
+    // ollama-chat 的 catalog endpoint 是裸 origin（如 https://ollama.com）；KanbanOS 的
+    // openai-compatible wire 在 baseUrl 后拼 /chat/completions，模板 baseUrl 必须带 /v1。
+    if (baseUrl !== null && apiType === "ollama-chat" && new URL(baseUrl).pathname === "/") {
+      baseUrl = `${baseUrl}/v1`;
+    }
+    if (baseUrl === null && apiType === "azure-openai-responses") {
+      baseUrl = AZURE_PLACEHOLDER_BASE_URL;
+    }
+    if (baseUrl === null && apiType === "google-vertex") {
+      baseUrl = VERTEX_PLACEHOLDER_BASE_URL;
+    }
+    if (baseUrl === null && apiType === "kiro-api") {
+      baseUrl = KIRO_PLACEHOLDER_BASE_URL;
+    }
     if (baseUrl === null) {
       skips.badEndpoint += 1;
       continue;
@@ -1004,7 +1054,103 @@ function collectExistingTemplates(base) {
   return { existingTemplateIds, existingEndpoints };
 }
 
-function generate(source, baseRelease) {
+/**
+ * Stable emission order for the generated arrays: entries already present in the previously
+ * committed catalog keep their relative order, so a newly imported provider appends its
+ * entries instead of shifting every following block (inserting omp-amazon-bedrock's model
+ * rules alphabetically turned a pure append into a whole-file substitution diff). Entries
+ * the oracle does not know keep the generator's deterministic order and go last.
+ */
+function reorderStably(entries, previousKeys, keyOf) {
+  if (previousKeys.length === 0) return entries;
+  const rankByKey = new Map();
+  for (const [index, key] of previousKeys.entries()) {
+    if (!rankByKey.has(key)) rankByKey.set(key, index);
+  }
+  const newRank = previousKeys.length;
+  return entries
+    .map((entry, index) => ({ entry, index, rank: rankByKey.get(keyOf(entry)) ?? newRank }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ entry }) => entry);
+}
+
+function fragmentOrderOf(fragment) {
+  const templateRuleKeys = [];
+  const templateModelRuleKeys = [];
+  if (!isRecord(fragment)) return { templateRuleKeys, templateModelRuleKeys };
+  for (const rule of Array.isArray(fragment.templateRules) ? fragment.templateRules : []) {
+    if (isRecord(rule) && typeof rule.templateId === "string") {
+      templateRuleKeys.push(rule.templateId);
+    }
+  }
+  for (const rule of Array.isArray(fragment.templateModelRules)
+    ? fragment.templateModelRules
+    : []) {
+    if (isRecord(rule) && typeof rule.templateId === "string" && typeof rule.modelId === "string") {
+      templateModelRuleKeys.push(`${rule.templateId}/${rule.modelId}`);
+    }
+  }
+  return { templateRuleKeys, templateModelRuleKeys };
+}
+
+/**
+ * Emission order oracle derived from the source-of-truth Built-in release
+ * (baseRelease, loaded by loadTargets) rather than whatever generated
+ * fragment happens to be on disk: a fresh/shallow checkout without the
+ * fragment would otherwise fall back to generator order and make
+ * --check non-reproducible depending on checkout state.
+ */
+function loadPreviousFragmentOrder(baseRelease) {
+  const config = isRecord(baseRelease) && isRecord(baseRelease.config) ? baseRelease.config : {};
+  const providerConfigRules = isRecord(config.providerConfigRules)
+    ? config.providerConfigRules
+    : {};
+  const modelConfigRules = isRecord(config.modelConfigRules) ? config.modelConfigRules : {};
+  // Canonical location in the full Built-in release is
+  // config.modelConfigRules.templateModelRules (builtinModelConfigRulesSchema,
+  // and the location mergeRelease writes). Fall back to
+  // config.providerConfigRules.templateModelRules when the canonical list is
+  // absent/empty so the previous model-rule order is never silently empty
+  // (which would make reorderStably fall back to generator order and --check
+  // depend on generator ordering rather than the committed catalog).
+  // F-40: rules present in BOTH locations with differing order is an
+  // ambiguous oracle — fail instead of silently switching source, so
+  // --check stays reproducible across the layout migration.
+  const canonicalRules = Array.isArray(modelConfigRules.templateModelRules)
+    ? modelConfigRules.templateModelRules
+    : [];
+  const legacyRules = Array.isArray(providerConfigRules.templateModelRules)
+    ? providerConfigRules.templateModelRules
+    : [];
+  if (
+    canonicalRules.length > 0 &&
+    legacyRules.length > 0 &&
+    !isDeepStrictEqual(
+      fragmentOrderOf({ templateModelRules: canonicalRules }),
+      fragmentOrderOf({ templateModelRules: legacyRules }),
+    )
+  ) {
+    throw new Error(
+      "templateModelRules present in both modelConfigRules and providerConfigRules with differing order; refusing ambiguous previous-order oracle",
+    );
+  }
+  // F-34: legacy-only layout is ambiguous (canonical list empty/absent while
+  // providerConfigRules carries the rules) — fail instead of silently
+  // switching the oracle source, so --check never depends on which location
+  // happened to be populated.
+  if (legacyRules.length > 0 && canonicalRules.length === 0) {
+    throw new Error(
+      "templateModelRules present only in providerConfigRules (canonical modelConfigRules.templateModelRules absent/empty); refusing ambiguous previous-order oracle",
+    );
+  }
+  const templateModelRules = canonicalRules;
+  return fragmentOrderOf({
+    templateRules: providerConfigRules.templateRules,
+    templateModelRules,
+  });
+}
+
+function generate(source, baseRelease, previousOrder = null) {
   const catalog = openCatalog(source.models);
   const authById = new Map(source.rules.auth.providers.map((auth) => [auth.id, auth]));
   const providerRules = isRecord(source.rules.providers) ? source.rules.providers : {};
@@ -1045,6 +1191,33 @@ function generate(source, baseRelease) {
     templateModelRules.push(...analysis.templateModelRules);
   }
 
+  const orderedTemplateRules = reorderStably(
+    templateRules,
+    previousOrder?.templateRuleKeys ?? [],
+    (rule) => rule.templateId,
+  );
+  // Group model rules by their template's rank in orderedTemplateRules (not
+  // an independent previous-order rank): a newly added template's model rules
+  // stay contiguous with / adjacent to its template rule's block instead of
+  // being appended at the end of a separately reordered array.
+  const templateRankById = new Map(
+    orderedTemplateRules.map((rule, index) => [rule.templateId, index]),
+  );
+  const previousModelRankByKey = new Map(
+    (previousOrder?.templateModelRuleKeys ?? []).map((key, index) => [key, index]),
+  );
+  const modelRankOf = (rule) =>
+    previousModelRankByKey.get(`${rule.templateId}/${rule.modelId}`) ?? Number.MAX_SAFE_INTEGER;
+  const orderedTemplateModelRules = templateModelRules
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => {
+      const byTemplate =
+        (templateRankById.get(a.entry.templateId) ?? Number.MAX_SAFE_INTEGER) -
+        (templateRankById.get(b.entry.templateId) ?? Number.MAX_SAFE_INTEGER);
+      if (byTemplate !== 0) return byTemplate;
+      return modelRankOf(a.entry) - modelRankOf(b.entry) || a.index - b.index;
+    })
+    .map(({ entry }) => entry);
   const fragment = toPlainJson({
     $comment:
       "Generated by scripts/gen-provider-catalog.mjs from oh-my-pi (MIT). Do not edit by hand; see THIRD_PARTY/oh-my-pi/NOTICE.md.",
@@ -1058,8 +1231,8 @@ function generate(source, baseRelease) {
       modelsJsonSha256: source.digests.models,
       rulesJsonSha256: source.digests.rules,
     },
-    templateRules,
-    templateModelRules,
+    templateRules: orderedTemplateRules,
+    templateModelRules: orderedTemplateModelRules,
   });
   const coverage = buildCoverage(source, results, authById);
   // providerId -> 覆盖它的 Built-in 模板 id(已生成模板或已有模板),随登录规则发布给 Personal Provider 物化。
@@ -1495,7 +1668,8 @@ async function runWrite(options) {
     );
   }
   // Coverage is decided against the production file; the test twin receives the same fragment.
-  const generated = generate(source, targets[0].json);
+  const previousOrder = loadPreviousFragmentOrder(targets[0].json);
+  const generated = generate(source, targets[0].json, previousOrder);
 
   // Validate every merged release before writing anything.
   const merges = [];
@@ -1570,7 +1744,8 @@ async function runCheck(options) {
     );
   }
   const problems = [];
-  const generated = source ? generate(source, targets[0].json) : null;
+  const previousOrder = source ? loadPreviousFragmentOrder(targets[0].json) : null;
+  const generated = source ? generate(source, targets[0].json, previousOrder) : null;
 
   const committedFragmentText = await readTextIfExists(
     resolve(repositoryRoot, OUTPUT_PATHS.fragment),

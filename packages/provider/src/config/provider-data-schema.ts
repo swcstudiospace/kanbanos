@@ -10,6 +10,16 @@ export const providerApiTypeDataSchema = z.enum([
   // 2026-12-01 新增 Google 原生协议，见 apps/kanbanos-cli/docs/design/v2/model/google-gemini-protocols.md
   "google-interactions",
   "google-generative-ai",
+  // SPE-53329 U2e-1: Azure Responses（api-key 头 + api-version，见 specs/provider-onboarding.md）与 Ollama OpenAI 兼容面。
+  "azure-openai-responses",
+  "ollama-chat",
+  // SPE-53329 slice 2: Vertex 走 google-generative-ai transport + ADC bearer（project/location/ADC 路径只取登录绑定的 materialized 凭据或本机环境变量，config headers 的 x-kanbanos-vertex-* 一律剥离、不作目的地/ADC 路径依据，见 vertex-kiro-fetch.ts），
+  // Kiro 走 bearer + event-stream 翻译（见 vertex-kiro-fetch.ts）。
+  "google-vertex",
+  "kiro-api",
+  // SPE-53329 slice 3: Bedrock 走 openai-compatible transport + SigV4 ConverseStream fetch shim
+  //（见 bedrock-converse-fetch.ts；凭据为登录录入序列化的 access key JSON，不进模板配置）。
+  "bedrock-converse-stream",
 ]);
 export const providerGroupDataSchema = z.enum([
   "standard-personal",

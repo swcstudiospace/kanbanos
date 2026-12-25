@@ -29,6 +29,11 @@ const PROVIDER_CONNECTION_API_FORMAT_PATHS: Record<ProviderApiType, string> = {
   "google-generative-ai": "/models/{model}:streamGenerateContent",
   "gitlab-duo-agent": "/v1/messages",
   "openai-codex-responses": "/responses",
+  "azure-openai-responses": "/openai/v1/responses",
+  "ollama-chat": "/api/chat",
+  "google-vertex": "/publishers/google/models/{model}:streamGenerateContent",
+  "kiro-api": "/generateAssistantResponse",
+  "bedrock-converse-stream": "/model/{modelId}/converse-stream",
 };
 
 const PROVIDER_CONNECTION_API_FORMAT_TITLE_IDS: Record<ProviderApiType, string> = {
@@ -39,6 +44,11 @@ const PROVIDER_CONNECTION_API_FORMAT_TITLE_IDS: Record<ProviderApiType, string> 
   "google-generative-ai": "settings.modelProvider.apiFormat.title.googleGenerateContent",
   "gitlab-duo-agent": "settings.modelProvider.apiFormat.title.gitlabDuoAgent",
   "openai-codex-responses": "settings.modelProvider.apiFormat.title.openaiCodexResponses",
+  "azure-openai-responses": "settings.modelProvider.apiFormat.title.azureOpenaiResponses",
+  "ollama-chat": "settings.modelProvider.apiFormat.title.ollamaChat",
+  "google-vertex": "settings.modelProvider.apiFormat.title.googleVertex",
+  "kiro-api": "settings.modelProvider.apiFormat.title.kiroApi",
+  "bedrock-converse-stream": "settings.modelProvider.apiFormat.title.bedrockConverseStream",
 };
 
 export function resolveProviderConnectionApiFormatOptions(): ProviderApiType[] {

@@ -1025,6 +1025,10 @@ importers:
   apps/kanbanos-cli/tools/typescript: {}
 
   packages/auth:
+    dependencies:
+      '@kanbanos/shared':
+        specifier: workspace:*
+        version: link:../shared
     devDependencies:
       '@types/node':
         specifier: ^25.5.0
