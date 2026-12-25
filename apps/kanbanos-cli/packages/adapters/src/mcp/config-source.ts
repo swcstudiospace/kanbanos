@@ -229,10 +229,27 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         }
         const ctor = (proto as { constructor?: unknown } | null)?.constructor;
         if (typeof ctor === "function" && /\[native code\]/.test(Function.prototype.toString.call(ctor))) return true;
-        // User class instances: detach via the cloned-prototype copy
-        // below so caller mutation of handed-out fields cannot leak
-        // into the pristine restore point (only the native/internal-
-        // slot types matched above stay by reference / cloned there).
+        // #private state (fields/methods/accessors and `#x in obj` brand
+        // checks) lives in internal slots an Object.create copy cannot
+        // carry — a detached copy would throw TypeError on any private
+        // access. Any `#name` in the constructor or prototype/own
+        // function sources keeps the instance by reference, like the
+        // native/internal-slot types above (conservative: a `#` inside a
+        // string/comment also keeps by reference, which is safe).
+        const hasPrivateRef = (fn: unknown): boolean =>
+          typeof fn === "function" && /#[A-Za-z_$][\w$]*/.test(Function.prototype.toString.call(fn));
+        const fnHasPrivateRef = (d: PropertyDescriptor | undefined): boolean =>
+          d !== undefined && (hasPrivateRef(d.get) || hasPrivateRef(d.set) || ("value" in d && hasPrivateRef(d.value)));
+        for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+          if (hasPrivateRef((p as { constructor?: unknown }).constructor)) return true;
+          for (const k of Reflect.ownKeys(p)) if (fnHasPrivateRef(Object.getOwnPropertyDescriptor(p, k))) return true;
+        }
+        for (const k of Reflect.ownKeys(value)) if (fnHasPrivateRef(Object.getOwnPropertyDescriptor(value, k))) return true;
+        // User class instances without #private state: detach via the
+        // cloned-prototype copy below so caller mutation of handed-out
+        // fields cannot leak into the pristine restore point (only the
+        // native/internal-slot and #private types matched above stay
+        // by reference / cloned there).
         return false;
       } catch { return true; }
     })();

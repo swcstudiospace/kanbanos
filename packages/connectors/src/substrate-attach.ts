@@ -34,8 +34,6 @@ export interface SubstrateMcpEntry {
   readonly bearerTokenEnvVar?: string;
 }
 
-import { isLoopbackHost } from "@kanbanos/shared/substrate-mcp-entry";
-
 /** Loopback-only guard: Substrate is attached on loopback (specs), never a remote host by default. */
 export function buildSubstrateMcpEntry(url: string, bearerTokenEnvVar?: string): SubstrateMcpEntry {
   const parsed = new URL(url);

@@ -232,7 +232,7 @@ const PHOENIX_ARGS_BEARER_PATTERN = /bearer|authorization|KANBANOS_SWARM_BEARER_
 // stop a child that itself reads files/env — it only keeps bearer/header
 // material and known secret-file flags out of world-visible listings.
 const PHOENIX_ARGS_SECRET_FLAG_MARKERS = ["bearer", "token", "auth", "header", "secret", "credential", "password"];
-function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): void {
+function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, screenMarkers = true): void {
   const bearer = bearerToken?.trim() ?? "";
   // F-6: check every encoding a caller might smuggle the bearer through — split fragments,
   // separator-stripped, percent-decoded, base64/base64url/hex, reversed. The constructor call
@@ -275,12 +275,13 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     const forms = [arg, decoded, arg.replace(/[^a-z0-9]/gi, ""), decoded.replace(/[^a-z0-9]/gi, "")];
     const compact = forms[3]!.toLowerCase();
     if (
-      PHOENIX_ARGS_BEARER_PATTERN.test(arg) ||
+      screenMarkers &&
+      (PHOENIX_ARGS_BEARER_PATTERN.test(arg) ||
       PHOENIX_ARGS_BEARER_PATTERN.test(decoded) ||
       compact.includes("bearertoken") ||
       compact.includes("authorization") ||
       compact.includes("kanbanoswarmbearertoken") ||
-      compact.includes("substratetoken")
+      compact.includes("substratetoken"))
     ) {
       reject();
     }
@@ -291,7 +292,7 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     const rawFlag = /^\s*(--[^=\s]+|-[^\s]+)/.exec(decoded)?.[1] ?? "";
     // F-30: single-dash combined flags are checked too when the flag name is
     // longer than one letter (bare -p/-h/-t stay allowed).
-    if (rawFlag.startsWith("-") && rawFlag.replace(/^-+/, "").length > 1) {
+    if (screenMarkers && rawFlag.startsWith("-") && rawFlag.replace(/^-+/, "").length > 1) {
       // F-5: split camelCase/acronym boundaries BEFORE lowercasing, then
       // lowercase before the separator split — otherwise uppercase letters
       // act as separators (or glue acronyms like APIToken into one token)
@@ -320,7 +321,7 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
       const haystacks = forms.map((f) => f.toLowerCase());
       if (lowerWindows.some((w) => haystacks.some((h) => h.includes(w)))) reject();
     }
-    if (/^[a-z0-9_-]*(bearer|token|authorization|secret|credential)[a-z0-9_-]*\s*=/i.test(decoded)) reject();
+    if (screenMarkers && /^[a-z0-9_-]*(bearer|token|authorization|secret|credential)[a-z0-9_-]*\s*=/i.test(decoded)) reject();
     for (const needle of [...fragments, ...encoded]) {
       if (needle !== "" && forms.some((form) => form.includes(needle) || form.toLowerCase().includes(needle.toLowerCase()))) {
         reject();
@@ -328,7 +329,7 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
     }
   }
   // F-10: bearer word split across argv entries (['Bear','er …']) evades per-arg checks — test joined form.
-  if (PHOENIX_ARGS_BEARER_PATTERN.test(args.join(""))) reject();
+  if (screenMarkers && PHOENIX_ARGS_BEARER_PATTERN.test(args.join(""))) reject();
   // F-7: a bearer split across argv entries (even sub-12-char chunks, with
   // separators) is still visible in listings and reassemblable by the child.
   if (bearer !== "") {
@@ -864,7 +865,8 @@ export class PhoenixSupervisor {
   async #launchOnce(port: number, bearer: BearerHandle): Promise<LaunchOutcome> {
     const header = bearer.authorizationHeader();
     assertBinaryArgsClean(this.#binaryArgs, header?.slice("Bearer ".length));
-    assertBinaryArgsClean([this.#binaryPath], header?.slice("Bearer ".length)); // F-7: full flag/fragment re-screen at launch, incl. binaryPath // F-10: re-check against the live bearer
+    // binaryPath: screen only for actual bearer material/fragments (screenMarkers=false) — marker substrings in dir/file names (…/token-server, …/auth-helper) are legitimate.
+    assertBinaryArgsClean([this.#binaryPath], header?.slice("Bearer ".length), false);
     const generation = this.#lifecycleGeneration;
     const child = spawn(this.#binaryPath, [...this.#binaryArgs], {
       env: {
@@ -1058,16 +1060,15 @@ export class PhoenixSupervisor {
         const now = procStatUncached(pid);
         if (now === null || now.state.startsWith("Z")) return false;
         if (childStartTime) return now.startTime !== "" && now.startTime === childStartTime;
-        // F-54: lazy pin on first successful stat (child just spawned).
-        childStartTime = now.startTime !== "" ? now.startTime : undefined;
-        return childStartTime !== undefined;
+        // Fail closed: no verified pin captured at spawn — never lazy-pin
+        // whatever process currently owns the pid (it may be a reuser).
+        return false;
       }
-      if (!childStartTime) {
-        const pinnedAt = procStatUncached(pid);
-        if (pinnedAt === null || pinnedAt.state.startsWith("Z") || pinnedAt.startTime === "") return false;
-        childStartTime = pinnedAt.startTime;
-        return true;
-      }
+      // Fail closed on non-Linux too: without the spawn-time pin there is
+      // no verified owner to compare against — lazy-pinning the first
+      // observed process could pin a pid reuser and approve a fresh-dial
+      // bearer send to it.
+      if (!childStartTime) return false;
       // F-4: every check re-verifies on non-Linux too — kill(pid,0) alone
       // passes zombies and just-exited/reused pids whose exit event has
       // not been processed, reopening the fresh-dial bearer-harvest race.

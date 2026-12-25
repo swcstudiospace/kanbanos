@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -439,6 +439,28 @@ describe("PhoenixSupervisor", () => {
       expect(() => new PhoenixSupervisor({ binaryPath: process.execPath, binaryArgs }), JSON.stringify(binaryArgs)).not.toThrow();
     }
   });
+
+  it("F-3 (round3): binaryPath with marker substrings (auth-helper/token-server) launches", async () => {
+    const stub = makeStub();
+    const binDir = mkdtempSync(join(tmpdir(), "auth-helper-"));
+    const binPath = join(binDir, "token-server");
+    symlinkSync(process.execPath, binPath);
+    const supervisor = new PhoenixSupervisor({
+      binaryPath: binPath,
+      binaryArgs: [stub.stubPath, "good", stub.recordPath],
+      preferredPort: await freePort(),
+      readyTimeoutMs: 2_000,
+      readyProbeIntervalMs: 25,
+      drainTimeoutMs: 500,
+      terminateGraceMs: 200,
+    });
+    try {
+      const started = await supervisor.start();
+      expect(started.phase).toBe("listening");
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
 
   it("restart after stop generates a fresh bearer and resets the launch cap", async () => {
     const stub = makeStub();
