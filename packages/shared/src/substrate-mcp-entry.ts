@@ -173,12 +173,28 @@ export interface SubstrateTokenMatchOptions {
   /** Env map the MCP client expands; a var alias whose value is the token counts. */
   readonly envVarValues?: Record<string, string | undefined>;
 }
+const tokenValuesCache = new WeakMap<object, string[]>();
+function materializeTokenValues(opts?: SubstrateTokenMatchOptions): string[] | undefined {
+  const tv = opts?.tokenValues;
+  if (!tv) return undefined;
+  if (Array.isArray(tv)) return tv;
+  if (typeof tv === "object") {
+    const hit = tokenValuesCache.get(tv);
+    if (hit !== undefined) return hit;
+    const arr = [...tv];
+    tokenValuesCache.set(tv, arr);
+    return arr;
+  }
+  return [...tv];
+}
 function tokenValueMatches(value: string, opts?: SubstrateTokenMatchOptions): boolean {
-  if (opts?.tokenValues) for (const t of opts.tokenValues) if (t && value.includes(t)) return true;
+  const tokenValues = materializeTokenValues(opts); // F-5: materialize a one-shot Iterable once (cached) — re-iterating/spreading per env entry exhausted generators (alias matches silently failed) and was quadratic
+  if (tokenValues) for (const t of tokenValues) if (t && value.includes(t)) return true;
   if (opts?.envVarValues) {
     const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const tokenSet = tokenValues ? new Set(tokenValues) : undefined;
     for (const [name, v] of Object.entries(opts.envVarValues)) {
-      if (!v || !(opts.tokenValues && [...opts.tokenValues].includes(v))) continue;
+      if (!v || !(tokenSet && tokenSet.has(v))) continue;
       // F-4: alias names match only as exact values or $NAME/${NAME}
       // expansions — never whole-identifier words in prose. Bare $NAME
       // counts at any length: the $ prefix marks an expansion the MCP
@@ -347,7 +363,7 @@ export function urlTargets7410(url: string): boolean {
     // (`::ffff:127.0.0.1:7410`, `0:0:0:0:0:ffff:7f00:1:7410`) match — the
     // port is the final `:7410` segment, still requiring a delimiter/end.
     return (
-      /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.:-]+:7410)(?:$|[\s/?#])/.test(authority) ||
+      /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.:-]+:7410)(?:$|[\s/?#"')\]])/.test(authority) ||
       /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.:-]+:7410)$/.test(authority)
     );
   }
@@ -391,9 +407,16 @@ export function urlTargetsLoopback7410(url: string): boolean {
     const authority = (afterSlashes.split("/", 1)[0] ?? "").split("@").pop() ?? "";
     // F-3: bare IPv6 hosts contain ':' — the host is everything before the
     // final `:7410` port segment, not before the first ':'.
-    const host = authority.startsWith("[")
-      ? authority.slice(0, authority.indexOf("]") + 1)
-      : (authority.split(/[\s/?#]/, 1)[0] ?? "").replace(/:7410$/, "");
+    const openIdx = authority.indexOf("[");
+    const closeIdx = openIdx >= 0 ? authority.indexOf("]", openIdx) : -1;
+    let host: string;
+    if (openIdx >= 0 && closeIdx > openIdx) {
+      host = authority.slice(openIdx, closeIdx + 1);
+    } else {
+      const bare = (authority.split(/[\s/?#]/, 1)[0] ?? "").replace(/["')\]]+$/, "");
+      const portIdx = bare.lastIndexOf(":7410");
+      host = portIdx > 0 ? bare.slice(0, portIdx) : bare;
+    }
     return isLoopbackHost(host);
   }
 }

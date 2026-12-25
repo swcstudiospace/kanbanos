@@ -473,7 +473,7 @@ export function resolveEffectiveMcpConfiguration(input: {
             if (typeof k === "string" && referencesSubstrateToken(k)) return true;
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined) return true;
-            if (!("value" in d)) { let pv: unknown; try { pv = (p as Record<PropertyKey, unknown>)[k]; } catch { continue; } if (containsTokenReference(pv, detectionSeen)) return true; continue; } // F-3: benign proto getter keeps the entry; instance-level check in scrubValue decides token/throw
+            if (!("value" in d)) { let pv: unknown; try { pv = (value as Record<PropertyKey, unknown>)[k]; } catch { continue; } if (containsTokenReference(pv, detectionSeen)) return true; continue; } // F-4: invoke the proto getter on the instance, not the prototype object — a brand/`this`-gated getter yields the token only for a real instance and read clean on the prototype receiver
             if (containsTokenReference(d.value, detectionSeen)) return true;
           }
         } finally { detectionSeen.delete(p); }
@@ -496,13 +496,14 @@ export function resolveEffectiveMcpConfiguration(input: {
       // the non-plain instance branch) yielding a token reference drops.
       const protoObj = (value as { prototype?: unknown }).prototype;
       if (protoObj !== null && typeof protoObj === "object") {
+        const instanceReceiver = Object.create(protoObj);
         for (let p: object | null = protoObj; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
           for (const k of Reflect.ownKeys(p)) {
             if (k === "constructor") continue;
             if (typeof k === "string" && referencesSubstrateToken(k)) return { keep: false, changed: true, lost: true };
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined) return { keep: false, changed: true, lost: true };
-            if (!("value" in d)) { let pv: unknown; try { pv = (p as Record<PropertyKey, unknown>)[k]; } catch { continue; } if (containsTokenReference(pv, new Set())) return { keep: false, changed: true, lost: true }; continue; } // F-3: benign proto getter keeps the callable; token-bearing drops
+            if (!("value" in d)) { let pv: unknown; try { pv = (instanceReceiver as Record<PropertyKey, unknown>)[k]; } catch { continue; } if (containsTokenReference(pv, new Set())) return { keep: false, changed: true, lost: true }; continue; } // F-4: invoke proto getters on an instance-shaped receiver (Object.create(fn.prototype)), not the prototype object — brand/`this`-gated getters yield the token only for a real instance
             // Prototype data is reachable by clients via constructed instances:
             // check it fail-closed like the non-plain instance branch, or a
             // literal/expansion token reference in fn.prototype data survives
@@ -649,7 +650,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     // F-3: evict EVERY URL-less explicit-remote survivor regardless of
     // name/token-stripping — a renamed {type:'http'} with no bearer at all
     // still defaults to port 7410 in the client (7410 squatter risk).
-    if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped) && (strippedUrl !== undefined || tokenStrippedNames.has(name) || input.substrateEnabled !== undefined)) { // F-2: URL-less explicit-remote entries are evicted only on a defined substrateEnabled path or after token stripping — on the undefined path a legitimate default/alternate-field entry is kept (no evidence the client defaults it to 7410)
+    if (stripped !== undefined && isBuiltInSubstrateMcpEntry(stripped)) { // F-2: fail closed on every path incl. substrateEnabled===undefined with no bearer stripped — a URL-less explicit-remote entry defaults to the client 7410 target (canonical predicate), so an unattested entry must never reach the MCP client
       delete configured[name];
     } else if (stripped !== undefined && tokenStrippedNames.has(name) && strippedUrl === undefined && remote) {
       delete configured[name]; // F-3: bearer-stripped URL-less explicit-remote (even with spurious command) defaults to 7410

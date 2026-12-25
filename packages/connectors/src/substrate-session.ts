@@ -1355,6 +1355,7 @@ export class SubstrateSessionRegistry {
       if (!this.#isStrictlyFreshlyVerified(record) || (proofAge !== undefined && interval > 0 && proofAge >= interval)) {
         expiryRevoked = true;
         record.verifiedAt = undefined; // F-8: clear stale proof so no gate/schedule anchors to it (prev agent/token kept in locals above)
+        record.registered = false; // F-1: expiry revocation must not leave registered=true — decide() would republish attached (registered=>attached once reachable) instead of attaching, defeating deadline eviction
         record.reachable = undefined;
         this.#transition(record); // attaching — entrypoint evicts pooled MCP entry now
       }
@@ -1379,6 +1380,7 @@ export class SubstrateSessionRegistry {
           if (this.#isStrictlyFreshlyVerified(record) && !(proofAge !== undefined && intervalMs > 0 && proofAge >= intervalMs)) return;
           expiryRevoked = true;
           record.verifiedAt = undefined; // F-8: see attempt-start expiry above
+          record.registered = false; // F-1: deadline revocation clears registered too (see attempt-start expiry)
           record.reachable = undefined;
           this.#transition(record); // attaching — entrypoint evicts pooled MCP entry now
         }, expiryDelayMs);
