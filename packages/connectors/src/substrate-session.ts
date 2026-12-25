@@ -250,9 +250,8 @@ function assertLoopbackHttpUrl(url: string): URL {
   return parsed;
 }
 
-/** F-2: the normative pin channel is named ..._FINGERPRINT, so a bare
- * 64-hex value and a `sha256:<64-hex>` hash pin must both work: bare
- * 64-hex is tried as the raw 32-byte key, and a sha256 pin binds the
+/** F-2/F-4: the normative pin channel is named ..._FINGERPRINT, so a bare
+ * 64-hex value is the raw 32-byte key ONLY, and a `sha256:<64-hex>` hash pin binds the
  * key the responder presents (its SHA-256 must equal the pin) before
  * that key's signature is trusted — trust never derives from an
  * unpinned presented key. `raw:`/`spki:`/PEM carry key material directly. */
@@ -305,7 +304,7 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // equals the pin, then verify the signature with that bound key.
   const fpTrim = fingerprint?.trim() ?? "";
   // F-2: bare 64-hex is also accepted as a hash pin (in addition to the raw-key interpretation in pinnedEd25519Key): the presented key is trusted only when its digest equals the pin.
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1] ?? (/^[0-9a-fA-F]{64}$/.test(fpTrim) ? fpTrim : undefined);
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
@@ -834,7 +833,7 @@ export class SubstrateSessionRegistry {
     }
 
     record.seenRequestIds.add(request.requestId);
-    record.pending.push(request);
+    record.pending.push(Object.freeze({ ...request }));
     return { status: "accepted", requestId: request.requestId };
   }
 

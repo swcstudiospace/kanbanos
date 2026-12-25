@@ -218,7 +218,24 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       return { value: out, nonPlain };
     }
     const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) return { value, nonPlain: true };
+    if (proto !== Object.prototype && proto !== null) {
+      if (value instanceof Date) { const out = new Date(value.getTime()); seen.set(value, { value: out, nonPlain: true }); return { value: out, nonPlain: true }; }
+      if (value instanceof RegExp) { const out = new RegExp(value.source, value.flags); out.lastIndex = value.lastIndex; seen.set(value, { value: out, nonPlain: true }); return { value: out, nonPlain: true }; }
+      if (value instanceof Map) { const out = new Map<unknown, unknown>(); const entry = { value: out as unknown, nonPlain: true }; seen.set(value, entry); for (const [k, v] of value) { try { out.set(snapshotCallerInput(k, seen).value, snapshotCallerInput(v, seen).value); } catch { /* drop entry */ } } return entry; }
+      if (value instanceof Set) { const out = new Set<unknown>(); const entry = { value: out as unknown, nonPlain: true }; seen.set(value, entry); for (const v of value) { try { out.add(snapshotCallerInput(v, seen).value); } catch { /* drop */ } } return entry; }
+      const out: Record<PropertyKey, unknown> = Object.create(proto) as Record<PropertyKey, unknown>;
+      const entry = { value: out as unknown, nonPlain: true };
+      seen.set(value, entry);
+      for (const k of Reflect.ownKeys(value)) {
+        try {
+          const desc = Object.getOwnPropertyDescriptor(value, k);
+          const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
+          const r = snapshotCallerInput(raw, seen);
+          Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+        } catch { /* accessor/throwing field dropped from snapshot */ }
+      }
+      return entry;
+    }
     const out: Record<string, unknown> = {};
     const entry = { value: out, nonPlain: false };
     seen.set(value, entry);

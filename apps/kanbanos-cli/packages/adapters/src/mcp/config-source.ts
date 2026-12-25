@@ -62,6 +62,18 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       wrapper = class extends (Base as new (...a: unknown[]) => object) {
         constructor(...args: unknown[]) { super(...args); }
       } as unknown as Record<string, unknown>;
+      seen.set(value, wrapper);
+      try {
+        const baseProto = (Base as { prototype: object }).prototype;
+        const clonedProto = cloneSnapshotWithFallback(baseProto, seen) as Record<PropertyKey, unknown>;
+        try { Object.setPrototypeOf(wrapper["prototype"] as object, Object.getPrototypeOf(baseProto)); } catch { /* keep chain */ }
+        for (const k of Reflect.ownKeys(clonedProto)) {
+          if (k === "constructor") continue;
+          const d = Object.getOwnPropertyDescriptor(clonedProto, k);
+          try { Object.defineProperty(wrapper["prototype"] as object, k, { value: d !== undefined && "value" in d ? d.value : undefined, writable: true, enumerable: d?.enumerable ?? false, configurable: true }); } catch { /* keep wrapper shape */ }
+        }
+        try { Object.defineProperty(wrapper["prototype"] as object, "constructor", { value: wrapper, writable: true, enumerable: false, configurable: true }); } catch { /* keep */ }
+      } catch { /* wrapper keeps Base prototype */ }
     } else {
       wrapper = function (this: unknown, ...args: unknown[]) { if (new.target) return Reflect.construct(src as unknown as new (...a: unknown[]) => object, args, new.target as unknown as new (...a: unknown[]) => object); return src.apply(this, args); } as unknown as Record<string, unknown>;
       try { Object.setPrototypeOf(wrapper, Object.getPrototypeOf(value)); } catch { /* keep Function.prototype */ }
@@ -266,13 +278,13 @@ function createConfigView(
   let lastLoaded: unknown;
   let lastRevision: string | undefined;
   let revisionInit = false;
-  const readRevision = (): string | undefined => {
+  const readRevision = (loadedArg?: Awaited<ReturnType<SharedConfigEntry["current"]>>): string | undefined => {
     if (!prepareRevision) return undefined;
     // F-3: pass loader-owned maps so in-place mutation under the same loaded reference changes the revision (fast path must not serve stale).
-    try { const loaded = entry.current(); return prepareRevision(loaded.configuration.servers, loaded.pluginServers, loaded.configuration.enabled); } catch { return undefined; }
+    try { const loaded = loadedArg ?? entry.current(); return prepareRevision(loaded.configuration.servers, loaded.pluginServers, loaded.configuration.enabled); } catch { return undefined; }
   };
   try { lastLoaded = entry.current(); } catch { lastLoaded = undefined; }
-  lastRevision = readRevision();
+  lastRevision = lastLoaded !== undefined ? readRevision(lastLoaded as Awaited<ReturnType<SharedConfigEntry["current"]>>) : readRevision();
   revisionInit = prepareRevision !== undefined && lastRevision !== undefined;
   let lastRawSnapshot: unknown;
   let closed = false;
@@ -364,10 +376,11 @@ function createConfigView(
     // (e.g. React useSyncExternalStore checks). A caller-mutated handed-out
     // snapshot (content key drift) falls through to the full refresh below.
     if (prepareRevision && revisionInit) {
-      const rev = readRevision();
+      let loadedNow: Awaited<ReturnType<SharedConfigEntry["current"]>> | undefined;
+      try { loadedNow = entry.current(); } catch { loadedNow = undefined; }
+      const rev = loadedNow !== undefined ? readRevision(loadedNow) : undefined;
       if (rev !== undefined && rev === lastRevision) {
-        let loadedSame = false;
-        try { loadedSame = entry.current() === lastLoaded; } catch { loadedSame = false; }
+        const loadedSame = loadedNow === lastLoaded;
         if (loadedSame) {
           let k: string | null = null;
           try { k = mcpConfigKey(current); } catch { k = null; }
@@ -574,9 +587,8 @@ function createConfigView(
     } finally {
       refreshing = false;
       if (refreshOk && refreshLoaded !== undefined) {
-        lastLoaded = refreshLoaded;
-        const rev = readRevision();
-        if (rev !== undefined) { lastRevision = rev; revisionInit = true; }
+        const rev = readRevision(refreshLoaded as Awaited<ReturnType<SharedConfigEntry["current"]>>);
+        if (rev !== undefined) { lastLoaded = refreshLoaded; lastRevision = rev; revisionInit = true; } else { revisionInit = false; }
       }
     }
     // F-4: a re-entrant refresh during snapshot() set refreshPending and its

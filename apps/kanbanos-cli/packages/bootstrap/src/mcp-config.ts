@@ -492,13 +492,25 @@ export function resolveEffectiveMcpConfiguration(input: {
           else for (const v of value) { const rv = scrubValue(v, seen, inCredentialMap); if (!rv.keep) { lostM = true; continue; } outSet.add(rv.value); }
           return { keep: true, value: value instanceof Map ? outMap : outSet, changed: true, lost: lostM };
         }
-        // Clean class/live entries stay by reference (F-1/F-2 broker
-        // handlers); a prototype accessor could yield a token on later
-        // client access through the retained prototype, so fail closed.
+        // Clean class/live entries are detached into a same-prototype copy
+        // with scrubbed own fields (never handed out by reference): post-resolve
+        // mutation of the caller's object cannot reintroduce a token bearer.
+        // A prototype accessor could yield a token on later client access, so fail closed.
         for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
           if (Reflect.ownKeys(p).some((k) => { const d = Object.getOwnPropertyDescriptor(p, k); return d !== undefined && !("value" in d); })) return { keep: false, changed: true, lost: true };
         }
-        return { keep: true, value, changed: false, lost: false };
+        const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
+        let lostC = false;
+        for (const k of Reflect.ownKeys(value)) {
+          const desc = Object.getOwnPropertyDescriptor(value, k);
+          if (desc !== undefined && !("value" in desc)) { lostC = true; continue; }
+          let val: unknown;
+          try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k]; } catch { lostC = true; continue; }
+          const r = scrubValue(val, seen, false);
+          if (!r.keep) { lostC = true; continue; }
+          try { Object.defineProperty(detached, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { lostC = true; }
+        }
+        return { keep: true, value: detached, changed: true, lost: lostC };
       }
       const out: Record<string, unknown> = {};
       let changed = false;
@@ -557,7 +569,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     // reaches the client-defaulted 7410 target) regardless of
     // substrateEnabled/token stripping — otherwise it reaches the MCP
     // client via non-entrypoint callers (substrateEnabled===undefined).
-    if (stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
+    if (stripped !== undefined && strippedUrl === undefined && remote && (input.substrateEnabled !== undefined || tokenStrippedNames.includes(name)) && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
       delete configured[name];
     }
   }

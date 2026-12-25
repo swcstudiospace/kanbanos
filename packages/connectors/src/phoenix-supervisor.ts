@@ -603,6 +603,8 @@ export class PhoenixSupervisor {
    */
   async drain(): Promise<void> {
     if (this.#phase === "absent" || this.#phase === "stopped" || this.#phase === "failed") {
+      this.#lifecycleGeneration += 1; // F-10: invalidate any scheduled/captured relaunch even on the early-return path
+      this.#stopRequested = true;
       this.#bearer.revoke();
       // F-4: toggle-off must clear a terminal failure so toggle-on (start)
       // can retry; otherwise a failed phase refuses non-retryable starts forever.
@@ -995,7 +997,9 @@ export class PhoenixSupervisor {
             const text = typeof stat.stdout === "string" ? stat.stdout.trim() : "";
             const state = text.split(/\s+/)[0] ?? "";
             if (stat.status !== 0 || state === "") return null;
-            return { state, startTime: text.slice(state.length).trim() };
+            const rawStart = text.slice(state.length).trim().replace(/\s+/g, " ");
+            const parsedStart = Date.parse(rawStart);
+            return { state, startTime: Number.isFinite(parsedStart) ? String(Math.floor(parsedStart / 1000)) : rawStart };
           } catch { return null; }
         };
         const childPid = expectedChild.pid;
