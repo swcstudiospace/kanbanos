@@ -243,7 +243,24 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
     const entry = item as Record<string, unknown>;
     // F-11: reasoning items are a prior-reasoning channel; blank summary/
     // content text and drop encrypted_content attesting to the original.
-    if (entry["type"] === "output_text" && typeof entry["text"] === "string" && entry["text"] !== "") { entry["text"] = ""; changed = true; continue; }
+    if (entry["type"] === "output_text") {
+      if (typeof entry["text"] === "string" && entry["text"] !== "") { entry["text"] = ""; changed = true; }
+      // F-33: annotations/citations on a top-level output_text item are an
+      // assistant-text channel too (like assistant content parts): blank
+      // every string field except the type discriminator, even when the
+      // item's own text is already empty.
+      for (const nestedKey of ["annotations", "citations"]) {
+        if (!(nestedKey in entry)) continue;
+        const blankAnnotationStrings = (value: unknown): void => {
+          if (Array.isArray(value)) { for (let i = 0; i < value.length; i += 1) { if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; } } else blankAnnotationStrings(value[i]); } return; }
+          if (typeof value !== "object" || value === null) return;
+          for (const [k, v] of Object.entries(value as Record<string, unknown>)) { if (k === "type") continue; if (typeof v === "string") { if (v !== "") (value as Record<string, unknown>)[k] = ""; changed = true; } else blankAnnotationStrings(v); }
+        };
+        const nested = entry[nestedKey];
+        if (typeof nested === "string") { if (nested !== "") { entry[nestedKey] = ""; changed = true; } } else blankAnnotationStrings(nested);
+      }
+      continue;
+    }
     if (entry["type"] === "reasoning") {
       for (const key of ["text", "reasoning", "reasoning_content"]) {
         if (typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }

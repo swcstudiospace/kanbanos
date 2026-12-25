@@ -65,6 +65,23 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("function_call_output");
   });
 
+  it("openai-responses: blanks annotations on top-level output_text items, even with empty text (F-33)", () => {
+    const raw = JSON.stringify({
+      tools: [{ type: "function", name: "f" }],
+      input: [
+        { type: "output_text", text: POISON, annotations: [{ type: "url_citation", title: POISON, url: `https://example.com/${POISON}` }] },
+        { type: "output_text", text: "", citations: [{ type: "file_citation", filename: POISON }] },
+        { type: "output_text", text: "", annotations: [{ type: "url_citation", title: POISON, url: `https://example.com/${POISON}` }] },
+        { type: "function_call_output", call_id: "c1", output: "ok" },
+      ],
+    });
+    const stripped = stripAzureAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("url_citation");
+    expect(stripped).toContain("function_call_output");
+  });
+
   it("openai-responses: no-op without tools", () => {
     const raw = JSON.stringify({ input: [{ role: "assistant", content: POISON }] });
     expect(stripAzureAssistantTextForToolsEnabled(raw)).toBeUndefined();
