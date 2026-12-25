@@ -454,8 +454,10 @@ export async function createAppMcpConfigurationSource(input: {
       // equal to a token) changes prepare output, so it must change the
       // revision or config-source's fast path serves the stale snapshot.
       const hostEnv = options.env ?? process.env;
-      const tokenValues = [...new Set([hostEnv["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
-      const aliasNames = tokenValues.length === 0 ? [] : [...new Set([...Object.entries(hostEnv), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && tokenValues.includes(v)).map(([k]) => k))].toSorted();
+      const substrateTokenArg = hostEnv["SUBSTRATE_TOKEN"]; // explicit substrateToken passed to resolveEffectiveMcpConfiguration by prepare — mirror its alias derivation even when env token values are otherwise empty
+      const tokenValues = [...new Set([substrateTokenArg, hostEnv["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
+      const aliasTokenValues = [...new Set([...tokenValues, ...(substrateTokenArg ? [substrateTokenArg] : [])])];
+      const aliasNames = [...new Set([...Object.entries(hostEnv), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && aliasTokenValues.includes(v)).map(([k]) => k))].toSorted();
       let nonPlainFpBudget = 8192; // bound revision fingerprinting per prepareRevision call (shared-function DAGs must not re-walk exponentially)
       const nonPlainFpBudgetError = new Error("nonPlainFp budget exceeded"); // F-2: thrown (propagated past inner catches) -> fail-closed unique revision, never a constant "#budget" that collides beyond the cutoff
       let nonPlainFpBudgetSerial = 0;

@@ -1033,7 +1033,7 @@ export class PhoenixSupervisor {
     // Fail closed until the non-Linux pin is captured.
     let procCache: { pid: number; at: number; val: { state: string; startTime: string } | null } | null = null;
     const procStatUncached = (pid: number): { state: string; startTime: string } | null => { // F-6: 250ms TTL — sync ps/powershell per check stalls the readiness loop past its deadline; the fresh-dial send still gates on proof+pid headers + direct-child handle liveness
-      if (procCache !== null && procCache.pid === pid && Date.now() - procCache.at < 250) return procCache.val;
+      // F-4: never serve the 250ms cache — a pid reused within the window after the genuine child exits would return the dead child's cached startTime and pass pidAlive's equality check for the reuser. Every pin capture / liveness check computes fresh; the cache is write-only bookkeeping.
       const compute = (): { state: string; startTime: string } | null => {
       try {
         if (process.platform === "linux") {

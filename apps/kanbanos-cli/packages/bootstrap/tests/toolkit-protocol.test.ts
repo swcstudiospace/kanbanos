@@ -383,4 +383,12 @@ describe("refreshSessionMcpTrust trusted reload (F-1)", () => {
     context.sessions.set("s1", record as never);
     await expect(server.refreshSessionMcpTrust("s1")).rejects.toThrow(/disconnect boom/);
   });
+
+  it("F-2: successful fallback disconnect with no discovered live entry is unproven — rejects instead of succeeding on the absent projection", async () => {
+    const server = new KanbanOSProtocolAgentServer({ createKanbanOSApp: vi.fn() });
+    const context = (server as unknown as { context: KanbanOSProtocolAgentServerContext }).context;
+    context.substrate = { attachStatus: () => [], hasVerifiedAttach: () => false, isReverifyInFlight: () => false } as unknown as KanbanOSProtocolAgentServerContext["substrate"];
+    context.sessions.set("s1", { app: { reloadWorkspaceMcpTrust: async () => undefined, listMcpServers: async () => ({}), disconnectMcpServer: async () => undefined } } as never);
+    await expect(server.refreshSessionMcpTrust("s1")).rejects.toThrow(/disconnect unproven/);
+  });
 });

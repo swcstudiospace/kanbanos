@@ -513,6 +513,8 @@ export class KanbanOSProtocolAgentServer {
           if (found.length > 0) { names = found; discovered = true; }
         }
       } catch (error) { /* fall back to the literal key; discovery failure itself is unproven (F-57) */ disconnectError ??= error; disconnectUnproven = true; }
+      // F-2: a successful fallback disconnect of the literal 'substrate' key does NOT prove revocation when no live entry was discovered — a renamed pooled 7410 entry may still be live under its real name (reconnect-lag projection can hide it post-reload), so keep the disconnect unproven on the revocation path.
+      if (!discovered) { disconnectError ??= new Error(`refreshSessionMcpTrust: substrate disconnect unproven (no live entry discovered) for session ${sessionId}; retry`); disconnectUnproven = true; }
       for (const name of names) {
         try {
           if (typeof record.app.disconnectMcpServer !== "function") throw new Error(`refreshSessionMcpTrust: disconnectMcpServer unavailable for session ${sessionId}`); // F-1: absent disconnect resolves undefined in boundedApp and silently proved revocation — treat as unproven (F-57)

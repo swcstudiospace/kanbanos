@@ -464,7 +464,7 @@ export function isBuiltInSubstrateMcpEntry(
   // when it targets 7410 (any host, config-level) or bears the token —
   // matching the toolkit live check, so toggle-off removal evicts it too.
   if (typeof value === "string") {
-    const s = value.replace(/ /g, "");
+    const s = value.replace(/\u0000/g, "");
     return urlTargetsBuiltIn7410(s) || isSubstrateBearerEntry(s, opts);
   }
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
@@ -518,7 +518,7 @@ export function isProvablyLiveSubstrateMcpEntry(
   // F-1 (round3): string-shaped entries count live on loopback-7410/bearer,
   // exactly as the toolkit live check treats them.
   if (typeof value === "string") {
-    const s = value.replace(/ /g, "");
+    const s = value.replace(/\u0000/g, "");
     return urlTargets7410(s) || isSubstrateBearerEntry(s, opts); // F-3: any-host 7410 may resolve to loopback — provably live for revocation, matching config-level eviction
   }
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;

@@ -424,6 +424,21 @@ function isSameSocketConnection(a: Socket | undefined, b: Socket | undefined): b
   return a === b;
 }
 
+/** F-5: the actual peer must belong to the dialled host's family — a pooled
+ *  socket reused for a fresh dial to a different loopback alias (after a
+ *  listener swap on the same port) must not receive the bearer merely
+ *  because its remotePort matches. IPv6 dials require an IPv6 peer;
+ *  127/8 dials require a 127/8 (or mapped-127) peer; localhost accepts any loopback. */
+function socketMatchesDialledHost(socket: Socket, url: URL): boolean {
+  const remote = socket.remoteAddress ?? "";
+  const host = url.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  if (!isLoopbackHost(remote)) return false;
+  if (remote.includes(":") && !remote.toLowerCase().startsWith("::ffff:")) return host.includes(":") || host === "localhost" || host.endsWith(".localhost");
+  if (host.includes(":")) return false;
+  if (/^127\./.test(host) || host === "127.0.0.1") return /^127\./.test(remote) || /^::ffff:127\./i.test(remote);
+  return true;
+}
+
 /** One HTTP round-trip on `agent`; when `expectedSocket` is set the body is only
  *  written after the assigned socket is proven identical, so a listener swap
  *  between requests fails closed before any secret leaves this process. */
@@ -477,6 +492,7 @@ function substrateHttpRoundTrip(
         res.on("end", () => {
           if (settled) return; // F-1: a fail() (cap/timeout) already rejected — never succeed after
           if (expectedSocket !== undefined && !isSameSocketConnection(socket, expectedSocket)) { fail(new SubstrateUnverifiedResponderError()); req.destroy(); return; }
+          if (socket === undefined || !socketMatchesDialledHost(socket, url) || socket.remotePort !== (url.port === "" ? 80 : Number(url.port))) { fail(new SubstrateUnverifiedResponderError()); req.destroy(); return; } // F-5: re-validate peer family/port at response end, not socket identity alone
           succeed({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8"), socket });
         });
         res.on("error", fail);
@@ -494,6 +510,7 @@ function substrateHttpRoundTrip(
         socket.destroyed ||
         req.destroyed ||
         !isLoopbackHost(socket.remoteAddress ?? "") || // F-3: isLoopbackHost("") is false so undefined fails closed
+        !socketMatchesDialledHost(socket, url) || // F-5: peer must belong to the dialled host family, not merely match the port
         socket.remotePort !== (url.port === "" ? 80 : Number(url.port)) // F-10: peer port must equal the dialled port, even with no expectedSocket
       ) {
         fail(new SubstrateUnverifiedResponderError());
@@ -1126,7 +1143,7 @@ export class SubstrateSessionRegistry {
     // mid-window (500ms) can never settle before the 1s deadline and trust
     // flap/evict-reattach churns every cycle under real timers. No grace
     // when not in flight: expiry stays strict at verifiedAt+interval.
-    const limit = interval + (record.reverifyInFlight ? SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS : 0);
+    const limit = interval; // F-6: strict expiry — no in-flight grace; a re-verify in flight does not extend trust past verifiedAt+interval (documented contract relied on by hasVerifiedAttach/steering)
     return age >= 0 && age < limit;
   }
 
@@ -1397,7 +1414,7 @@ export class SubstrateSessionRegistry {
     if (wasAttached && !expiryRevoked && record.verifiedAt !== undefined) {
       const intervalMs = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
       if (intervalMs > 0) {
-        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS - Date.now()); // F-6: deadline = interval + probe/register grace for the in-flight attempt
+        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs - Date.now()); // F-6: strict deadline at verifiedAt+interval — no in-flight grace
         record.cancelExpiry = this.#schedule(() => {
           record.cancelExpiry = undefined;
           if (stale() || record.reverifyGeneration !== generation || record.state !== "attached") return;
