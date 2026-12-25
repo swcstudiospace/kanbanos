@@ -1553,7 +1553,11 @@ export async function runKanbanOSProtocolAgent(
               // flip it back so the next publish retries; on success keep `false`
               // so publishes for the evicted session do not refresh a deleted session.
               try {
-                await withSubstrateTimeout(serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch));
+                const evicted = await withSubstrateTimeout(serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch));
+                // F-2: deferred (re-attaching) eviction ended nothing — keep the
+                // markers and mark pending so the attach's terminal publish
+                // retries refresh+eviction instead of early-returning.
+                if (evicted === false && isCurrent()) substrateEvictionPendingBySession.add(status.sessionId);
                 // Only clean markers still owned by this closure: a reused
                 // sessionId may have registered (new epoch/trusted=true) during
                 // the eviction await; deleting then would erase its markers.
@@ -1563,7 +1567,7 @@ export async function runKanbanOSProtocolAgent(
                   const owns =
                     marker === trusted &&
                     (currentEpoch === epoch || (currentEpoch === undefined && !substrateMcpEpochBySession.has(status.sessionId)));
-                  if (owns) {
+                  if (evicted !== false && owns) {
                     substrateMcpTrustedBySession.delete(status.sessionId);
                     substrateMcpEpochBySession.delete(status.sessionId);
                     substrateEvictionPendingBySession.delete(status.sessionId);
@@ -1598,7 +1602,14 @@ export async function runKanbanOSProtocolAgent(
                     if (substrateMcpEpochBySession.get(status.sessionId) !== epoch) return;
                     void (async () => {
                       try {
-                        await withSubstrateTimeout(serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch));
+                        const evicted = await withSubstrateTimeout(serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch));
+                        if (evicted === false) {
+                          // F-2: deferred while re-attaching — keep markers,
+                          // mark pending for the terminal publish, reschedule.
+                          substrateEvictionPendingBySession.add(status.sessionId);
+                          scheduleEvictRetry();
+                          return;
+                        }
                         // F-2: successful eviction already deleted this epoch via
                         // substratePort.endSession — an absent epoch is success
                         // (main-path parity), not reuse. Only a different epoch
@@ -2304,6 +2315,7 @@ export async function runKanbanOSProtocolAgent(
         // provisioning failure (assertCleared/createRealmPlugin) cannot lose
         // the audit trail. The later block is skipped when this succeeds.
         let perSessionDisableAttemptsRecorded = false;
+        const earlyRecordedPerSessionAttempts: string[] = [];
         try {
           recordProtocolRealmDisableAttempts({
             attempts: collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env),
@@ -2316,6 +2328,10 @@ export async function runKanbanOSProtocolAgent(
                 source,
                 offHonoured,
               }),
+            onRecorded: (source, id) =>
+              earlyRecordedPerSessionAttempts.push(
+                `${source}\0${normalizeConnectorDisableAttemptId(id)}`,
+              ),
           });
           perSessionDisableAttemptsRecorded = true;
         } catch (earlyError) {
@@ -2330,7 +2346,7 @@ export async function runKanbanOSProtocolAgent(
             recordProtocolRealmDisableAttemptsOnFailure({
               attempts: undefined,
               collectAttempts: () => collectMergedPerSessionDisableAttempts(telemetryEnv, appOptions.env),
-              alreadyRecorded: [],
+              alreadyRecorded: earlyRecordedPerSessionAttempts,
               offHonoured: appRealmEnvPlan?.offHonoured ?? false,
               warn: (source, offHonoured) =>
                 logger.warn("Realm connector disable attempt (no Realm plugin registered)", {

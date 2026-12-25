@@ -406,9 +406,6 @@ function ephemeralPort(): Promise<number> {
   });
 }
 
-/** Cached ps/tasklist results (1s TTL): a sync spawn per poll/send stalls the event loop. */
-const phoenixProcStatCache = new Map<number, { at: number; value: { state: string; startTime: string } | null }>();
-
 export class PhoenixSupervisor {
   readonly #binaryPath: string;
   readonly #binaryArgs: readonly string[];
@@ -1005,26 +1002,17 @@ export class PhoenixSupervisor {
             return { state, startTime: Number.isFinite(parsedStart) ? String(Math.floor(parsedStart / 1000)) : rawStart };
           } catch { return null; }
         };
-        const procStat = (pid: number): { state: string; startTime: string } | null => {
-          const now = Date.now();
-          const hit = phoenixProcStatCache.get(pid);
-          if (hit !== undefined && now - hit.at < 1_000) return hit.value;
-          const value = procStatUncached(pid);
-          if (phoenixProcStatCache.size > 64) phoenixProcStatCache.clear();
-          phoenixProcStatCache.set(pid, { at: now, value });
-          return value;
-        };
         const childPid = expectedChild.pid;
-        const childStartTime = childPid !== undefined ? procStat(childPid)?.startTime : undefined;
-        // F-7: cache the synchronous liveness result briefly so a slow
-        // `ps` cannot stall every send; the spawn is still re-checked
-        // by childStillOurs()/exit state on each call.
+        const childStartTime = childPid !== undefined ? procStatUncached(childPid)?.startTime : undefined;
+        // F-3: always read a fresh (uncached) stat — a cached alive stat
+        // within a TTL could pass after the genuine child exited and the
+        // port was taken over, harvesting the bearer on a fresh dial.
         const pidAlive = (): boolean => {
           const ok = ((): boolean => {
           const pid = expectedChild.pid;
           if (pid === undefined) return false;
           try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EPERM") return false; }
-          const now = procStat(pid);
+          const now = procStatUncached(pid);
           if (now === null || now.state.startsWith("Z")) return false;
           if (childStartTime) {
             if (now.startTime !== childStartTime) return false;

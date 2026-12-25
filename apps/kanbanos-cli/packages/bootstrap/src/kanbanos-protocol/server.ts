@@ -569,12 +569,16 @@ export class KanbanOSProtocolAgentServer {
    *  (mirrors toolkit toggle-off F-76): deregister substrate, drop the record so
    *  it cannot reach the stale 7410 entry again this boot, then close the app.
    *  Unknown sessions are a no-op — there is no live session to evict. */
-  async evictSessionForFailedMcpRevocation(sessionId: string, expectedEpoch?: number): Promise<void> {
+  /** Returns false when eviction was deferred (session re-attaching) or the
+   *  caller epoch is stale — the entrypoint must keep its trusted/epoch
+   *  markers (and pending-eviction state) so the attach's terminal publish
+   *  retries refresh+eviction instead of early-returning on absent markers. */
+  async evictSessionForFailedMcpRevocation(sessionId: string, expectedEpoch?: number): Promise<boolean> {
     const record = this.context.sessions.get(sessionId);
-    if (record === undefined) return;
+    if (record === undefined) return true;
     // F-9: a stale caller (epoch from a previous incarnation of this id) must
     // not evict the session that now owns the id.
-    if (expectedEpoch !== undefined && this.context.substrate?.substrateEpoch?.(sessionId) !== expectedEpoch) return;
+    if (expectedEpoch !== undefined && this.context.substrate?.substrateEpoch?.(sessionId) !== expectedEpoch) return false;
     // F-3: epoch alone cannot distinguish a stale eviction from a session
     // re-enabling and re-attaching (attaching publish, trusted=false, epoch
     // unchanged) — defer to the pending attach instead of ending it.
@@ -584,13 +588,13 @@ export class KanbanOSProtocolAgentServer {
         return typeof sub?.attachStatus === "function" && (sub.attachStatus(sessionId) ?? []).some((s) => s.state === "attaching");
       } catch { return false; }
     };
-    if (reattachingNow()) return;
+    if (reattachingNow()) return false;
     const epoch = this.context.substrate?.substrateEpoch?.(sessionId);
     // F-8: revocation first — deregister substrate and drop the record before
     // closing, so even a throwing close() cannot leave the stale token-bearing
     // 7410 entry reachable via the live record (or the last-good MCP snapshot
     // serving it) with no retry scheduled.
-    if (reattachingNow()) return; // F-3: re-checked synchronously before ending the session
+    if (reattachingNow()) return false; // F-3: re-checked synchronously before ending the session
     try { epoch === undefined ? this.context.substrate?.endSession?.(sessionId) : this.context.substrate?.endSession?.(sessionId, epoch); } catch { /* eviction continues */ }
     this.context.sessions.delete(sessionId);
     // F-8: abort/clear MCP-UI calls+tools keyed by sessionId (toolkit toggle-off /
@@ -652,6 +656,7 @@ export class KanbanOSProtocolAgentServer {
         if (timer !== undefined) clearTimeout(timer);
       }
     }
+    return true;
   }
 
   private messageSink?: (message: KanbanOSProtocolOutboundMessage) => void;

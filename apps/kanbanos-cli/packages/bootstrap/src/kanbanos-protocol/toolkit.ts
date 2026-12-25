@@ -160,13 +160,31 @@ function has7410OrSubstrateBearer(entry: unknown, seen = new Set<object>()): boo
   const conn = rec["connection"];
   const connRec = conn !== null && typeof conn === "object" && !Array.isArray(conn) ? (conn as Record<string, unknown>) : undefined;
   const urls = ["url", "serverUrl", "endpoint", "urlPath", "href"].flatMap((f) => [rec[f], connRec?.[f]]).filter((v): v is string => typeof v === "string" && v.trim() !== "");
+  // Mirror the canonical isLoopbackHost (substrate-mcp-entry): trailing-dot
+  // localhost and mapped-IPv6 loopbacks ([::ffff:127.0.0.1]:7410, normalized
+  // by URL to ::ffff:7f00:1) are provably live 7410 targets too.
+  const isLoopbackHostName = (rawHost: string): boolean => {
+    let h = rawHost.trim().toLowerCase();
+    if (h.startsWith("[")) h = h.slice(1, h.endsWith("]") ? -1 : undefined);
+    h = h.replace(/\.+$/, "");
+    if (h === "localhost" || h.endsWith(".localhost")) return true;
+    if (/^127\.\d+\.\d+\.\d+$/.test(h) || h === "127.1" || h === "2130706433" || h === "0x7f000001") return true;
+    if (h === "::1" || h === "0:0:0:0:0:0:0:1") return true;
+    return /^(?:0*:){5}ffff:(?:127\.0\.0\.1|7f00:0*1)$/.test(h) || /^::ffff:(?:127\.\d+\.\d+\.\d+|7f00:0*1)$/.test(h);
+  };
   const isLoopback7410 = (u: string): boolean => {
     try {
       const parsed = new URL(u);
-      if (parsed.port !== "7410") return false;
-      const h = parsed.hostname.toLowerCase();
-      return h === "localhost" || h.endsWith(".localhost") || h === "::1" || /^127\.\d+\.\d+\.\d+$/.test(h);
-    } catch { return /(?:127\.\d+\.\d+\.\d+|localhost|\[::1\]|::1):7410(?![0-9])/.test(u); }
+      return parsed.port === "7410" && isLoopbackHostName(parsed.hostname);
+    } catch {
+      const noQuery = u.split(/[?#]/, 1)[0]!;
+      const afterSlashes = noQuery.includes("//") ? noQuery.slice(noQuery.indexOf("//") + 2) : noQuery;
+      const authority = (afterSlashes.split("/", 1)[0] ?? "").split("@").pop() ?? "";
+      const hostPart = authority.split(/[\s/?#]/, 1)[0] ?? "";
+      if (!hostPart.endsWith(":7410")) return false;
+      const host = hostPart.startsWith("[") ? hostPart.slice(0, hostPart.indexOf("]") + 1) : hostPart.replace(/:7410$/, "");
+      return isLoopbackHostName(host);
+    }
   };
   if (urls.some(isLoopback7410)) return true;
   const CRED_KEY_RE = /(?:bearer|auth|token|credential|secret|api[-_]?key|password|^env$|^headers$)/i;
