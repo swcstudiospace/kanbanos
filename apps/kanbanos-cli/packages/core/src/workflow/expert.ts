@@ -1,5 +1,6 @@
 export { DEFAULT_EXPERT_WORKFLOW_STRATEGY, createExpertWorkflowDefinition } from "./definition.js";
 export { formatExpertWorkflowStatus } from "./expert/formatters.js";
+export { holdInterruptedWorkflowRuns } from "./expert/retry-state.js";
 export { ExpertWorkflowRuntime, WorkflowRuntime } from "./expert/runtime.js";
 export type {
   ExpertPhaseRunResult,

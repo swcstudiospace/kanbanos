@@ -7,7 +7,12 @@ import type {
   WorkflowRunListItem,
   WorkflowStorePort,
 } from "@kanbanos/contracts";
-import { ExpertWorkflowRuntime, DEFAULT_EXPERT_WORKFLOW_STRATEGY } from "../src/workflow/expert.js";
+import {
+  ExpertWorkflowRuntime,
+  DEFAULT_EXPERT_WORKFLOW_STRATEGY,
+  holdInterruptedWorkflowRuns,
+  type ExpertWorkflowAgentRunner,
+} from "../src/workflow/expert.js";
 
 class MemoryWorkflowStore implements WorkflowStorePort {
   artifacts = new Map<string, string>();
@@ -74,6 +79,19 @@ class MemoryWorkflowStore implements WorkflowStorePort {
   async writeSnapshot(snapshot: ExpertWorkflowRunSnapshot): Promise<void> {
     this.snapshots.set(snapshot.runId, snapshot);
   }
+}
+
+function criticRunner(phases: string[], critic: () => object): ExpertWorkflowAgentRunner {
+  return {
+    run: async (input) => {
+      phases.push(input.phase);
+      return {
+        response:
+          input.phase === "final_critic" ? JSON.stringify(critic()) : `# ${input.phase}\n\nok`,
+        sessionId: `sess-${input.phase}`,
+      };
+    },
+  };
 }
 
 describe("ExpertWorkflowRuntime", () => {
@@ -509,46 +527,127 @@ describe("ExpertWorkflowRuntime", () => {
     ).toBe(true);
   });
 
-  it("stops critic iteration when a fail verdict has no reopen proposal", async () => {
+  it.each([
+    { name: "no reopen proposal", proposals: [], criticRuns: 1 },
+    {
+      name: "no proposal that can be reopened",
+      proposals: [{ nodeId: "missing-node", reason: "unknown node" }],
+      criticRuns: 1,
+    },
+    {
+      name: "the iteration limit",
+      proposals: [{ nodeId: "phase:exec", reason: "still failing" }],
+      // Two reopenings are allowed per node, then the limit of three is spent.
+      criticRuns: 3,
+    },
+  ])("holds the run when a failing critic has $name", async ({ proposals, criticRuns }) => {
     const store = new MemoryWorkflowStore();
     const phases: string[] = [];
-    let now = 0;
+    let verdict: "pass" | "fail" = "fail";
+    const runtime = new ExpertWorkflowRuntime({
+      agentRunner: criticRunner(phases, () => ({ reopenProposals: proposals, verdict })),
+      createRunId: () => "wf_critic_hold",
+      store,
+    });
+
+    const held = await runtime.start({ cwd: "/repo", task: "ship unmet criteria" });
+
+    expect(held.status).toBe("paused");
+    expect(held.snapshot?.failure?.phase).toBe("final_critic");
+    expect(held.snapshot?.recoveryActions.map((action) => action.action)).toContain("retry");
+    expect(phases.filter((phase) => phase === "final_critic")).toHaveLength(criticRuns);
+    expect(store.artifacts.has("wf_critic_hold/report.md")).toBe(false);
+
+    // Resuming re-judges the work: the completed critic phase is not evidence.
+    verdict = "pass";
+    const resumed = await runtime.resume({ cwd: "/repo", runId: "wf_critic_hold" });
+
+    expect(resumed.status).toBe("completed");
+    expect(resumed.snapshot?.failure).toBeUndefined();
+  });
+
+  it("keeps the critic iteration budget across an interrupted run", async () => {
+    const store = new MemoryWorkflowStore();
+    const phases: string[] = [];
+    let interrupted: ExpertWorkflowRunSnapshot | undefined;
+    const runtime = new ExpertWorkflowRuntime({
+      agentRunner: criticRunner(phases, () => ({
+        reopenProposals: [{ nodeId: "phase:exec", reason: "rework" }],
+        verdict: "fail",
+      })),
+      createRunId: () => "wf_interrupted",
+      onWorkflowEvent: (event) => {
+        if (event.type === "node_reopened") {
+          interrupted ??= store.snapshots.get(event.runId);
+        }
+      },
+      store,
+    });
+    await runtime.start({ cwd: "/repo", sessionId: "sess-owner", task: "rework" });
+    // Restore what was on disk after the first verdict, as if the process died there.
+    await store.writeSnapshot(interrupted!);
+
+    await expect(
+      holdInterruptedWorkflowRuns({ cwd: "/repo", sessionId: "sess-other", store }),
+    ).resolves.toEqual([]);
+    await expect(
+      holdInterruptedWorkflowRuns({ cwd: "/repo", sessionId: "sess-owner", store }),
+    ).resolves.toEqual(["wf_interrupted"]);
+    expect(store.snapshots.get("wf_interrupted")?.status).toBe("paused");
+
+    store.events.length = 0;
+    await runtime.resume({ cwd: "/repo", runId: "wf_interrupted" });
+
+    expect(store.events.find((event) => event.type === "critic_started")?.payload).toEqual({
+      iteration: 2,
+    });
+  });
+
+  it("resumes an interrupted run with its persisted node error streak", async () => {
+    const store = new MemoryWorkflowStore();
+    const phases: string[] = [];
+    let failExec = true;
     const runtime = new ExpertWorkflowRuntime({
       agentRunner: {
         run: async (input) => {
           phases.push(input.phase);
-          if (input.phase === "final_critic") {
-            return {
-              response: JSON.stringify({
-                acceptanceGaps: ["manual review still needed"],
-                reasoning: "cannot map issue to a node",
-                reopenProposals: [],
-                verdict: "fail",
-              }),
-              sessionId: "sess-final-critic",
-            };
-          }
+          if (input.phase === "exec" && failExec) throw new Error("node failed");
           return {
-            response: `# ${input.phase}\n\nok`,
+            response:
+              input.phase === "final_critic"
+                ? JSON.stringify({ verdict: "pass" })
+                : `# ${input.phase}`,
             sessionId: `sess-${input.phase}`,
           };
         },
       },
-      createRunId: () => "wf_empty_fail",
-      now: () => new Date(1_700_000_000_000 + now++),
+      createRunId: () => "wf_streak",
       store,
     });
-
-    const result = await runtime.start({
-      cwd: "/repo",
-      task: "ship empty critic fail",
+    const held = await runtime.start({ cwd: "/repo", task: "flaky node" });
+    expect(held.status).toBe("paused");
+    failExec = false;
+    await store.writeSnapshot({
+      ...held.snapshot!,
+      errorStreaks: { exec: 3 },
+      graph: {
+        ...held.snapshot!.graph,
+        nodes: held.snapshot!.graph.nodes.map((node) =>
+          node.id === "phase:exec" ? { ...node, status: "pending" } : node,
+        ),
+      },
+      status: "paused",
     });
+    phases.length = 0;
 
-    expect(result.status).toBe("completed");
-    expect(phases.filter((phase) => phase === "exec")).toHaveLength(1);
-    expect(phases.filter((phase) => phase === "final_critic")).toHaveLength(1);
-    expect(store.events.map((event) => event.type)).toContain("critic_failed");
-    expect(store.events.map((event) => event.type)).not.toContain("node_reopened");
+    const thresholdHold = await runtime.resume({ cwd: "/repo", runId: "wf_streak" });
+
+    expect(thresholdHold.status).toBe("paused");
+    expect(phases).not.toContain("exec");
+
+    const completed = await runtime.resume({ cwd: "/repo", runId: "wf_streak" });
+
+    expect(completed.status).toBe("completed");
   });
 
   it("pauses failed child sessions and retries with a new linked session", async () => {
