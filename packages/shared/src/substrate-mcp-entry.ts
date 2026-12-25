@@ -237,13 +237,18 @@ function isSubstrateBearer(
   entry: Record<string, unknown>,
   opts?: SubstrateTokenMatchOptions,
 ): boolean {
-  const bearer = entry["bearerTokenEnvVar"];
-  if (typeof bearer === "string" && bearer.trim().toUpperCase() === SUBSTRATE_TOKEN_ENV_VAR_NAME)
+  // F-3: read via the no-invoke descriptor walk (readField), never directly —
+  // a flipping accessor could return a clean value on this read and
+  // SUBSTRATE_TOKEN on the later client read of the by-reference entry.
+  // An accessor here fail-closes (true), matching the visit walk below.
+  const bearerRead = readField(entry, "bearerTokenEnvVar");
+  if (bearerRead.threw) return true;
+  const bearerRef = bearerRead.value;
+  if (typeof bearerRef === "string" && bearerRef.trim().toUpperCase() === SUBSTRATE_TOKEN_ENV_VAR_NAME)
     return true;
   // F-82: by value, not header name — any header referencing SUBSTRATE_TOKEN
   // (Authorization/Proxy-Authorization/X-Api-Key/...) counts, as does any
   // bearerTokenEnvVar referencing it (not only the exact name).
-  const bearerRef = entry["bearerTokenEnvVar"];
   if (
     typeof bearerRef === "string" &&
     (/substrate_token/i.test(bearerRef) || tokenValueMatches(bearerRef, opts))

@@ -1625,6 +1625,12 @@ export async function runKanbanOSProtocolAgent(
                       try {
                         const evicted = await withSubstrateTimeout(serverForCleanup?.evictSessionForFailedMcpRevocation(status.sessionId, epoch));
                         if (evicted === false) {
+                          // F-4: re-check the epoch after the await (main-path
+                          // parity) — if the sessionId was re-attached during
+                          // eviction, the stale timer must neither mark the
+                          // new incarnation pending nor reschedule over (and
+                          // clear) its retry timer.
+                          if (!isCurrent()) return;
                           // F-2: deferred while re-attaching — keep markers,
                           // mark pending for the terminal publish, reschedule.
                           substrateEvictionPendingBySession.add(status.sessionId);

@@ -46,6 +46,7 @@ export interface McpConfigurationSourceOptions extends McpConfigurationLoaderOpt
  * builtins structuredClone handles (Date/Map/...) are cloned directly — so
  * caller mutation of a handed-out handler cannot leak into the pristine
  * clone, and a pristine clone always exists for such snapshots. */
+const sealedSnapshotProxies = new WeakSet<object>(); // F-2: sealed prototype proxies created below; chain walks must stop at them instead of following getPrototypeOf back to the live prototype
 function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknown>()): unknown {
   if (typeof value === "function") {
     const hitFn = seen.get(value);
@@ -76,7 +77,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // F-3: shadow EVERY prototype-chain level (closest wins) so later
         // mutation of a grandparent prototype cannot leak into the pristine
         // clone through wrapper.prototype's Base chain.
-        for (let p: object | null = baseProto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+        for (let p: object | null = baseProto; p !== null && p !== Object.prototype; p = sealedSnapshotProxies.has(p) ? null : Object.getPrototypeOf(p)) { // F-2: stop at an already-sealed proxy — following its getPrototypeOf trap to the live Base.prototype would copy post-clone additions (addedLater) as own shadows
           for (const k of Reflect.ownKeys(p)) {
             if (k === "constructor") continue;
             if (Object.getOwnPropertyDescriptor(wrapper["prototype"] as object, k) !== undefined) continue;
@@ -98,7 +99,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           // Class `prototype` is non-writable/non-configurable, so wrapper.prototype cannot be reassigned to the sealed proxy. Instead reparent the shadowed liveProto onto a sealing proxy over the Base chain: lookups falling through liveProto hit the proxy [[Get]], which exposes only clone-time chain keys (plus Object.prototype), while getPrototypeOf still reports baseProto so `instanceof Base` holds.
           const liveProto = wrapper["prototype"] as object;
           const snapshotKeys = new Set<PropertyKey>(Reflect.ownKeys(liveProto));
-          for (let p: object | null = baseProto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Reflect.ownKeys(p)) snapshotKeys.add(k);
+          for (let p: object | null = baseProto; p !== null && p !== Object.prototype; p = sealedSnapshotProxies.has(p) ? null : Object.getPrototypeOf(p)) for (const k of Reflect.ownKeys(p)) snapshotKeys.add(k); // F-2: stop at sealed proxy (snapshot keys only)
           const objectKeys = new Set<PropertyKey>(Reflect.ownKeys(Object.prototype));
           for (const k of objectKeys) snapshotKeys.add(k); // enumeration must agree with has/get for Object.prototype members (toString etc.)
           // F-2: capture clone-time descriptors so ownKeys/getOwnPropertyDescriptor
@@ -131,6 +132,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
             getOwnPropertyDescriptor(_t, k) { const d = snapshotDescriptors.get(k); return d !== undefined ? { ...d } : undefined; }, // F-2: clone-time descriptors only
             getPrototypeOf(_t) { return baseProto; },
           });
+          sealedSnapshotProxies.add(sealedChain); // F-2: re-clones of this wrapper must stop chain walks at the seal
           Object.setPrototypeOf(liveProto, sealedChain);
         } catch { /* keep Base prototype */ }
         // F-4/F-6: do NOT sever wrapper.prototype to Object.prototype — that
@@ -183,6 +185,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
               getOwnPropertyDescriptor(t, k) { return Reflect.getOwnPropertyDescriptor(t, k) ?? (objectKeys.has(k) ? Object.getOwnPropertyDescriptor(Object.prototype, k) : undefined); },
               getPrototypeOf(_t) { return protoDesc.value as object; },
             });
+            sealedSnapshotProxies.add(wrapper["prototype"] as object); // F-2: mark sealed so re-clone chain walks stop here
           }
         } catch { /* functions without writable prototype */ }
       }
@@ -353,6 +356,32 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // reset it to constructor-initial values (and run constructor side
       // effects). Keep such instances by reference so private state captured
       // at snapshot time is the state restored; never construct a fresh one.
+      // F-1: a by-reference return aliases the handed-out instance, so caller
+      // mutation (e.g. handler.mode = "mutated") leaks into every restored
+      // snapshot and syncFingerprint then legitimizes it. For user classes
+      // (#private state, non-native ctor) construct a fresh instance instead:
+      // its #private brands/slots are constructor-initialized, and cloned
+      // snapshot-time own fields below overwrite public state with the
+      // pristine values. Native/internal-slot types (Promise/WeakMap/…)
+      // cannot be soundly reconstructed and keep the by-reference fallback.
+      try {
+        const ctor = (proto as { constructor?: unknown } | null)?.constructor;
+        if (typeof ctor === "function" && !/\[native code\]/.test(Function.prototype.toString.call(ctor)) && !(value instanceof Promise) && !(value instanceof WeakMap) && !(value instanceof WeakSet)) {
+          const fresh = Reflect.construct(ctor as new (...a: unknown[]) => object, []);
+          if (fresh !== null && typeof fresh === "object") {
+            seen.set(value, fresh);
+            for (const k of Reflect.ownKeys(value)) {
+              const desc = Object.getOwnPropertyDescriptor(value, k);
+              try {
+                if (desc !== undefined && !("value" in desc)) { Object.defineProperty(fresh, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
+                const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
+                Object.defineProperty(fresh, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+              } catch { /* keep constructor-initial field */ }
+            }
+            return fresh;
+          }
+        }
+      } catch { /* constructor needs args / side effects failed — fall through to by-reference */ }
       seen.set(value, value);
       return value;
     }
