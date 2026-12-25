@@ -105,14 +105,14 @@ describe("Windows shell command quoting", () => {
     // A %20 opener paired with a non-encoding closer still rejects, as
     // does the all-digit %200%.
     expect(() => quoteArgsForWindowsShell(["%20a%"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["%20evil%20"])).toThrow(); // F-19
+    // F-14 (review): two %HH escapes (%20 + "evil" + %20) pass under the
+    // same carve-out as a%20b%20c below — both delimiters open a %HH escape.
+    expect(quoteArgsForWindowsShell(["%20evil%20"])).toEqual(["%20evil%20"]); // F-19/F-14
     expect(() => quoteArgsForWindowsShell(["%200%"])).toThrow();
-    // F-12: ONE contract (see hasWindowsShellExpansion) — digit-start joined
-    // inner "12 " is a benign literal like %20 escapes and passes; the
-    // all-digit paired form %12% itself still rejects below.
-    // F-15: %12 is a %-encoding (digit+digit), not a positional — passes.
-    expect(quoteArgsForWindowsShell(["%12", "%"])).toEqual(["%12", "%"]);
-    // F-14 (review): joined '%12 %' digit-start inner rejects (%2 expands on batch path).
+    // F-13 (review): ONE contract — quoteArgsForWindowsShell runs the same
+    // joined-line check as assertNoJoinedWindowsShellExpansion, so '%12 %'
+    // (digit-start inner, closer opens no %HH escape) rejects in both.
+    expect(() => quoteArgsForWindowsShell(["%12", "%"])).toThrow();
     expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     // F-11 (review): multi-digit positional paired forms reject like %1foo%/%12%.
@@ -1463,15 +1463,24 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     expect(fallbackWindowsCscPath({}, (p: string) => p, "C:\\portable\\node.exe")).toBeNull();
     expect(fallbackWindowsCscPath({ SystemDrive: "D:" }, (p: string) => p, "C:\\portable\\node.exe")).toBeNull();
     expect(fallbackWindowsCscPath({}, null as never, "C:\\portable\\node.exe")).toBeNull();
-    // F-13 (review): exercised on every platform incl. win32 — the helper
-    // is pure (injected resolver), host realpath of C:\... never runs here.
-    expect(
-      fallbackWindowsCscPath(
+    // F-15 (review): NOT pure on win32 — isTrustedWindowsCscCandidate lstats
+    // the real filesystem there and fails closed when csc.exe is absent, so
+    // the identity-resolver result is host-dependent on win32. Assert the
+    // canonical path only off-win32; on win32 accept null or the canonical
+    // path (never a different path).
+    {
+      const fallback = fallbackWindowsCscPath(
         { SystemRoot: "C:\\Windows", SystemDrive: "C:" },
         (p: string) => p,
         "C:\\portable\\node.exe",
-      ),
-    ).toBe("c:\\windows\\microsoft.net\\framework64\\v4.0.30319\\csc.exe");
+      );
+      const canonical = "c:\\windows\\microsoft.net\\framework64\\v4.0.30319\\csc.exe";
+      if (process.platform === "win32") {
+        expect([null, canonical]).toContain(fallback);
+      } else {
+        expect(fallback).toBe(canonical);
+      }
+    }
     // F-13/F-14 (review round): bare generic trailing-dot resolves like its normalized bare spelling.
     // F-13 (round-2): trailing-dot bare .exe now throws without a trusted candidate.
     expect(() => resolveWindowsShellSpawn("git.exe.", { env: {} })).toThrow(/refusing/);

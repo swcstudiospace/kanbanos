@@ -104,8 +104,14 @@ const cscCandidates = trustedWindowsRoot
       .map((candidate) => isTrustedCscCandidate(candidate))
       .filter(Boolean)
   : []; // F-13: no corroborated root trusts no fixed C: candidate
-const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
 const envNamedCsc = isTrustedCscCandidate(process.env.KANBANOS_CSC_PATH);
+// F-16 (review): arm64 requires the env-named candidate (gate below), so
+// select it preferentially — the well-known-first order above would pick a
+// Framework64 csc that also exists and spuriously fail the arm64 gate even
+// though the env-named candidate passed vetting. x64 keeps well-known-first.
+const cscPath =
+  (targetArch === "arm64" ? envNamedCsc : undefined) ??
+  cscCandidates.find((candidate) => existsSync(candidate));
 if (envNamedCsc && cscPath && cscPath !== envNamedCsc) console.warn(`[browser-import-helper] KANBANOS_CSC_PATH=${envNamedCsc} differs from selected csc ${cscPath}; using well-known candidate (set arch/arm64 env to require the env-named csc)`);
 if (targetArch === "arm64" && (!envNamedCsc || !cscPath || cscPath !== envNamedCsc)) {
   throw new Error(
