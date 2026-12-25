@@ -846,8 +846,6 @@ function mapPersonalProviderKind(provider: ProviderConfig): E2EProviderKind {
   switch (provider.api?.type) {
     case "anthropic-messages":
     case "gitlab-duo-agent":
-    case "kiro-api":
-    case "bedrock-converse-stream":
       return "anthropic";
     case "openai-responses":
     case "openai-codex-responses":
@@ -859,6 +857,8 @@ function mapPersonalProviderKind(provider: ProviderConfig): E2EProviderKind {
       return "google";
     case "openai-chat-completions":
     case "ollama-chat":
+    case "kiro-api":
+    case "bedrock-converse-stream":
     case null:
     case undefined:
       return "openai-compatible";
