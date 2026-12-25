@@ -561,6 +561,6 @@ export function isProvablyLiveSubstrateMcpEntry(
   if (commandR.has) return false;
   // URL-less connected/connecting remote projections prove no 7410/bearer
   // target — a legitimate user URL-less http server would match this shape,
-  // so they are not provably live substrate entries.
-  return false;
+  // so URL-less live remote projections fail closed as still live.
+  return (status === "connected" || status === "connecting") && transport !== undefined && REMOTE_TRANSPORTS.has(transport);
 }

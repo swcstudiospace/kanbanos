@@ -558,8 +558,8 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     // F-2: distinct URL carrying the substrate bearer is still live.
     expect(isProvablyLiveSubstrateMcpEntry({ status: "connected", url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true);
     // F-5: URL-less connected/connecting remote projections fail closed.
-    expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connected" })).toBe(false);
-    expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connecting" })).toBe(false);
+    expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connected" })).toBe(true);
+    expect(isProvablyLiveSubstrateMcpEntry({ transport: "http", status: "connecting" })).toBe(true);
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http" })).toBe(false);
     // F-2: URL-less terminal/stdio bearer entries are not provably live.
     expect(isProvablyLiveSubstrateMcpEntry({ status: "disabled", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(false);

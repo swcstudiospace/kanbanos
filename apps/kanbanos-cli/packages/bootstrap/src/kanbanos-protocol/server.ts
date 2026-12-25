@@ -448,7 +448,7 @@ export class KanbanOSProtocolAgentServer {
       if (typeof record.app.listMcpServers !== "function") {
         throw new Error(`refreshSessionMcpTrust: listMcpServers unavailable; cannot verify substrate enrollment for session ${sessionId}`);
       }
-      const liveNow = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
+      let liveNow = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
       assertCurrent();
       if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
       // F-2(rev): trusted verification counts only provable 7410/bearer

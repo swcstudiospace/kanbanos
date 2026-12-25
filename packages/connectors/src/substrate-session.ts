@@ -1154,8 +1154,7 @@ export class SubstrateSessionRegistry {
     // mid-window (500ms) can never settle before the 1s deadline and trust
     // flap/evict-reattach churns every cycle under real timers. No grace
     // when not in flight: expiry stays strict at verifiedAt+interval.
-    const limit = interval + (record.reverifyInFlight ? SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS : 0); // in-flight re-verify gets probe+register timeouts of grace so a routine attempt starting mid-window can settle before expiry
-    return age >= 0 && age < limit;
+    return age >= 0 && age < interval;
   }
 
   /** F-5/F-16: re-verify starts mid-window, anchored to verifiedAt, not to
@@ -1408,7 +1407,7 @@ export class SubstrateSessionRegistry {
       // strict gate still admits. reachable=undefined decides `attaching`.
       const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
       const proofAge = record.verifiedAt === undefined ? undefined : Date.now() - record.verifiedAt;
-      if (!this.#isStrictlyFreshlyVerified(record) || (proofAge !== undefined && interval > 0 && proofAge >= interval + (wasAttached ? SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS : 0))) { // F-6: expiry at verifiedAt+interval+grace while this attempt is in flight
+      if (!this.#isStrictlyFreshlyVerified(record) || (proofAge !== undefined && interval > 0 && proofAge >= interval)) {
         expiryRevoked = true;
         record.verifiedAt = undefined; // F-8: clear stale proof so no gate/schedule anchors to it (prev agent/token kept in locals above)
         record.registered = false; // F-1: expiry revocation must not leave registered=true — decide() would republish attached (registered=>attached once reachable) instead of attaching, defeating deadline eviction
@@ -1425,7 +1424,7 @@ export class SubstrateSessionRegistry {
     if (wasAttached && !expiryRevoked && record.verifiedAt !== undefined) {
       const intervalMs = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
       if (intervalMs > 0) {
-        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS - Date.now()); // deadline includes probe+register grace for the in-flight attempt
+        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs - Date.now());
         record.cancelExpiry = this.#schedule(() => {
           record.cancelExpiry = undefined;
           if (stale() || record.reverifyGeneration !== generation || record.state !== "attached") return;
@@ -1433,7 +1432,7 @@ export class SubstrateSessionRegistry {
           // verifiedAt+interval must publish, not return on the gate's
           // `age <= interval` admission and strand the stale entry.
           const proofAge = record.verifiedAt === undefined ? undefined : Date.now() - record.verifiedAt;
-          if (this.#isStrictlyFreshlyVerified(record) && !(proofAge !== undefined && intervalMs > 0 && proofAge >= intervalMs + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS)) return;
+          if (this.#isStrictlyFreshlyVerified(record) && !(proofAge !== undefined && intervalMs > 0 && proofAge >= intervalMs)) return;
           expiryRevoked = true;
           record.verifiedAt = undefined; // F-8: see attempt-start expiry above
           record.registered = false; // F-1: deadline revocation clears registered too (see attempt-start expiry)
