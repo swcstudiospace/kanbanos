@@ -7,7 +7,9 @@ import type { AgentRuntimeConfig } from "@kanbanos/core";
 import type { Logger, PluginLoadOutcome } from "@kanbanos/contracts";
 import { createConfig } from "@kanbanos/adapters/config";
 import { createMcpConfigSourceRegistry } from "@kanbanos/adapters/mcp";
+import { NODE_REPL_BROWSER_BROKER_SOCKET_ENV, NODE_REPL_BROWSER_BROKER_TOKEN_ENV } from "@kanbanos/shared";
 import { createAppMcpConfigurationSource } from "../src/app/dynamic-mcp-config.js";
+import type { NodeReplBrowserBroker } from "../src/app/node-repl-browser-broker.js";
 import { resolveStartupPlugins } from "../src/app/startup-marks.js";
 import { resolveEffectiveMcpConfiguration } from "../src/mcp-config.js";
 import { resolveAppRuntimeConfig } from "../src/app/runtime-config.js";
@@ -847,4 +849,38 @@ it("F-2: DAG shared branches are re-checked (plain shared cloned, shared class k
   const nonPlain = resolveEffectiveMcpConfiguration({ enabled: true, servers: { custom: nonPlainEntry } });
   expect(nonPlain.configuredServers.custom).toBe(nonPlainEntry);
   expect((nonPlain.configuredServers.custom as unknown as { b: Handler }).b).toBe(sharedClass);
+});
+
+it("F-1: broker appearing/replaced/removed after first prepare invalidates the revision fast path", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-node-repl-broker-"));
+  const user = join(root, "user.json");
+  await writeFile(user, JSON.stringify({ mcp: { servers: {} } }));
+  const fakeBroker = (socketPath: string, token: string): NodeReplBrowserBroker => ({ socketPath, token, ready: Promise.resolve(), close: async () => undefined });
+  let broker: NodeReplBrowserBroker | undefined;
+  const source = await createAppMcpConfigurationSource({
+    options: { pluginStorageRoot: join(root, "plugins") },
+    configResult: { sources: { user: { path: user } } } as ConfigResult,
+    runtimeFeatures: {} as AgentRuntimeConfig["runtimeFeatures"],
+    pluginOutcome: { plugins: [] } as unknown as PluginLoadOutcome,
+    builtInMcpServers: { node_repl: { type: "stdio" as const, command: "node_repl" } },
+    cliStorageRoot: root,
+    workingDirectory: root,
+    getNodeReplBrowserBroker: () => broker,
+    logger: { warn: vi.fn(), debug: vi.fn() } as unknown as Logger,
+  });
+  const envOf = () => (source!.getSnapshot().servers.node_repl as unknown as { env?: Record<string, string> }).env;
+  try {
+    expect(envOf()?.[NODE_REPL_BROWSER_BROKER_SOCKET_ENV]).toBeUndefined();
+    broker = fakeBroker("/tmp/broker1.sock", "tok1");
+    expect(envOf()).toMatchObject({ [NODE_REPL_BROWSER_BROKER_SOCKET_ENV]: "/tmp/broker1.sock", [NODE_REPL_BROWSER_BROKER_TOKEN_ENV]: "tok1" });
+    broker = fakeBroker("/tmp/broker2.sock", "tok2");
+    expect(envOf()).toMatchObject({ [NODE_REPL_BROWSER_BROKER_SOCKET_ENV]: "/tmp/broker2.sock", [NODE_REPL_BROWSER_BROKER_TOKEN_ENV]: "tok2" });
+    broker.token = "tok3";
+    expect(envOf()?.[NODE_REPL_BROWSER_BROKER_TOKEN_ENV]).toBe("tok3");
+    broker = undefined;
+    expect(envOf()?.[NODE_REPL_BROWSER_BROKER_SOCKET_ENV]).toBeUndefined();
+  } finally {
+    source?.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

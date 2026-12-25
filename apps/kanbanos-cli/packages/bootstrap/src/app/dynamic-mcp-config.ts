@@ -510,7 +510,17 @@ export async function createAppMcpConfigurationSource(input: {
         try { key = mcpConfigKey(snap.value); } catch { return createHash("sha256").update(`unkeyable|${String(snap.value)}`).digest("hex"); }
         return createHash("sha256").update(key).digest("hex");
       };
-      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), aliasNames, revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers), enabled ?? null, revOf(servers, servers), revOf(pluginServers, pluginServers)]); // F-7: hashed token values only; F-3/F-5: loader-owned maps by their own identity
+      // F-1: prepare injects the node_repl broker (socketPath/token) from
+      // input.getNodeReplBrowserBroker() on every call, so the revision
+      // must read it too — otherwise the config-source fast path serves
+      // the pre-broker snapshot after the broker appears/is replaced.
+      // Fingerprint (socketPath/token + handler identities, so in-place
+      // mutation also invalidates) is hashed, never embedding the raw
+      // token; a throwing getter propagates so readRevision fails closed
+      // (no fast path) instead of serving a stale snapshot.
+      const broker = input.getNodeReplBrowserBroker?.();
+      const brokerRevision = broker ? createHash("sha256").update(nonPlainFp(broker)).digest("hex") : null;
+      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), aliasNames, revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers), enabled ?? null, revOf(servers, servers), revOf(pluginServers, pluginServers), brokerRevision]); // F-7: hashed token values only; F-3/F-5: loader-owned maps by their own identity
     },
   };
   // 同一进程内输入相同的会话共用一组 watcher 与读盘结果；prepare 仍按会话执行。
