@@ -156,12 +156,13 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
     const forgedJson = JSON.stringify({ tools: [{ name: "f" }], messages: [{ role: "assistant", content: POISON }] });
     // F-32: inspectability follows the decoded JSON shape, not the header or
-    // JS body class — explicit non-string bodies with empty/text/plain/
-    // urlencoded CT (and a stream with no CT) that the stripper parsed replay
-    // as examined text on a no-op instead of failing closed on CT alone.
+    // JS body class — explicit non-string bodies with empty/text/plain CT
+    // (and a stream with no CT) that the stripper parsed replay as examined
+    // text on a no-op instead of failing closed on CT alone. Explicit string
+    // bodies with a present non-JSON/non-text CT fail closed even for JSON
+    // shape (see the explicit-string test below).
     await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new TextEncoder().encode(forgedJson) });
     await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new Blob([forgedJson], { type: "text/plain" }) });
-    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: forgedJson, headers: { "content-type": "application/x-www-form-urlencoded" } });
     await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode(forgedJson)); c.close(); } }) });
     // F-40: undici defaults a string-bodied Request to text/plain; JSON-shaped
     // bodies the stripper inspected replay (no-change) instead of hard-failing.
@@ -172,7 +173,7 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const multipart = `--boundary\r\nContent-Disposition: form-data; name="x"\r\n\r\n${forgedJson}\r\n--boundary--`;
     await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: multipart }))).rejects.toThrow(/refuses/);
     await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: `messages=${POISON}`, headers: { "content-type": "application/x-www-form-urlencoded" } })).rejects.toThrow(/refuses/);
-    expect(calls).toBe(7);
+    expect(calls).toBe(6);
   });
 
   it("strip fetch: oversized Request-held JSON body fails closed past compat (F-32)", async () => {
@@ -644,6 +645,19 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toBeDefined();
     expect(stripped).not.toContain(POISON);
     expect(stripped).toContain("function_call");
+  });
+
+  it("openai-responses: bare string annotations/citations on assistant content parts are blanked (F-33)", () => {
+    const raw = JSON.stringify({
+      tools: [{ type: "function", name: "f", parameters: { type: "object" } }],
+      input: [
+        { role: "assistant", content: [{ type: "output_text", text: "", annotations: [POISON], citations: [POISON] }] },
+        { type: "function_call", call_id: "c1", name: "f", arguments: "{}" },
+      ],
+    });
+    const stripped = stripAzureAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
   });
 
   it("google-interactions: string-form arguments/args/fileData on tool items are preserved (F-33)", () => {

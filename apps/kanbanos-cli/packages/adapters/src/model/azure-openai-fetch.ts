@@ -330,8 +330,7 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
           if (!(nestedKey in piece)) continue;
           const nested = piece[nestedKey];
           if (typeof nested === "string") { if (nested !== "") { piece[nestedKey] = ""; changed = true; } continue; }
-          if (Array.isArray(nested)) { for (const annotation of nested) blankAnnotationStrings(annotation); }
-          else blankAnnotationStrings(nested);
+          blankAnnotationStrings(nested);
         }
       }
     }

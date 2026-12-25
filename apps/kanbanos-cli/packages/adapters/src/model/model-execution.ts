@@ -1348,7 +1348,12 @@ export function createAssistantTextStripFetch(
     let isJsonShape = false;
     if (hasBody && rawBody !== undefined) {
       try { const parsed = JSON.parse(rawBody) as unknown; isJsonShape = typeof parsed === "object" && parsed !== null; } catch { isJsonShape = false; }
-      if (!isJsonContentType && !isJsonShape) throw new Error("assistant-text strip fetch refuses a non-JSON request body; refusing to send an unstripped request");
+      // F-32 unified policy: an explicit string body carries a caller-chosen
+      // content-type, so a present non-JSON/non-text CT (urlencoded, graphql)
+      // fails closed even when the bytes parse as JSON; other body classes
+      // (whose CT may be missing/derived) are governed by JSON shape above.
+      const explicitStringNonJsonContentType = typeof initBody === "string" && effectiveContentType !== "" && !effectiveContentType.includes("json") && !effectiveContentType.startsWith("text/");
+      if (explicitStringNonJsonContentType || (!isJsonContentType && !isJsonShape)) throw new Error("assistant-text strip fetch refuses a non-JSON request body; refusing to send an unstripped request");
     }
     // No-op (strippedBody === undefined) still flows through the merged
     // headers / redirect:"error" / content-length deletion below.
