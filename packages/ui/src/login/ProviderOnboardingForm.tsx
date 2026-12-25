@@ -1,7 +1,13 @@
-import { useMemo, useState } from "react";
-import { isApiKeyAccess, resolveProviderTemplateName } from "@kanbanos/provider";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  isApiKeyAccess,
+  isLoopbackLocalBaseUrl,
+  normalizeLocalBaseUrl as normalizeSharedLocalBaseUrl,
+  resolveProviderTemplateName,
+} from "@kanbanos/provider";
 import { toZhOrEnLocale } from "@kanbanos/shared";
 import { ArrowLeftIcon, LoaderCircle, SearchIcon, TriangleAlertIcon } from "lucide-react";
+import { motion, useReducedMotion } from "motion/react";
 import { Alert, AlertDescription } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
@@ -23,6 +29,42 @@ interface ProviderOnboardingFormProps {
   onSaved: () => void | Promise<void>;
 }
 
+/** 本地（keyless）供应商模板 id；其端点没有远端 Key，保存时只要求填写 baseUrl。 */
+const LOCAL_PROVIDER_TEMPLATE_ID = "local";
+const LOCAL_FORM_ENTER_DURATION_SECONDS = 0.18;
+const LOCAL_FORM_ENTER_EASING = [0.23, 1, 0.32, 1] as const;
+
+/**
+ * 本地端点只允许字面 loopback/私有 IP 或 localhost/*.localhost（http/https 均可；
+ * *.localhost 仅可作 keyless 本地端点，API Key 仍只允许裸 localhost/字面 loopback），
+ * 与服务端共用同一份校验（normalizeSharedLocalBaseUrl）；URL 内嵌凭据与
+ * query/fragment 也拒绝。只返回校验后的规范 URL。
+ */
+function normalizeLocalBaseUrl(value: string): string | null {
+  return normalizeSharedLocalBaseUrl(value);
+}
+
+/** 选中供应商表单的进入动效：淡入 + 小幅上滑；减少动态偏好时不播放位移（initial: false）。 */
+function resolveLocalFormMotion(prefersReducedMotion: boolean) {
+  if (prefersReducedMotion) {
+    return {
+      initial: false as const,
+      animate: { opacity: 1, y: 0, transition: { duration: 0 } },
+    };
+  }
+  return {
+    initial: { opacity: 0, y: 8 },
+    animate: {
+      opacity: 1,
+      y: 0,
+      transition: {
+        duration: LOCAL_FORM_ENTER_DURATION_SECONDS,
+        ease: LOCAL_FORM_ENTER_EASING,
+      },
+    },
+  };
+}
+
 /**
  * 首次启动的“更多供应商”步骤：Built-in 目录里所有 API Key 供应商，可搜索。
  * 保存路径与 LoginApiKeyForm 相同（createPersonalProvider + markApiKeyLoginSuccess），
@@ -39,8 +81,35 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   const [query, setQuery] = useState("");
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [apiKeyValue, setApiKeyValue] = useState("");
+  const [baseUrlValue, setBaseUrlValue] = useState("");
+  const localHintId = useId();
+  const localFormMotion = resolveLocalFormMotion(useReducedMotion() === true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // F-12: a click selection sets baseUrlValue itself (prefill/empty);
+  // any other selectedTemplateId change (keyboard/programmatic) must
+  // clear a stale baseUrlValue instead of silently reusing it.
+  // F-11: key the guard by selection id, not a consumed-once boolean, so a
+  // StrictMode double-effect second run still skips clearing the prefill.
+  const clickHandledSelectionRef = useRef<string | null | undefined>(undefined);
+  const previousSelectionRef = useRef<string | null>(null);
+  useEffect(() => {
+    // F-12: consume the click-handled marker once and reset it; track the
+    // previous selection so a StrictMode double-effect rerun (prev ===
+    // current) cannot clear the click prefill, while a later
+    // keyboard/programmatic (re)selection of the same id does clear.
+    if (previousSelectionRef.current === selectedTemplateId) return;
+    previousSelectionRef.current = selectedTemplateId;
+    // F-12: any deselection clears a leaked click marker.
+    if (selectedTemplateId === null) clickHandledSelectionRef.current = undefined;
+    if (clickHandledSelectionRef.current === selectedTemplateId) {
+      clickHandledSelectionRef.current = undefined;
+      return;
+    }
+    setBaseUrlValue("");
+    // F-9: a key typed for provider A must never be sent with provider B.
+    setApiKeyValue("");
+  }, [selectedTemplateId]);
 
   const providerSettingsState = providerSettingsRead.state;
   const templates = useMemo(() => {
@@ -48,9 +117,12 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
     const zhOrEn = toZhOrEnLocale(locale);
     return (
       providerSettingsState.view.providerTemplates
-        // 需要登录（loginKind）的供应商走 ProviderLoginSection，不在 API Key 列表里出现。
+        // 需要登录（loginKind）的供应商走 ProviderLoginSection，不在 API Key 列表里出现；
+        // 本地供应商是 keyless 的（无远端 Key），单独放行，选中后走端点子表单而非必填 Key。
         .filter(
-          (template) => isApiKeyAccess(template.config.access) && template.config.loginKind == null,
+          (template) =>
+            template.templateId === LOCAL_PROVIDER_TEMPLATE_ID ||
+            (isApiKeyAccess(template.config.access) && template.config.loginKind == null),
         )
         .map((template) => ({
           template,
@@ -71,13 +143,36 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
   const selected = templates.find(({ template }) => template.templateId === selectedTemplateId);
   const selectedAccess = selected?.template.config.access;
   const apiKeyUrl = isApiKeyAccess(selectedAccess) ? selectedAccess.apiKeyManagementUrl : undefined;
+  const isLocalSelected = selected?.template.templateId === LOCAL_PROVIDER_TEMPLATE_ID;
 
   const connect = async () => {
     if (!selected) return;
+    const isLocal = selected.template.templateId === LOCAL_PROVIDER_TEMPLATE_ID;
     const apiKey = apiKeyValue.trim();
-    if (!apiKey) {
+    const baseUrl = baseUrlValue.trim();
+    if (!isLocal && !apiKey) {
       setError(intl.formatMessage({ id: "login.apiKey.emptyError" }));
       return;
+    }
+    let normalizedBaseUrl = baseUrl;
+    if (isLocal) {
+      if (!baseUrl) {
+        setError(intl.formatMessage({ id: "login.local.emptyBaseUrlError" }));
+        return;
+      }
+      const normalized = normalizeLocalBaseUrl(baseUrl);
+      if (!normalized) {
+        setError(intl.formatMessage({ id: "login.local.invalidBaseUrlError" }));
+        return;
+      }
+      normalizedBaseUrl = normalized;
+      // Optional local API key is only sent to loopback endpoints (server
+      // re-checks); refuse private-LAN endpoints here so a hostile local
+      // service cannot harvest a reused key.
+      if (apiKey && !isLoopbackLocalBaseUrl(normalizedBaseUrl)) {
+        setError(intl.formatMessage({ id: "login.local.apiKeyLoopbackError" }));
+        return;
+      }
     }
     setSaving(true);
     setError(null);
@@ -86,7 +181,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
       const template = view.providerTemplates.find(
         (item) => item.templateId === selected.template.templateId,
       );
-      if (!template || !isApiKeyAccess(template.config.access)) {
+      if (!template || (!isLocal && !isApiKeyAccess(template.config.access))) {
         setError(
           intl.formatMessage(
             { id: "login.apiKey.providerMissingError" },
@@ -95,23 +190,44 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
         );
         return;
       }
-      const validation = await validateProviderApiKey(kanbanosAgentService, {
-        providerId: template.templateId,
-        apiKey,
-      });
-      if (!validation.ok) {
-        setError(
-          intl.formatMessage(
-            { id: validation.messageId ?? "login.apiKey.saveError" },
-            validation.values ?? {},
-          ),
-        );
-        return;
+      const templateAccess = template.config.access;
+      // 保存可选 Key：模板为 api-key 型时沿用其 type；本地 keyless 模板则合成 api-key
+      // access 而非丢弃用户填写的 Key。非本地模板的 api-key 形状已由上面的守卫保证。
+      // F-77/F-20: the loopback-only key guard above already ran on this
+      // same immutable normalizedBaseUrl before setSaving(true); every
+      // return in this try is covered by the finally that resets saving.
+      const access =
+        apiKey && isApiKeyAccess(templateAccess)
+          ? { type: templateAccess.type, apiKey }
+          : apiKey && isLocal
+            ? { type: "api-key" as const, apiKey }
+            : undefined;
+      // 本地端点跳过 Key 校验（keyless 语义）：校验走模板默认端点、与用户填的 baseUrl 无关，
+      // 把 Key 发去默认端点反而会绕过/误拒，故本地不走 validateProviderApiKey。
+      if (apiKey && !isLocal) {
+        const validation = await validateProviderApiKey(kanbanosAgentService, {
+          providerId: template.templateId,
+          apiKey,
+        });
+        if (!validation.ok) {
+          setError(
+            intl.formatMessage(
+              { id: validation.messageId ?? "login.apiKey.saveError" },
+              validation.values ?? {},
+            ),
+          );
+          return;
+        }
       }
 
       const created = await providerSettingsService.createPersonalProvider({
         templateId: template.templateId,
-        initialConfig: { access: { type: template.config.access.type, apiKey } },
+        initialConfig: {
+          ...(access ? { access } : {}),
+          ...(isLocal
+            ? { api: { ...(template.config.api ?? {}), baseUrl: normalizedBaseUrl } }
+            : {}),
+        },
       });
       markApiKeyLoginSuccess(
         buildLoginApiKeyDefaultModelPreferenceFromSelection(
@@ -182,7 +298,9 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
 
   if (selected) {
     return (
-      <form
+      <motion.form
+        initial={isLocalSelected ? localFormMotion.initial : false}
+        animate={isLocalSelected ? localFormMotion.animate : { opacity: 1, y: 0 }}
         className="flex flex-col gap-3"
         data-testid="provider-onboarding-key-form"
         onSubmit={(event) => {
@@ -198,15 +316,46 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
             {selected.label}
           </span>
         </div>
+        {isLocalSelected ? (
+          <>
+            <label className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
+              {intl.formatMessage({ id: "login.local.baseUrlLabel" }, { provider: selected.label })}
+              <Input
+                type="text"
+                inputMode="url"
+                autoComplete="off"
+                spellCheck={false}
+                required
+                value={baseUrlValue}
+                disabled={saving}
+                onChange={(event) => setBaseUrlValue(event.target.value)}
+                placeholder={intl.formatMessage({ id: "login.local.baseUrlPlaceholder" })}
+                aria-describedby={localHintId}
+                data-testid="provider-onboarding-local-base-url"
+              />
+            </label>
+            <p
+              id={localHintId}
+              role="status"
+              aria-live="polite"
+              className="text-ui-sm text-foreground-subtle"
+            >
+              {intl.formatMessage({ id: "login.local.hint" })}
+            </p>
+          </>
+        ) : null}
         <label className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
           {intl.formatMessage(
-            { id: "login.otherProviders.apiKeyLabel" },
+            {
+              id: isLocalSelected ? "login.local.apiKeyLabel" : "login.otherProviders.apiKeyLabel",
+            },
             { provider: selected.label },
           )}
           <Input
             type="password"
             autoComplete="off"
             spellCheck={false}
+            required={!isLocalSelected}
             value={apiKeyValue}
             disabled={saving}
             onChange={(event) => setApiKeyValue(event.target.value)}
@@ -235,8 +384,10 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
             className="h-10 flex-1"
             disabled={saving}
             onClick={() => {
+              clickHandledSelectionRef.current = undefined;
               setSelectedTemplateId(null);
               setApiKeyValue("");
+              setBaseUrlValue("");
               setError(null);
             }}
           >
@@ -247,7 +398,7 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
             {intl.formatMessage({ id: "login.otherProviders.connect" })}
           </Button>
         </div>
-      </form>
+      </motion.form>
     );
   }
 
@@ -296,7 +447,26 @@ export function ProviderOnboardingForm({ onCancel, onSaved }: ProviderOnboarding
               <button
                 type="button"
                 data-testid={`provider-onboarding-item-${template.templateId}`}
-                onClick={() => setSelectedTemplateId(template.templateId)}
+                onClick={() => {
+                  clickHandledSelectionRef.current = template.templateId;
+                  setSelectedTemplateId(template.templateId);
+                  // F-9: clear any key typed for the previously selected provider.
+                  setApiKeyValue("");
+                  // 预填模板的已配置端点：本地模板仅在模板值通过本地校验时预填，
+                  // 模板没有 baseUrl 时留空让用户填写，不再静默回退到 11434 默认端口；
+                  // 非本地模板预填其模板默认 baseUrl（字段不展示时不发送）。
+                  const templateBaseUrl = template.config.api?.baseUrl;
+                  const normalizedTemplateBaseUrl = templateBaseUrl
+                    ? normalizeLocalBaseUrl(templateBaseUrl)
+                    : null;
+                  // F-9: non-local baseUrl is neither shown nor sent, so
+                  // prefill only the local template's validated value.
+                  setBaseUrlValue(
+                    template.templateId === LOCAL_PROVIDER_TEMPLATE_ID
+                      ? (normalizedTemplateBaseUrl ?? "")
+                      : "",
+                  );
+                }}
                 className="flex min-h-12 w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
               >
                 <span className="flex size-8 shrink-0 items-center justify-center">
