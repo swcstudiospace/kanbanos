@@ -3195,6 +3195,14 @@ const enUS: Record<string, string> = {
   "board.timeline.tools": "{count} tool calls",
   "board.timeline.empty": "No messages yet.",
   "board.timeline.loading": "Loading timeline…",
+  "board.mapping.title": "Linear status names by column",
+  "board.mapping.hint":
+    "Override the Linear workflow state name for a column. Blank uses the default shown as placeholder.",
+  "board.mapping.save": "Save mapping",
+  "board.mapping.saved": "Mapping saved",
+  "board.mapping.saveFailed": "Could not save the mapping; it will not persist after reload.",
+  "board.mapping.seedNotTrusted":
+    "Saved value “{state}” is shown above but is not trusted for moves yet — Move will use {effectiveState} until you edit that column and save.",
   "board.timeline.error": "Could not load the session timeline.",
   "board.window.interruptFailed":
     "Could not interrupt this session. Open the session to stop it there.",
@@ -3218,6 +3226,9 @@ const enUS: Record<string, string> = {
   "board.issues.source.notion": "Notion",
   "board.move.label": "Move linked Linear issue to",
   "board.move.button": "Move",
+  "board.move.targetState": "Linear state: {state}",
+  "board.move.targetStateSaved":
+    "Linear state: {state} (saved mapping; column default: {defaultState})",
   "board.move.moved": "Linked Linear issue moved.",
   "board.move.illegal.no-linear-link":
     "This task has no linked Linear issue, so nothing was moved.",
@@ -3225,9 +3236,19 @@ const enUS: Record<string, string> = {
     "This column has no Linear state, so nothing was moved.",
   "board.move.illegal.state-not-available":
     "The Linear team has no matching workflow state, so nothing was moved.",
+  "board.move.illegal.state-conflict":
+    "The Linear state mapping conflicts with another column's state, so nothing was moved.",
   "board.move.notConfigured": "Save a Linear API key first; nothing was moved.",
   "board.move.failed": "The move failed.",
+  "board.move.cancelled": "The move was cancelled; nothing was moved.",
+  "board.move.refreshFailed":
+    "The Linear issue moved, but the board could not refresh. Reopen the task to see the updated state.",
+  "board.move.partial":
+    "Only some linked Linear issues were moved. Reopen the task to see the updated state.",
+  "board.mapping.invalidSeed":
+    "An invalid saved value for {columns} is blocking saves. Edit that column to a valid name or clear it, then save.",
   "board.move.inFlight": "A move for this task is already in progress.",
+  "board.move.unsavedMapping": "Save the mapping first; nothing was moved.",
   "board.keyboardMove.hint":
     "Drag a card to a column, or focus a card and press Alt+← / Alt+→ to move it to the adjacent column.",
   "board.issues.groupedTitle": "Status by phase",
