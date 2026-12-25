@@ -106,6 +106,10 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new TextEncoder().encode(forgedJson) })).rejects.toThrow(/refuses/);
     await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new Blob([forgedJson], { type: "text/plain" }) })).rejects.toThrow(/refuses/);
     await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "text/plain" }, body: forgedJson }))).rejects.toThrow(/refuses/);
+    // F-32: a string-bodied Request defaults to text/plain;charset=UTF-8; the
+    // refusal must key on the split content-type, not the exact raw header.
+    await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: forgedJson }))).rejects.toThrow(/refuses/);
+    await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "text/plain;charset=UTF-8" }, body: forgedJson }))).rejects.toThrow(/refuses/);
     const multipart = `--boundary\r\nContent-Disposition: form-data; name="x"\r\n\r\n${forgedJson}\r\n--boundary--`;
     await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: multipart }))).rejects.toThrow(/refuses/);
     expect(calls).toBe(0);
@@ -142,6 +146,26 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("tool_use");
     const parsed = JSON.parse(stripped ?? "{}") as { messages: Array<{ content: Array<Record<string, unknown>> }> };
     expect(parsed.messages[0]?.content).toEqual([{ type: "tool_use", id: "t1", name: "f", input: {} }]);
+  });
+
+  it("anthropic: drops assistant messages left with no content after stripping (F-34)", () => {
+    const raw = JSON.stringify({
+      tools: [{ name: "f", input_schema: { type: "object" } }],
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: [{ type: "thinking", thinking: POISON, signature: "sig" }] },
+        { role: "assistant", content: [{ type: "text", text: POISON }] },
+        { role: "assistant", content: [{ type: "thinking", thinking: POISON }, { type: "tool_use", id: "t1", name: "f", input: {} }] },
+      ],
+    });
+    const stripped = stripAnthropicAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    const parsed = JSON.parse(stripped ?? "{}") as { messages: Array<Record<string, unknown>> };
+    expect(parsed.messages).toEqual([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "f", input: {} }] },
+    ]);
   });
 
   it("anthropic: blanks thinking/redacted_thinking even when part carries citations (F-32)", () => {
@@ -644,6 +668,12 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       await expect(gatewayPinned("https://gateway.ai.cloudflare.com/v1/attacker-acct/attacker-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://gateway.ai.cloudflare.com";
       await expect(gatewayPinned("https://gateway.ai.cloudflare.com/v1/attacker-acct/attacker-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      // F-33: http scheme must not miss the path-tenanted sets: a bare http
+      // pin admits no tenant path either.
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "http://gateway.ai.cloudflare.com";
+      await expect(gatewayPinned("http://gateway.ai.cloudflare.com/v1/attacker-acct/attacker-gw/anthropic/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "http://ai-gateway.vercel.sh";
+      await expect(gatewayPinned("http://ai-gateway.vercel.sh/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       // F-14: a bare-origin Vercel pin admits no tenant path; the pin must
       // carry the tenant prefix and the request must stay under it.
       process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://ai-gateway.vercel.sh";

@@ -961,21 +961,21 @@ const OPENAI_COMPATIBLE_CANONICAL_ORIGINS = [
  * tenant path prefix the request pathname must stay under.
  */
 const MULTI_TENANT_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
-  "https://gateway.ai.cloudflare.com",
-  "https://ai-gateway.vercel.sh",
+  "gateway.ai.cloudflare.com",
+  "ai-gateway.vercel.sh",
   // F-33/F-34: aggregator origins where tenancy is selected
   // path-side or credential-side on a shared host: canonical membership
   // plus a same-bundle configured baseUrl must never admit them without
   // the local env pin (the SDK builds the URL from that baseUrl), so an
   // imported config cannot route the credential/body to an
   // attacker-selected aggregator tenant unpinned.
-  "https://openrouter.ai",
+  "openrouter.ai",
 ]);
 const PATH_TENANTED_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
-  "https://gateway.ai.cloudflare.com",
+  "gateway.ai.cloudflare.com",
   // F-14: Vercel AI Gateway selects the tenant path-side/credential-side
   // on a shared host, so a bare-origin pin must not admit any tenant path.
-  "https://ai-gateway.vercel.sh",
+  "ai-gateway.vercel.sh",
 ]);
 
 /** Single decoded-separator/dot-segment predicate shared by the encoded-dot
@@ -1094,9 +1094,13 @@ export function createDestinationPinnedFetch(
     // a non-default port makes the full normalized origin miss the
     // port-less sets above, dropping path-tenanted gateways into the
     // env-pin branch where a bare-origin pin admits any tenant path.
-    const parsedBareOrigin = parsedNormalizedOrigin.replace(/:\d+$/u, "");
-    const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsedBareOrigin);
-    const pathTenanted = PATH_TENANTED_GATEWAY_ORIGINS.has(parsedBareOrigin);
+    // F-33: key membership on the bare host (scheme- and port-insensitive,
+    // trailing dot already normalized out) so an http:// request/pin to a
+    // path-tenanted gateway cannot miss the sets and fall into the generic
+    // env-pin branch, where a bare-origin http pin would admit any tenant path.
+    const parsedBareHost = parsedNormalizedOrigin.replace(/:\d+$/u, "").replace(/^[a-z][a-z0-9+.-]*:\/\//iu, "");
+    const multiTenant = MULTI_TENANT_GATEWAY_ORIGINS.has(parsedBareHost);
+    const pathTenanted = PATH_TENANTED_GATEWAY_ORIGINS.has(parsedBareHost);
     // F-33: consult the in-code canonical list (normalized like every other
     // origin comparison) for the no-env-pin admission below.
     const canonicalOriginSet = new Set<string>();
@@ -1231,7 +1235,7 @@ export function createAssistantTextStripFetch(
         // F-33: a bare explicit text/plain Request-held body is refused even
         // when its payload is JSON-shaped and the stripper made no change:
         // JSON shape alone must not let forged JSON ride past unstripped.
-        if (strippedBody === undefined && input instanceof Request && init?.body == null && rawEffectiveContentType === "text/plain") refuseUnstripped();
+        if (strippedBody === undefined && input instanceof Request && init?.body == null && effectiveContentType === "text/plain") refuseUnstripped();
         let isJsonShape = false;
         try { const parsed = JSON.parse(rawBody) as unknown; isJsonShape = typeof parsed === "object" && parsed !== null; } catch { isJsonShape = false; }
         if (!isJsonShape) refuseUnstripped();
@@ -1325,10 +1329,11 @@ export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string 
   const toolsEnabled = !choiceNone && ((Array.isArray(record["tools"]) && record["tools"].length > 0) || hasToolBlock);
   if (!toolsEnabled) return undefined;
   let changed = false;
-  for (const message of messages) {
-    const entry = asRecord(message);
+  const dropMessageIndexes = new Set<number>();
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
+    const entry = asRecord(messages[messageIndex]);
     if (!entry || entry["role"] !== "assistant") continue;
-    if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; }
+    if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; dropMessageIndexes.add(messageIndex); }
     else if (Array.isArray(entry["content"])) {
       for (const part of entry["content"]) {
         const piece = asRecord(part);
@@ -1361,11 +1366,20 @@ export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string 
       const parts = entry["content"] as unknown[];
       const keptParts = parts.filter((part) => {
         const piece0 = asRecord(part);
-        return piece0?.["type"] !== "thinking" && piece0?.["type"] !== "redacted_thinking";
+        // F-34: also drop text parts blanked to "" above (Anthropic requires
+        // non-empty content/text blocks); citation-bearing blanked parts are
+        // kept with their citations blanked, as before.
+        const blankedText = piece0?.["type"] === "text" && piece0["text"] === "" && !(Array.isArray(piece0["citations"]) && piece0["citations"].length > 0);
+        return piece0?.["type"] !== "thinking" && piece0?.["type"] !== "redacted_thinking" && !blankedText;
       });
       if (keptParts.length !== parts.length) { entry["content"] = keptParts; changed = true; }
+      // F-34: drop an assistant message left with no content (e.g.
+      // thinking-only), like the Bedrock translator drops now-empty
+      // assistant messages.
+      if (keptParts.length === 0) { dropMessageIndexes.add(messageIndex); changed = true; }
     }
   }
+  for (const dropIndex of [...dropMessageIndexes].sort((a, b) => b - a)) messages.splice(dropIndex, 1);
   return changed ? JSON.stringify(record) : undefined;
 }
 
