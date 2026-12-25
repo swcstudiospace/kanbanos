@@ -448,24 +448,27 @@ export function resolveEffectiveMcpConfiguration(input: {
       if (strongForms.some((f) => { const cf = compactAlnum(f); return cf !== "" && reversedCompact.includes(cf); })) return true;
       if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct !== "" && reversedCompact.includes(ct); })) return true;
     }
-    for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) { // F-3: scan the NFKC-folded form so fullwidth encodings decode like ASCII ones
+    for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{4,}/g)) { // F-35: {8,} missed base64(prefix+shortToken) runs under 8 chars; F-3: scan the NFKC-folded form so fullwidth encodings decode like ASCII ones
       const cand = match[0];
       for (let off = 0; off < Math.min(4, cand.length); off += 1) {
         const slice = cand.slice(off).slice(0, Math.floor(cand.slice(off).length / 4) * 4);
-        if (slice.length < 8) continue;
+        if (slice.length < 4) continue;
         try {
           const dec = Buffer.from(slice, "base64url").toString("utf8");
           if ((substrateTokenValues.some((t) => dec.includes(t)) || encodedTokenForms.some((f) => f !== "" && dec.includes(f)) || expansionReferenced(dec))) return true; // F-24: decoded-form matching at any token length (no >=8-byte floor)
         } catch { /* ignore */ }
       }
     }
+    const tokenByteNeedles = substrateTokenValues.flatMap((t) => [t, Array.from(t).reverse().join(""), ...encodedTokenForms.filter((f) => f !== "")].map((s) => Buffer.from(s, "utf8").toString("latin1"))); // F-34: needles built once per call, not per run/alignment
     for (const match of nfkc.matchAll(/[0-9a-fA-F]{4,}/g)) { // F-3: scan the NFKC-folded form so fullwidth hex decodes like ASCII hex; F-24: {16,} missed hex(prefix+shortToken)
       const run = match[0];
-      const alignments = run.length % 2 === 0 ? [run] : [run.slice(1), run.slice(0, -1)]; // F-15 parity with shared entry: try BOTH odd-nibble alignments
+      // F-33: try BOTH nibble alignments regardless of parity (shared-entry parity) — an even-length run can carry the token at an odd nibble offset
+      const alignments = [run, run.slice(1), run.slice(0, -1)];
       for (const cand of alignments) {
         try {
           const buf = Buffer.from(cand, "hex");
-          if (substrateTokenValues.some((t) => buf.includes(Buffer.from(t, "utf8")))) return true; // F-15: byte-accurate multibyte check (UTF-8 string decode replaces invalid sequences); F-24: any token length
+          const haystack = buf.toString("latin1"); // F-34: one latin1 projection per alignment, not one rebuild per needle
+          if (tokenByteNeedles.some((n) => haystack.includes(n))) return true; // F-15: byte-accurate multibyte check (UTF-8 string decode replaces invalid sequences); F-24: any token length
           if (basicTokenRef(buf.toString("utf8"))) return true;
         } catch { /* ignore */ }
       }

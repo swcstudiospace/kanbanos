@@ -47,7 +47,23 @@ export interface McpConfigurationSourceOptions extends McpConfigurationLoaderOpt
  * caller mutation of a handed-out handler cannot leak into the pristine
  * clone, and a pristine clone always exists for such snapshots. */
 const sealedSnapshotProxies = new WeakSet<object>(); // F-2: sealed prototype proxies created below; chain walks must stop at them instead of following getPrototypeOf back to the live prototype
+interface FacadeSession { pristine: Map<PropertyKey, PropertyDescriptor | undefined>; syncIn: () => void; syncOut: () => void; restorePristine: () => void; isFinished: () => boolean }
+const activeFacadeSessions = new WeakMap<object, FacadeSession[]>(); // F-29: live facade sessions per pristine value (stack; bottom holds true pristine)
 function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknown>()): unknown {
+  if (value !== null && (typeof value === "object" || typeof value === "function") && !seen.has(value as object)) {
+    const stack = activeFacadeSessions.get(value as object);
+    const top = stack?.[stack.length - 1];
+    if (top !== undefined && !top.isFinished()) {
+      // F-29: a concurrent clone must never observe the in-progress synced
+      // state — capture writes to the facade, restore pristine for the
+      // synchronous clone, then re-sync the pending session afterwards.
+      top.syncOut(); top.restorePristine();
+      try { return cloneSnapshotInner(value, seen); } finally { if (!top.isFinished()) top.syncIn(); }
+    }
+  }
+  return cloneSnapshotInner(value, seen);
+}
+function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): unknown {
   if (typeof value === "function") {
     const hitFn = seen.get(value);
     if (hitFn !== undefined) return hitFn;
@@ -299,9 +315,9 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
     // a detached copy without them throws TypeError on any private access.
     // Detect it from constructor/prototype/own function sources (conservative:
     // a `#` inside a string/comment also counts, which is safe).
+    const srcHasPrivate = (f: unknown): boolean => typeof f === "function" && /#\s*[A-Za-z_$]/.test(Function.prototype.toString.call(f));
     const hasPrivateBrand = ((): boolean => {
       try {
-        const srcHasPrivate = (f: unknown): boolean => typeof f === "function" && /#\s*[A-Za-z_$]/.test(Function.prototype.toString.call(f));
         const ctor = (proto as { constructor?: unknown } | null)?.constructor;
         if (srcHasPrivate(ctor)) return true;
         for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
@@ -331,16 +347,46 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
     // copied back afterwards (original public fields restored) — so
     // #private methods keep working on restored copies while public-field
     // mutation of a handed-out copy cannot poison the pristine point.
+    // F-32: a facade receiver's proto chain contains a cloned prototype
+    // absent from the pristine value's chain; a borrowed receiver (another
+    // instance, a plain object, undefined) does not — dynamic-this calls
+    // on such receivers must run on the receiver itself, not the original.
+    const valueProtoChain = new Set<object>();
+    for (let p: object | null = Object.getPrototypeOf(value); p !== null; p = Object.getPrototypeOf(p)) valueProtoChain.add(p);
+    const isFacadeReceiver = (recv: unknown): boolean => {
+      if (recv === null || (typeof recv !== "object" && typeof recv !== "function") || recv === value) return false;
+      for (let p: object | null = Object.getPrototypeOf(recv as object); p !== null; p = Object.getPrototypeOf(p)) if (!valueProtoChain.has(p)) return true;
+      return false;
+    };
     const callOnOriginal = (recv: unknown, call: () => unknown): unknown => {
       if (recv === null || (typeof recv !== "object" && typeof recv !== "function") || recv === value) return call();
       const recvObj = recv as Record<PropertyKey, unknown>;
-      const origOwn = new Map<PropertyKey, PropertyDescriptor | undefined>();
-      for (const k of Reflect.ownKeys(value)) origOwn.set(k, Object.getOwnPropertyDescriptor(value, k));
+      // F-29: pristine descriptors come from the bottom active session when
+      // one is pending, never from the in-progress mutated original — a
+      // nested deferred finish() must restore true pristine, not stale sync.
+      const activeStack = activeFacadeSessions.get(value);
+      const origOwn: Map<PropertyKey, PropertyDescriptor | undefined> = activeStack !== undefined && activeStack.length > 0 ? activeStack[0]!.pristine : new Map<PropertyKey, PropertyDescriptor | undefined>(Reflect.ownKeys(value).map((k) => [k, Object.getOwnPropertyDescriptor(value, k)] as const));
       const initialRecvKeys = new Set<PropertyKey>(Reflect.ownKeys(recvObj));
       // F-21: a fluent method/accessor returning (or a copy-back field
       // storing) `this` must hand the caller the facade, never the pristine
       // original — otherwise the caller can mutate the original directly.
-      const mapResult = (r: unknown): unknown => (r === value ? recvObj : r);
+      // F-30: remap `value` wherever it appears in the result — direct
+      // return, direct field, nested in containers ({self:this}, [this]),
+      // Map/Set entries — so the caller never receives the pristine original.
+      const mapResult = (r: unknown, seen = new Set<object>()): unknown => {
+        if (r === value) return recvObj;
+        if (r === null || (typeof r !== "object" && typeof r !== "function")) return r;
+        const ro = r as object;
+        if (seen.has(ro)) return r;
+        seen.add(ro);
+        try {
+          if (Array.isArray(r)) { for (let i = 0; i < r.length; i += 1) (r as unknown[])[i] = mapResult(r[i], seen); }
+          else if (r instanceof Map) { for (const [k, v] of [...r.entries()]) { const nk = mapResult(k, seen); const nv = mapResult(v, seen); if (nk !== k || nv !== v) { r.delete(k); r.set(nk, nv); } } }
+          else if (r instanceof Set) { for (const v of [...r.values()]) { const nv = mapResult(v, seen); if (nv !== v) { r.delete(v); r.add(nv); } } }
+          else { for (const k of Reflect.ownKeys(r)) { const d = Object.getOwnPropertyDescriptor(r, k); if (d !== undefined && "value" in d && d.writable) { try { Object.defineProperty(r, k, { ...d, value: mapResult(d.value, seen) }); } catch { /* keep field */ } } } }
+        } catch { /* keep result shape */ }
+        return r;
+      };
       let finished = false;
       const syncIn = (): void => {
         const curKeys = new Set<PropertyKey>(Reflect.ownKeys(recvObj));
@@ -355,20 +401,42 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           const d = Object.getOwnPropertyDescriptor(value, k);
           if (d === undefined) continue;
           afterKeys.add(k);
-          if ("value" in d) { try { Object.defineProperty(recvObj, k, { value: d.value === value ? recvObj : d.value, writable: true, enumerable: d.enumerable, configurable: true }); } catch { /* keep facade field */ } }
+          if ("value" in d) { try { Object.defineProperty(recvObj, k, { value: mapResult(d.value), writable: true, enumerable: d.enumerable, configurable: true }); } catch { /* keep facade field */ } } // F-30: deep remap, not only direct field values
         }
         // F-23: fields deleted (on the facade before the call, or by the
         // method during it) stay deleted on the facade — copy-back must
         // not resurrect them from the pristine original.
         for (const k of Reflect.ownKeys(recvObj)) if (!afterKeys.has(k) && (origOwn.has(k) || initialRecvKeys.has(k))) { try { delete recvObj[k]; } catch { /* keep facade field */ } }
       };
-      const finish = (): void => {
-        if (finished) return;
-        finished = true;
-        syncOut();
+      const restorePristine = (): void => {
         for (const k of Reflect.ownKeys(value)) if (!origOwn.has(k)) { try { delete (value as Record<PropertyKey, unknown>)[k]; } catch { /* keep added field */ } }
         for (const [k, d] of origOwn) { try { if (d !== undefined) Object.defineProperty(value, k, d); } catch { /* keep synced field */ } }
       };
+      let sessionRef: FacadeSession | undefined;
+      // F-29: between generator steps (and after a yielded segment) copy
+      // back, restore pristine, and resume any suspended outer session —
+      // an abandoned generator then leaves the pristine instance clean.
+      const afterSegment = (): void => {
+        if (finished) return;
+        syncOut(); restorePristine();
+        const st = activeFacadeSessions.get(value);
+        const idx = sessionRef !== undefined && st !== undefined ? st.indexOf(sessionRef) : -1;
+        const below = idx > 0 ? st![idx - 1] : undefined;
+        if (below !== undefined && !below.isFinished()) below.syncIn();
+      };
+      const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        syncOut(); restorePristine();
+        const st = activeFacadeSessions.get(value);
+        if (st !== undefined && sessionRef !== undefined) {
+          const i = st.indexOf(sessionRef);
+          if (i >= 0) st.splice(i, 1);
+          if (st.length === 0) activeFacadeSessions.delete(value);
+          else st[st.length - 1]!.syncIn();
+        }
+      };
+      sessionRef = { pristine: origOwn, syncIn, syncOut, restorePristine, isFinished: () => finished };
       type IterResult = { done?: boolean; value?: unknown };
       interface IterLike { next: (v?: unknown) => IterResult | Promise<IterResult>; throw?: (e: unknown) => IterResult | Promise<IterResult>; return?: (v?: unknown) => IterResult | Promise<IterResult> }
       // F-20: async/generator results are still pending when call() returns
@@ -377,9 +445,11 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // code reading facade-synced fields, and its writes copy back.
       const wrapSyncGen = (gen: IterLike): IterLike => {
         const wrapper: IterLike & Record<PropertyKey, unknown> = {
-          next: (v?: unknown) => { const was = finished; if (!was) syncIn(); let r: IterResult; try { r = gen.next(v) as IterResult; } catch (e) { finish(); throw e; } if (!was) syncOut(); if (r.done === true) { finish(); return { done: true, value: mapResult(r.value) }; } return { done: false, value: r.value }; },
-          throw: (e: unknown) => { const was = finished; if (!was) syncIn(); let r: IterResult; try { if (typeof gen.throw !== "function") throw e; r = gen.throw(e) as IterResult; } catch (err) { finish(); throw err; } if (!was) syncOut(); if (r.done === true) { finish(); return { done: true, value: mapResult(r.value) }; } return { done: false, value: r.value }; },
-          return: (v?: unknown) => { const was = finished; if (!was) syncIn(); let r: IterResult; try { r = (typeof gen.return === "function" ? gen.return(v) : { done: true, value: v }) as IterResult; } catch (e) { finish(); throw e; } if (!was) syncOut(); finish(); return { done: true, value: mapResult(r.value) }; },
+          next: (v?: unknown) => { const was = finished; if (!was) syncIn(); let r: IterResult; try { r = gen.next(v) as IterResult; } catch (e) { finish(); throw e; } if (r.done === true) { finish(); return { done: true, value: mapResult(r.value) }; } afterSegment(); return { done: false, value: mapResult(r.value) }; },
+          throw: (e: unknown) => { const was = finished; if (!was) syncIn(); let r: IterResult; try { if (typeof gen.throw !== "function") throw e; r = gen.throw(e) as IterResult; } catch (err) { finish(); throw err; } if (r.done === true) { finish(); return { done: true, value: mapResult(r.value) }; } afterSegment(); return { done: false, value: mapResult(r.value) }; },
+          // F-31: preserve the iterator protocol — a finally block may yield
+          // (done:false) from return(); only a done:true result finishes.
+          return: (v?: unknown) => { const was = finished; if (!was) syncIn(); let r: IterResult; try { r = (typeof gen.return === "function" ? gen.return(v) : { done: true, value: v }) as IterResult; } catch (e) { finish(); throw e; } if (r.done === true) { finish(); return { done: true, value: mapResult(r.value) }; } afterSegment(); return { done: false, value: mapResult(r.value) }; },
         };
         wrapper[Symbol.iterator] = () => wrapper;
         return wrapper;
@@ -390,9 +460,9 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           if (!was) syncIn();
           let r: IterResult;
           try { r = await fn(); } catch (e) { finish(); throw e; }
-          if (!was) syncOut();
           if (r.done === true) { finish(); return { done: true, value: mapResult(r.value) }; }
-          return { done: false, value: r.value };
+          afterSegment();
+          return { done: false, value: mapResult(r.value) }; // F-29/F-30: pristine restored between steps; yielded original remapped
         };
         const wrapper: IterLike & Record<PropertyKey, unknown> = {
           next: (v?: unknown) => step(() => gen.next(v)),
@@ -404,6 +474,12 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       };
       let result: unknown;
       try {
+        // F-29: yield the original from any pending session first (capture
+        // its writes to its facade, restore pristine), then push this one.
+        const st0 = activeFacadeSessions.get(value);
+        const prev = st0 !== undefined && st0.length > 0 ? st0[st0.length - 1] : undefined;
+        if (prev !== undefined && prev !== sessionRef) { prev.syncOut(); prev.restorePristine(); }
+        if (sessionRef !== undefined) { if (st0 !== undefined) { if (!st0.includes(sessionRef)) st0.push(sessionRef); } else activeFacadeSessions.set(value, [sessionRef]); }
         syncIn();
         result = call();
       } catch (e) { finish(); throw e; }
@@ -516,10 +592,13 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           try {
             if (!("value" in d)) {
               const origGet = d.get; const origSet = d.set;
-              Object.defineProperty(clonedProto, k, { enumerable: d.enumerable, configurable: true, get: origGet !== undefined ? function (this: unknown) { return callOnOriginal(this, () => origGet.call(value)); } as unknown as () => unknown : undefined, set: origSet !== undefined ? function (this: unknown, v: unknown) { callOnOriginal(this, () => origSet.call(value, v)); } as unknown as (v: unknown) => void : undefined });
+              // F-32: only #-referencing accessors need the original; others keep the cloned shadow so dynamic this (incl. .call(other)) works.
+              if (origGet !== undefined && !srcHasPrivate(origGet) && (origSet === undefined || !srcHasPrivate(origSet))) { /* keep cloned shadow */ }
+              else Object.defineProperty(clonedProto, k, { enumerable: d.enumerable, configurable: true, get: origGet !== undefined ? function (this: unknown) { if (!isFacadeReceiver(this)) return origGet.call(this); return callOnOriginal(this, () => origGet.call(value)); } as unknown as () => unknown : undefined, set: origSet !== undefined ? function (this: unknown, v: unknown) { if (!isFacadeReceiver(this)) { origSet.call(this, v); return; } callOnOriginal(this, () => origSet.call(value, v)); } as unknown as (v: unknown) => void : undefined });
             } else if (typeof d.value === "function") {
               const origFn = d.value as (this: unknown, ...args: unknown[]) => unknown;
-              Object.defineProperty(clonedProto, k, { value: function (this: unknown, ...args: unknown[]) { return callOnOriginal(this, () => origFn.apply(value, args)); } as unknown as (...a: unknown[]) => unknown, writable: true, enumerable: d.enumerable, configurable: true });
+              // F-32: only #-referencing methods are wrapped to the original; others keep the cloned shadow (dynamic this preserved).
+              if (srcHasPrivate(origFn)) Object.defineProperty(clonedProto, k, { value: function (this: unknown, ...args: unknown[]) { if (!isFacadeReceiver(this)) return origFn.apply(this, args); return callOnOriginal(this, () => origFn.apply(value, args)); } as unknown as (...a: unknown[]) => unknown, writable: true, enumerable: d.enumerable, configurable: true });
             }
           } catch { /* keep cloned shadow for this key */ }
         }
@@ -535,16 +614,16 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           // F-22: own accessors of a #private instance must run on the
           // original like prototype accessors/data fns — a cloned-unwrapped
           // regular getter referencing this.#x throws on the brand-less facade.
-          if (hasPrivateBrand) {
+          if (hasPrivateBrand && ((desc.get !== undefined && srcHasPrivate(desc.get)) || (desc.set !== undefined && srcHasPrivate(desc.set)))) {
             const origGet = desc.get; const origSet = desc.set;
-            Object.defineProperty(detached, k, { enumerable: desc.enumerable, configurable: true, get: origGet !== undefined ? function (this: unknown) { return callOnOriginal(this, () => origGet.call(value)); } as unknown as () => unknown : undefined, set: origSet !== undefined ? function (this: unknown, v: unknown) { callOnOriginal(this, () => origSet.call(value, v)); } as unknown as (v: unknown) => void : undefined });
+            Object.defineProperty(detached, k, { enumerable: desc.enumerable, configurable: true, get: origGet !== undefined ? function (this: unknown) { if (!isFacadeReceiver(this)) return origGet.call(this); return callOnOriginal(this, () => origGet.call(value)); } as unknown as () => unknown : undefined, set: origSet !== undefined ? function (this: unknown, v: unknown) { if (!isFacadeReceiver(this)) { origSet.call(this, v); return; } callOnOriginal(this, () => origSet.call(value, v)); } as unknown as (v: unknown) => void : undefined });
           } else { Object.defineProperty(detached, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); }
           continue;
         }
         const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
         const clonedRaw = cloneSnapshotWithFallback(raw, seen);
         // F-17: own function props of a #private instance also run on the original (regular fns referencing this.#x); arrows ignore receiver either way.
-        const finalRaw = hasPrivateBrand && typeof raw === "function" ? function (this: unknown, ...args: unknown[]) { return callOnOriginal(this, () => (raw as (this: unknown, ...a: unknown[]) => unknown).apply(value, args)); } as unknown as (...a: unknown[]) => unknown : clonedRaw;
+        const finalRaw = hasPrivateBrand && typeof raw === "function" && srcHasPrivate(raw) ? function (this: unknown, ...args: unknown[]) { if (!isFacadeReceiver(this)) return (raw as (this: unknown, ...a: unknown[]) => unknown).apply(this, args); return callOnOriginal(this, () => (raw as (this: unknown, ...a: unknown[]) => unknown).apply(value, args)); } as unknown as (...a: unknown[]) => unknown : clonedRaw; // F-32: wrap only #-referencing own fns; borrowed/dynamic-this calls run on the actual receiver
         Object.defineProperty(detached, k, { value: finalRaw, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
       } catch { /* keep prototype behavior for non-configurable fields */ }
     }

@@ -284,7 +284,7 @@ function tokenScalarMatches(value: string, tokenValues: string[]): boolean {
   const minLongByteLen = Math.min(...longEntries.map((tf) => tf.byteLength));
   const minB64Len = Math.max(4, Math.ceil(minLongByteLen / 3) * 4); // F-25: no 8-char floor for short tokens
   const seenSlices = new Set<string>();
-  for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) {
+  for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{4,}/g)) { // F-35: {8,} missed base64(prefix+shortToken) runs under 8 chars; minB64Len below still bounds slices
     const cand = match[0];
     if (cand.length < minB64Len) continue;
     for (let off = 0; off < Math.min(4, cand.length); off += 1) {
@@ -308,11 +308,16 @@ function tokenScalarMatches(value: string, tokenValues: string[]): boolean {
   for (const match of nfkc.matchAll(/[0-9a-fA-F]{4,}/g)) { // F-25: {16,} missed hex(prefix+shortToken); the minLongByteLen*2 check below still bounds work per token set
     const run = match[0];
     if (run.length < minLongByteLen * 2) continue;
-    const alignments = run.length % 2 === 0 ? [run] : [run.slice(1), run.slice(0, -1)];
+    // F-33: try BOTH nibble alignments regardless of parity — an even-length
+    // run can still carry the token at an odd nibble offset (extra hex char
+    // on both sides), which the parity-gated [run] decode would miss.
+    const alignments = [run, run.slice(1), run.slice(0, -1)];
     for (const cand of alignments) {
+      if (cand.length < minLongByteLen * 2) continue;
       const bytes = new Uint8Array(cand.length >> 1);
       for (let i = 0; i < bytes.length; i += 1) bytes[i] = parseInt(cand.slice(i * 2, i * 2 + 2), 16);
-      if (byteNeedles.some((n) => toLatin1(bytes).includes(n))) return true;
+      const haystack = toLatin1(bytes); // F-34: build the latin1 projection once per alignment, not once per needle
+      if (byteNeedles.some((n) => haystack.includes(n))) return true;
       const dec = utf8Decoder.decode(bytes);
       if (utf8Encoder.encode(dec).length >= minLongByteLen && decodedHit(dec)) return true;
     }

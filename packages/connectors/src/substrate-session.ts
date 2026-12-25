@@ -299,13 +299,9 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
     const prefix = /^(raw|spki|sha256):/i.exec(fp)?.[1]?.toLowerCase();
     if (prefix === "sha256") return null; // hash-only pin: handled via presented key in verifyAttestation
     if (prefix === undefined) {
-      // F-11: a bare 64-hex pin is ambiguous — raw Ed25519 key bytes and a
-      // SHA-256 digest are both 32 bytes — so do not silently reinterpret
-      // it as key material here. verifyAttestation leaves it unparsed and
-      // tries BOTH bindings explicitly (raw-key verify AND presented-key
-      // digest equality) before failing. Other bare forms (base64url raw
-      // key, SPKI) are unambiguous key material and parse directly.
-      if (/^[0-9a-fA-F]{64}$/.test(fp)) return null;
+      // F-36: a bare pin has ONE provisioned meaning — raw key material
+      // (64-hex or base64url/SPKI forms alike). A digest pin must be
+      // spelled `sha256:`; bare values are never reinterpreted as digests.
       return presentedKeyFromHeader(fp);
     }
     const body = fp.slice(fp.indexOf(":") + 1);
@@ -338,23 +334,15 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // only when its SHA-256 (raw/SPKI both tried) equals the pin, then verify
   // the signature with that bound key.
   const fpTrim = fingerprint?.trim() ?? "";
-  // F-11: try BOTH bindings for a bare 64-hex pin before failing:
-  // (1) raw-key verify under the pin bytes as an Ed25519 public key, and
-  // (2) presented-key digest equality using the pin bytes as a SHA-256
-  // digest. A `sha256:` pin (hex or base64url digest) binds only (2).
-  const bare64Hex = /^[0-9a-fA-F]{64}$/.test(fpTrim);
-  if (bare64Hex && pinned === null) {
-    const rawKey = presentedKeyFromHeader(fpTrim);
-    if (rawKey !== null) keys.push(rawKey);
-  }
+  // F-36: a bare pin binds ONLY as raw key material (via pinnedEd25519Key
+  // above); only an explicit `sha256:` pin binds as a digest of the
+  // presented key. No dual interpretation of bare hex/base64url pins.
   let hashPinBytes: Buffer | null = null;
   const sha256Body = /^sha256:(.+)$/i.exec(fpTrim)?.[1];
   if (sha256Body !== undefined) {
     const b = sha256Body.trim();
     const decodedPin = /^[0-9a-fA-F]{64}$/.test(b) ? Buffer.from(b, "hex") : Buffer.from(b, "base64url");
     if (decodedPin.length === 32) hashPinBytes = decodedPin;
-  } else if (bare64Hex) {
-    hashPinBytes = Buffer.from(fpTrim, "hex");
   }
   if (hashPinBytes !== null) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
