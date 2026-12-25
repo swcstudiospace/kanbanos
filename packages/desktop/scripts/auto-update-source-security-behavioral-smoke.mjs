@@ -31,10 +31,11 @@ import { _electron } from "playwright-core";
 // AppImage on Linux, NSIS on win32.
 // Other platforms have no AppImage/NSIS packaging and fail loud (exit 1,
 // no platform evidence); standalone --appimage/--nsis stay fail-loud.
-// F-21 (review round-4): --platform-leg-if-capable is retained only as a
-// legacy SKIP-off-platform flag; the headline command now chains the
-// fail-loud --platform-leg (exit 1 off-platform, no PASS without
-// platform evidence). macOS gate is the :generic script.
+// F-15 (review): the headline command chains --platform-leg-if-capable
+// (linux/win32: the fail-loud platform leg; macOS/other: loud SKIP with
+// no platform evidence, headline still passes on the generic legs).
+// Standalone --platform-leg stays fail-loud (exit 1 off-platform);
+// macOS hosts may equally use the :generic script directly.
 // F-14 (review): conflict/duplicate guard first — conflicting explicit
 // variants, or --platform-leg combined with --platform-leg-if-capable,
 // fail loud; the if-capable SKIP must never mask the platform-leg fail.
@@ -70,11 +71,12 @@ if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
   else {
-    // F-14: --platform-leg (standalone and chained in the headline
-    // test:auto-update-source-security-smoke command) fails loud (exit 1)
-    // off-platform, so the headline never passes on macOS — use :generic
-    // there. Platform evidence comes only from a Linux/win32 --platform-leg
-    // run or the standalone fail-loud :appimage/:nsis scripts on their runners.
+    // F-14/F-15: standalone --platform-leg fails loud (exit 1)
+    // off-platform. The headline command chains --platform-leg-if-capable
+    // instead, so it passes on macOS on the generic legs (loud SKIP, no
+    // platform evidence — or use :generic there). Platform evidence
+    // comes only from a Linux/win32 --platform-leg run or the standalone
+    // fail-loud :appimage/:nsis scripts on their runners.
     console.error(
       `FAIL auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — no platform evidence on this host; run on a linux or win32 runner for AppImage/NSIS evidence`,
     );
@@ -89,7 +91,7 @@ const variant =
       : "default";
 // F-11/F-12 (this round): the headline gate
 // (test:auto-update-source-security-smoke) runs the source check +
-// this default generic leg + --platform-leg; only its :generic alias
+// this default generic leg + --platform-leg-if-capable; only its :generic alias
 // runs ONLY the source check + default generic leg. The generic legs
 // are scoped to the unpackaged generic feed and are NOT a packaged
 // GitHub HTTP wire gate (mocked-isPackaged setFeedURL capture does not
@@ -98,7 +100,7 @@ const variant =
 // carries no AppImage/NSIS evidence on any host. Platform evidence
 // comes only from --platform-leg on Linux/win32 (the headline leg or
 // the standalone :platform-leg script)
-// (exit 1 elsewhere, e.g. macOS — no platform evidence; the headline fails there) or the separate
+// (exit 1 elsewhere, e.g. macOS — no platform evidence; the headline's if-capable leg SKIPs there) or the separate
 // fail-loud scripts (:appimage on Linux, :nsis on win32), which must be
 // wired/run on Linux/win32 runners respectively. The legacy --*-if-* chained flags SKIP + exit 0 off their
 // platform (restored contract, below), so a chained SKIP+pass is never
@@ -285,6 +287,12 @@ async function settle(predicate, windowMs = 1500) {
   // (in the loop below) — no pre-loop double evaluation, and no dead
   // predicateHeldSince clock in the no-predicate case.
   let settledSince = null;
+  // F-13 (review): baseline the finish gate at settle entry — a stale
+  // lastResponseFinishedAt from before this settle (prior scenario/window)
+  // must not gate exit; only finishes during this settle count. Any
+  // pre-entry finish still being processed lands as a signature change
+  // (responsesFinished/state) during the settle and resets the clock.
+  const entryResponsesFinished = responsesFinished;
   for (;;) {
     const now = Date.now();
     const cur = signature();
@@ -297,7 +305,7 @@ async function settle(predicate, windowMs = 1500) {
     if (!held || cur !== last) settledSince = held ? now : null;
     last = cur;
     if (held && settledSince === null) settledSince = now;
-    const finishFresh = lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < WINDOW;
+    const finishFresh = responsesFinished > entryResponsesFinished && lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < WINDOW;
     if (held && settledSince !== null && now - settledSince >= WINDOW && !finishFresh) break;
     if (now > deadline) { const msg = 'settle timed out after 10s; state=' + last; console.error(msg); try { writeFileSync(resolve(root, 'result.json'), JSON.stringify({ error: msg }, null, 2)); } catch {} try { app.exit(1); } catch {} throw new Error(msg); }
     await new Promise((d) => setTimeout(d, 50));

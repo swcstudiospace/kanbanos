@@ -178,13 +178,16 @@ const hasUnsafeWindowsShellChars = (value) =>
 // such as %20 pass), resolve the value in Node, or spawn the executable
 // directly without a shell.
 function throwIfLegacyEnvExpansionOptIn(options) {
-  // F-16 (review): migration shim — the legacy opt-ins are accepted and
-  // IGNORED (deprecated no-op) instead of throwing BREAKING CHANGE, so
-  // previously-accepted callers keep spawning. They confer nothing: paired
-  // %VAR%/!VAR! args are still refused by the quoting layer below, which
-  // is the security boundary; benign callers (the common case) are
-  // unaffected either way.
-  void options;
+  // F-14 (review): honor the BREAKING CHANGE contract above — a truthy
+  // legacy opt-in fails loud with the migration error (never a silent
+  // no-op, never only the generic paired-%VAR% quoting throw), benign
+  // callers included. Absent/false opt-ins pass; paired %VAR%/!VAR! args
+  // without the opt-in are still refused by the quoting layer below.
+  if (options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) {
+    throw new Error(
+      "BREAKING CHANGE: the legacy allowWindowsEnvExpansion/allowEnvExpansionChars opt-in is removed and confers nothing — paired %VAR%/!VAR! cmd.exe expansion is refused; percent-encode literals (%20 passes), resolve the value in Node, or spawn the executable directly without a shell",
+    );
+  }
 }
 export function quoteArgsForWindowsShell(args, options = {}) {
   throwIfLegacyEnvExpansionOptIn(options);

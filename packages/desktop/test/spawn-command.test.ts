@@ -215,13 +215,16 @@ describe("Windows shell command quoting", () => {
     }
     expect(quoteArgsForWindowsShell(["% path%"])).toEqual(["% path%"]);
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
-    // F-16 (this round): the legacy opt-in is an explicit BREAKING CHANGE
-    // error naming the migration, not a silent no-op or generic throw.
-    // F-16 (review): legacy opt-in is a deprecated no-op, not a BREAKING
-    // throw — paired expansion is still refused at this layer.
+    // F-14 (review): the legacy opt-in is an explicit BREAKING CHANGE
+    // error naming the migration — not a silent no-op (benign args too)
+    // and not only the generic paired-%VAR% throw.
     expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toThrow(
-      /paired %VAR%/,
+      /BREAKING CHANGE/,
     );
+    expect(() => quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: true })).toThrow(
+      /BREAKING CHANGE/,
+    );
+    expect(quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: false })).toEqual(["plain"]);
     // F-13 (this round): non-string commands fail closed, never coerced raw.
     expect(() => quoteWindowsShellCommand(42 as never)).toThrow();
     expect(() => quoteWindowsShellCommand({} as never)).toThrow();
@@ -1587,13 +1590,15 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     }
   });
 
-  it("F-16 (review): legacy allowEnvExpansionChars/allowWindowsEnvExpansion opt-ins are a deprecated no-op (migration shim), paired expansion still refused at the quoting layer", () => {
+  it("F-14 (review): legacy allowEnvExpansionChars/allowWindowsEnvExpansion opt-ins throw the BREAKING CHANGE migration error — benign callers included, paired expansion without the opt-in still refused at the quoting layer", () => {
     for (const optIn of [{ allowEnvExpansionChars: true }, { allowWindowsEnvExpansion: true }]) {
-      expect(() => quoteWindowsShellCommand("pnpm", optIn as never)).toBe("pnpm");
-      expect(() => quoteArgsForWindowsShell(["plain"], optIn as never)).toEqual(["plain"]);
-      expect(() => quoteArgsForWindowsShell(["%PATH%"], optIn as never)).toThrow(/paired %VAR%/);
+      expect(() => quoteWindowsShellCommand("pnpm", optIn as never)).toThrow(/BREAKING CHANGE/);
+      expect(() => quoteArgsForWindowsShell(["plain"], optIn as never)).toThrow(/BREAKING CHANGE/);
+      expect(() => quoteArgsForWindowsShell(["%PATH%"], optIn as never)).toThrow(/BREAKING CHANGE/);
     }
+    expect(() => quoteArgsForWindowsShell(["%PATH%"])).toThrow(/paired %VAR%|refusing to quote/);
     expect(quoteWindowsShellCommand("pnpm")).toBe("pnpm");
+    expect(quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: false })).toEqual(["plain"]);
   });
 
   it("F-15: isTrustedWindowsCscCandidate pins canonical path, corroborated drive, %-spelling and realpath", () => {

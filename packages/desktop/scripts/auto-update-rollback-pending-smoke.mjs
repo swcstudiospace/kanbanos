@@ -156,6 +156,12 @@ async function settleStartupCheck(predicate) {
   // F-17 (this round): predicate evaluated once per iteration below;
   // no pre-loop double evaluation and no dead no-predicate clock.
   let settledSince = null;
+  // F-13 (review): baseline the finish gate at entry — settleStartupCheck
+  // runs several times per process with no per-scenario reset of
+  // lastResponseFinishedAt, so a stale pre-entry finish must not gate
+  // exit; only finishes during this settle count (a pre-entry finish
+  // still being processed lands as a signature change and resets).
+  const entryResponsesFinished = responsesFinished;
   let lastHeld = false;
   let lastInFlight = 0;
   for (;;) {
@@ -171,7 +177,7 @@ async function settleStartupCheck(predicate) {
     if (!held || current !== last) settledSince = held ? now : null;
     last = current;
     if (held && settledSince === null) settledSince = now;
-    const finishFresh = lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < 1500;
+    const finishFresh = responsesFinished > entryResponsesFinished && lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < 1500;
     if (held && settledSince !== null && now - settledSince >= 1500 && !finishFresh) break;
     if (now > deadline) throw new Error('updater state never settled; last=' + last + '; held=' + lastHeld + '; serverInFlight=' + lastInFlight + '; responsesFinished=' + responsesFinished + '; requests=' + requests.length + '; settledSince=' + settledSince);
     await new Promise((done) => setTimeout(done, 50));
