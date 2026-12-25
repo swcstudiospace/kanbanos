@@ -1340,12 +1340,12 @@ export function withPerSessionRealmPlugin<T extends object>(
   plugin: KanbanOSAppOptions["realmPlugin"],
 ): T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] } {
   if (plugin === undefined) {
-    // F-5: `undefined` means "no per-session plugin to layer on" — preserve
-    // any caller/host-supplied `realmPlugin` exactly as the pre-existing
-    // spread-through contract did. The copy still never mutates the caller,
-    // and a per-session plugin (when provisioned) overrides via the branch
-    // below, so no plugin this helper created can leak into the caller.
-    return { ...options };
+    // `undefined` explicitly clears any caller/host-supplied `realmPlugin`
+    // (the entrypoint's startup/per-session plugin is authoritative); the
+    // copy still never mutates the caller.
+    const copy = { ...options } as Record<string, unknown>;
+    delete copy["realmPlugin"];
+    return copy as T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] };
   }
   return { ...options, realmPlugin: plugin };
 }
@@ -2297,7 +2297,7 @@ export async function runKanbanOSProtocolAgent(
         let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
         let sessionEnv: Record<string, string | undefined> = { ...sessionEnvRaw };
         let appOptionsWithPerSessionRealmPlugin: typeof appOptions =
-          realmPlugin !== undefined ? { ...appOptions, realmPlugin } : appOptions;
+          withPerSessionRealmPlugin(appOptions, realmPlugin);
         if (
           needsPerSessionRealmPlugin({
             sessionEnv: sessionEnvRaw,

@@ -304,7 +304,7 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // equals the pin, then verify the signature with that bound key.
   const fpTrim = fingerprint?.trim() ?? "";
   // F-2: bare 64-hex is also accepted as a hash pin (in addition to the raw-key interpretation in pinnedEd25519Key): the presented key is trusted only when its digest equals the pin.
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
+  const hashPin = /^(?:sha256:)?([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {

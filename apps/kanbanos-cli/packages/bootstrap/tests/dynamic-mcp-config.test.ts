@@ -417,8 +417,8 @@ it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is 
     enabled: true,
     servers: { substrate: { type: "http" as const } as never },
   });
-  expect(urllessUndefined.configuredServers["substrate"]).toEqual({ type: "http" });
-  expect(urllessUndefined.mcp.servers["substrate"]).toEqual({ type: "http" });
+  expect(urllessUndefined.configuredServers["substrate"]).toBeUndefined(); // F-6: evicted on every path (client would default it to 7410)
+  expect(urllessUndefined.mcp.servers["substrate"]).toBeUndefined();
 });
 
 it("F-82: SUBSTRATE_TOKEN under a non-Authorization header is stripped in enabled/undefined/distinct paths", () => {

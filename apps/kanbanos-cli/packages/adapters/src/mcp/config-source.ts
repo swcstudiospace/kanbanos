@@ -70,7 +70,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         for (const k of Reflect.ownKeys(clonedProto)) {
           if (k === "constructor") continue;
           const d = Object.getOwnPropertyDescriptor(clonedProto, k);
-          try { Object.defineProperty(wrapper["prototype"] as object, k, { value: d !== undefined && "value" in d ? d.value : undefined, writable: true, enumerable: d?.enumerable ?? false, configurable: true }); } catch { /* keep wrapper shape */ }
+          try { if (d !== undefined && !("value" in d)) Object.defineProperty(wrapper["prototype"] as object, k, { get: d.get, set: d.set, enumerable: d.enumerable, configurable: true }); else Object.defineProperty(wrapper["prototype"] as object, k, { value: d !== undefined && "value" in d ? d.value : undefined, writable: true, enumerable: d?.enumerable ?? false, configurable: true }); } catch { /* keep wrapper shape */ }
         }
         try { Object.defineProperty(wrapper["prototype"] as object, "constructor", { value: wrapper, writable: true, enumerable: false, configurable: true }); } catch { /* keep */ }
       } catch { /* wrapper keeps Base prototype */ }
@@ -150,8 +150,11 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
     for (const k of Reflect.ownKeys(value)) {
       // F-6: symbol-keyed state is copied, not silently dropped
       const desc = Object.getOwnPropertyDescriptor(value, k);
-      const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
-      try { Object.defineProperty(detached, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* keep prototype behavior for non-configurable fields */ }
+      try {
+        if (desc !== undefined && !("value" in desc)) { Object.defineProperty(detached, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
+        const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
+        Object.defineProperty(detached, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+      } catch { /* keep prototype behavior for non-configurable fields */ }
     }
     return detached;
   }

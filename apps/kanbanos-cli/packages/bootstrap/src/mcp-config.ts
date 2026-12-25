@@ -569,7 +569,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     // reaches the client-defaulted 7410 target) regardless of
     // substrateEnabled/token stripping — otherwise it reaches the MCP
     // client via non-entrypoint callers (substrateEnabled===undefined).
-    if (stripped !== undefined && strippedUrl === undefined && remote && (input.substrateEnabled !== undefined || tokenStrippedNames.includes(name)) && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
+    if (stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
       delete configured[name];
     }
   }

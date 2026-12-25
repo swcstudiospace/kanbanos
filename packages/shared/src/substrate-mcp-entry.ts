@@ -279,10 +279,9 @@ export function isBuiltInSubstrateMcpEntry(
   if (transport === "stdio") return false;
   if (isSubstrateBearer(entry, opts)) return true;
   if (hasCommand(entry)) return false;
-  // URL-less explicit-remote without a bearer proves no 7410 target here
-  // (downstream defaulting elsewhere may target a distinct endpoint) — only
-  // a bearer/7410 URL above makes it built-in; do not over-strip user config.
-  return false;
+  // URL-less explicit-remote without a bearer reaches the client-defaulted
+  // 7410 target, so it is fail-closed built-in (header contract).
+  return hasExplicitRemoteTransport(entry);
 }
 
 /** Live-projection predicate (fail-closed revocation proof): true when a

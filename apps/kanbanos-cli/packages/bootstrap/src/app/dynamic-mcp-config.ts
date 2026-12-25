@@ -330,7 +330,7 @@ export async function createAppMcpConfigurationSource(input: {
       // F-7: hash credential values — the raw key is retained long-lived in
       // prepareCache, so it must never embed raw secrets (rotation still
       // changes the hash and invalidates).
-      const substrateKey = createHash("sha256").update(JSON.stringify([substrateTokenValues, substrateAliasNames, Object.entries({ ...process.env, ...substrateEnvMap }).filter(([k]) => /(?:TOKEN|SECRET|CREDENTIAL|API[-_]?KEY|AUTH)/i.test(k)).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex"); // F-7/F-17: credential-shaped rotations from BOTH env channels (merged), not only options.env
+      const substrateKey = createHash("sha256").update(JSON.stringify([substrateTokenValues, substrateAliasNames, Object.entries({ ...process.env, ...substrateEnvMap }).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex"); // F-4/F-7/F-17: ALL env entries (incl. SUBSTRATE_SERVER_KEY_FINGERPRINT and non-credential aliases) from BOTH channels (merged)
       const computerUse = input.runtimeFeatures?.computerUse === true;
       const explicit = options.runtimeConfig?.mcp;
       // F-5: key every input by content (mcpConfigKey recomputed per read),
@@ -418,7 +418,7 @@ export async function createAppMcpConfigurationSource(input: {
       for (const src of [options.env, process.env]) {
         if (!src) continue;
         for (const [k, v] of Object.entries(src)) {
-          if (v !== undefined && (/(?:TOKEN|SECRET|CREDENTIAL|API[-_]?KEY|AUTH)/i.test(k) || tokenValues.includes(v))) envParts.push(`${k}=${createHash("sha256").update(v).digest("hex")}`); // F-7: never retain raw credential values in the revision string
+          if (v !== undefined) envParts.push(`${k}=${createHash("sha256").update(v).digest("hex")}`); // F-4: every env entry (incl. FINGERPRINT/non-credential aliases); F-7: hashed values only
         }
       }
       const revOf = (v: unknown): string => {

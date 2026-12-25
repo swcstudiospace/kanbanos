@@ -561,9 +561,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
 
   it("F-78/F-2/F-57: URL-less non-stdio entries fail closed (evicted, default to 7410); stdio kept even with substrate bearer var", () => {
     const urlless = { type: "http" };
-    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({ substrate: urlless }); // F-2: URL-less explicit remote without bearer proves no 7410 target here — kept
+    expect(removeSubstrateMcpEntry({ substrate: urlless } as never)).toEqual({}); // F-1: URL-less explicit remote defaults to 7410 — fail-closed eviction
     const projection = { status: "connected", transport: "http", toolCount: 3 };
-    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({ substrate: projection }); // F-2: kept at config level; live-check still treats connected projection as provably live (fail-closed revocation)
+    expect(removeSubstrateMcpEntry({ substrate: projection } as never)).toEqual({}); // F-1: fail-closed eviction at config level too
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/" } } as never)).toEqual({}); // F-3: any-host 7410 may resolve to loopback — evicted
     const stdio = { type: "stdio", command: "mine" };
     expect(removeSubstrateMcpEntry({ substrate: stdio } as never)).toEqual({ substrate: stdio });
