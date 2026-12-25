@@ -157,7 +157,8 @@ const hasWindowsShellExpansion = (value) => {
       // percent-encoding is two URL escapes (a%20b%20c), not an expansion.
       // F-24 (review): no %HH carve-out — '%20a%' / joined '%20%' pair
       // under batch semantics (%2 expands, trailing digit literal).
-      if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
+      // F-21: any paired digit-start inner rejects (%2 expands on the .cmd-shim batch path), incl. whitespace-bearing joined forms ("%20 x%", "%2 0%"); lone unpaired %20 still passes (no pair).
+      if (inner !== "" && /^[0-9]/.test(inner)) return true;
       // F-16 (review): no %HH carve-out — a digit+letter paired inner
       // (a%20b%20c -> "20b") rejects because %2 expands on the .cmd
       // shim path; a lone unpaired %20 still passes above.
@@ -168,7 +169,7 @@ const hasWindowsShellExpansion = (value) => {
       // inners), so exempt whitespace-bearing digit+letter inners to
       // keep multi-arg %20 URLs passing like a lone %20. Single-token
       // digit+letter inners (a%20b%20c) still reject.
-      if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner) && !/\s/.test(inner)) return true;
+      // (digit-start pairs already rejected above — no whitespace exemption, F-21)
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -494,6 +495,23 @@ export function isTrustedWindowsCscCandidate(
     if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) return null;
   }
   return resolved;
+}
+
+// F-13: vetted-csc proof is an internal token minted only here after
+// isTrustedWindowsCscCandidate re-vets and hashes the file; callers cannot
+// mint one by supplying a hash of their own file. WeakMap keeps the pinned
+// {path,hash,env} unforgeable and out of spawnSync options.
+const vettedCscTokens = new WeakMap();
+export function vetWindowsCscForSpawn(candidate, env = process.env, resolveRealPath = realpathSync) {
+  const vetted = isTrustedWindowsCscCandidate(candidate, env, resolveRealPath);
+  if (!vetted) throw new Error(`refusing csc.exe failing vetting: ${candidate}`);
+  const hash = createHash("sha256").update(readFileSync(vetted)).digest("hex");
+  const token = Object.freeze(Object.create(null));
+  vettedCscTokens.set(token, { path: vetted, hash, env });
+  return token;
+}
+function vettedCscForToken(token) {
+  return token && (typeof token === "object" || typeof token === "function") ? vettedCscTokens.get(token) : undefined;
 }
 
 function resolveTrustedWindowsSystemTool(
@@ -1547,14 +1565,16 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // F-21 (review): vetted-csc path — re-verify trust + pinned hash
         // inside the resolver (immediately before spawnSync), not only
         // in the caller, narrowing the recheck-to-exec TOCTOU window.
-        if (options.__vettedCscHash) {
-          // F-14 (review round-4): thread the caller's vetted env
-          // (__vettedCscEnv, stripped from spawnSync options in
-          // runCommand below) so the resolver re-vet uses the exact env
-          // the caller vetted under; fall back to the resolver env.
-          const vetEnv = options.__vettedCscEnv ?? env;
-          if (isTrustedWindowsCscCandidate(command, vetEnv, resolveReal) !== command.toLowerCase().replace(/\//g, "\\")) throw new Error(`refusing csc.exe failing resolver re-vet: ${command}`);
-          if (createHash("sha256").update(readFileSync(command)).digest("hex") !== options.__vettedCscHash) throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
+        // F-13: only an internal token (vetWindowsCscForSpawn) proves vetting; caller-supplied hashes prove nothing. F-14: compare canonical vetted path to the re-vet return and spawn that return, not the caller's spelling.
+        if (options.__vettedCscHash !== undefined || options.__vettedCscEnv !== undefined) throw new Error(`refusing caller-supplied vetted-csc hash/env for: ${command}; use vetWindowsCscForSpawn`);
+        if (options.__vettedCscToken !== undefined) {
+          const vetted = vettedCscForToken(options.__vettedCscToken);
+          if (!vetted) throw new Error(`refusing csc.exe with unrecognized vetted token: ${command}`);
+          const canon = (p) => p.replace(/\//g, "\\").toLowerCase();
+          const rechecked = isTrustedWindowsCscCandidate(command, vetted.env, resolveReal);
+          if (!rechecked || canon(rechecked) !== canon(vetted.path)) throw new Error(`refusing csc.exe failing resolver re-vet: ${command}`);
+          if (createHash("sha256").update(readFileSync(rechecked)).digest("hex") !== vetted.hash) throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
+          return directExe(rechecked);
         }
         return directExe(command);
       }
@@ -1946,6 +1966,10 @@ export function assertNoJoinedWindowsShellExpansion(tokens) {
 }
 
 export function runCommand(command, args, options = {}) {
+  // F-13: vetted-csc token/legacy keys are destructured before any spread so resolver/spawnSync never read caller-supplied hash/env.
+  const { __vettedCscToken: _vettedCscToken, __vettedCscHash: _legacyHash, __vettedCscEnv: _legacyEnv, ..._restOwned } = options;
+  if (_legacyHash !== undefined || _legacyEnv !== undefined) throw new Error("refusing caller-supplied __vettedCscHash/__vettedCscEnv; use vetWindowsCscForSpawn");
+  options = { ..._restOwned, __vettedCscToken: _vettedCscToken };
   // F-11/F-16: strip caller `shell`/`allowCallerNamedPath`/`allowWindowsEnvExpansion`
   // before spreading into spawnSync — the resolved shell (or its absence for a
   // direct .exe) is authoritative, `shell: undefined` must never be emitted,
@@ -2000,10 +2024,10 @@ export function runCommand(command, args, options = {}) {
     // with one in an arg forms a %VAR% cmd.exe would expand.
     if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]);
   }
-  // F-14: vetted-csc threading was consumed by the resolver above;
-  // never forward __vettedCscEnv/__vettedCscHash to spawnSync.
+  // F-13: token consumed by resolver above; never forward vetted keys to spawnSync.
   delete spawnOptions.__vettedCscEnv;
   delete spawnOptions.__vettedCscHash;
+  delete spawnOptions.__vettedCscToken;
   const result = spawnSync(spawnCommand, spawnArgs, {
     stdio: "inherit",
     ...spawnOptions,
@@ -2025,6 +2049,9 @@ export function runCommand(command, args, options = {}) {
 }
 
 export function runCommandAndReadStdout(command, args, options = {}) {
+  const { __vettedCscToken: _vettedCscToken2, __vettedCscHash: _legacyHash2, __vettedCscEnv: _legacyEnv2, ..._restOwned2 } = options;
+  if (_legacyHash2 !== undefined || _legacyEnv2 !== undefined) throw new Error("refusing caller-supplied __vettedCscHash/__vettedCscEnv; use vetWindowsCscForSpawn");
+  options = { ..._restOwned2, __vettedCscToken: _vettedCscToken2 };
   // F-11: see runCommand — caller shell/opt-ins stripped, no shell:undefined.
   // F-12: allowEnvExpansionChars is likewise stripped/rejected up front.
   const {
@@ -2063,6 +2090,7 @@ export function runCommandAndReadStdout(command, args, options = {}) {
   }
   delete spawnOptions.__vettedCscEnv;
   delete spawnOptions.__vettedCscHash;
+  delete spawnOptions.__vettedCscToken;
   const result = spawnSync(spawnCommand, spawnArgs, {
     encoding: "utf8",
     ...spawnOptions,

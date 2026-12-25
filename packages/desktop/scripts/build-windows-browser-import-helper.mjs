@@ -10,6 +10,7 @@ import {
   isTrustedWindowsCscCandidate,
   resolveTrustedWindowsSystemRoot,
   runCommand,
+  vetWindowsCscForSpawn,
 } from "../../../scripts/spawn-command.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -125,7 +126,7 @@ if (!cscPath) {
 // vetting and re-check is also refused (path equality alone cannot see it).
 // F-13: the !cscPath guard above precedes this read, so a stripped-env win32
 // run (null root, no candidates) fails closed there, never reaching cscHash.
-const cscHash = createHash("sha256").update(readFileSync(cscPath)).digest("hex");
+// F-13: hash is pinned inside vetWindowsCscForSpawn at token mint (below), never caller-supplied.
 mkdirSync(outputDir, { recursive: true });
 rmSync(outputPath, { force: true });
 const numericVersion = appVersion.split("-", 1)[0].split(".");
@@ -168,9 +169,7 @@ try {
   if (!recheckedCsc || canonicalSpelling(recheckedCsc) !== canonicalSpelling(cscPath)) {
     throw new Error(`browser-import helper: csc candidate ${cscPath} failed pre-spawn re-vet by isTrustedWindowsCscCandidate (possible TOCTOU path swap); refusing to spawn`);
   }
-  if (createHash("sha256").update(readFileSync(recheckedCsc)).digest("hex") !== cscHash) {
-    throw new Error(`browser-import helper: csc candidate ${cscPath} content changed since vetting (possible same-path TOCTOU swap); refusing to spawn`);
-  }
+  const vettedCscToken = vetWindowsCscForSpawn(recheckedCsc, cscVetEnv);
   runCommand(
     recheckedCsc,
     [
@@ -185,7 +184,7 @@ try {
       resolve(sourceRoot, "Program.cs"),
       generatedAssemblyInfoPath,
     ],
-    { allowCallerNamedPath: true, __vettedCscHash: cscHash, __vettedCscEnv: cscVetEnv },
+    { allowCallerNamedPath: true, __vettedCscToken: vettedCscToken },
   );
 } catch (error) {
   // F-22: only a trust refusal is a re-check failure; a compiler exit
@@ -206,7 +205,11 @@ try {
   // re-vet readFileSync (syscall open/read, codes ENOENT/EACCES…)
   // are not spawn failures — check them before the spawn branch.
   const isSpawnError = typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && error.syscall.startsWith("spawn");
-  if (!isSpawnError && (/failed pre-spawn re-vet|content changed since vetting|refusing csc\.exe/i.test(msg) || (typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && !error.syscall.startsWith("spawn")))) {
+  // F-20: fs errors from the re-vet read (open/read, ENOENT…) are read failures, not trust refusals — classify separately so a missing csc.exe is not masked.
+  if (!isSpawnError && typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && ["open", "read"].includes(error.syscall)) {
+    throw new Error(`browser-import helper: csc candidate ${cscPath} re-vet read failed (${error.code}: ${msg})`, { cause: error });
+  }
+  if (!isSpawnError && /failed pre-spawn re-vet|content changed since vetting|refusing csc\.exe/i.test(msg)) {
     throw new Error(
       `browser-import helper: csc candidate ${cscPath} was vetted by isTrustedWindowsCscCandidate but runCommand re-check/spawn refused it: ${msg}`,
       { cause: error },

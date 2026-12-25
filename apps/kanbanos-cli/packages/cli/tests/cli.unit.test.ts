@@ -1425,7 +1425,7 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // Capability probes must not believe the mutating surface exists.
       // F-26 (review): coherent surface — mutating optionals read as a
       // function via get, so `in` must agree (present).
-      if (knownOptionalMembers.has(prop)) return mutatingOptionalMembers.has(prop);
+      if (knownOptionalMembers.has(prop)) return false; // F-15/F-16: absent optionals (mutating incl.) report absent via `in`; only direct get reaches the stub
       // Unknown members report absent WITHOUT recording: a legitimate
       // `'x' in app` capability probe must not spuriously fail; only a
       // direct get/call of an unknown member records (in `get` above).
@@ -1437,17 +1437,13 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     ownKeys(target) {
       // F-26 (review): enumeration agrees with get/in — mutating stubs
       // are listed so spread/Object.assign cannot silently lose them.
-      const own = Reflect.ownKeys(target);
-      return [...own, ...[...mutatingOptionalMembers].filter((k) => !own.includes(k))];
+      return Reflect.ownKeys(target); // F-15/F-16: enumeration lists only own keys; absent optionals are not materialized by spread
     },
     getOwnPropertyDescriptor(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) {
         return Reflect.getOwnPropertyDescriptor(target, prop);
       }
-      // F-26 (review): descriptor agrees with get/in for mutating stubs.
-      if (typeof prop === "string" && mutatingOptionalMembers.has(prop)) {
-        return { configurable: true, enumerable: true, writable: true, value: recordingStub(prop) };
-      }
+      // F-15/F-16: absent optionals have no descriptor (agrees with has/ownKeys); recordingStub is never created by descriptor probes.
       return undefined;
     },
   }) as unknown as CommandCenterApp;
@@ -1568,16 +1564,16 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   // descriptor/spread — mutating stubs are reachable only via direct
   // get (stable identity, records on call), never enumerated.
   // F-26 (review): coherent surface — mutating stub present via get/in/keys/descriptor/spread alike.
-  assert.equal("setModel" in app, true);
+  assert.equal("setModel" in app, false); // F-15/F-16: absent optional reports absent via `in`
   assert.equal(app.setModel, app.setModel);
   assert.equal((app as unknown as Record<string, unknown>).constructor, undefined);
   assert.equal((app as unknown as Record<string, unknown>).prototype, undefined);
   unexpected.length = 0;
   assert.equal("getMode" in app, false);
-  assert.equal(Object.keys(app).includes("setModel"), true);
-  assert.equal(({ ...app } as Record<string, unknown>).setModel, app.setModel);
+  assert.equal(Object.keys(app).includes("setModel"), false); // F-15/F-16
+  assert.equal(({ ...app } as Record<string, unknown>).setModel, undefined); // spread must not materialize stubs
   assert.equal(Object.keys(app).includes("getMode"), false);
-  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel")?.value, app.setModel);
+  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel"), undefined); // F-15/F-16
   assert.equal(Object.getOwnPropertyDescriptor(app, "getMode"), undefined);
   assert.equal(Object.keys(app).includes("totallyUnknownMember"), false);
   app.getMode?.();

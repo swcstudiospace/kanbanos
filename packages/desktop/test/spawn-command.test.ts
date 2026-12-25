@@ -1754,6 +1754,13 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     expect(quoteArgsForWindowsShell(["100%%5"])).toEqual(["100%%5"]);
     // F-16 (review): no %HH carve-out — paired "20b" rejects (%2 expands).
     expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
+    // F-21: joined digit-start pairs reject (%2 expands on .cmd-shim batch path); lone %20 passes.
+    expect(() => quoteArgsForWindowsShell(["%20", "x%"])).toThrow();
+    expect(() => quoteArgsForWindowsShell(["%2", "0%"])).toThrow();
+    expect(quoteArgsForWindowsShell(["%20"])).toEqual(["%20"]);
+    // F-13: forged vetted token / caller hash refuse in the resolver.
+    expect(() => resolveWindowsShellSpawn("C:\\Tools\\csc.exe", { env: {}, allowCallerNamedPath: true, __vettedCscToken: {} } as never)).toThrow(/unrecognized vetted token/);
+    expect(() => resolveWindowsShellSpawn("C:\\Tools\\csc.exe", { env: {}, allowCallerNamedPath: true, __vettedCscHash: "abc" } as never)).toThrow(/caller-supplied/);
     // F-13 (review): direct-.exe caller-named paired-% paths fail closed
     // like the shell (.cmd) branch below, incl. process.execPath spelling.
     expect(() =>

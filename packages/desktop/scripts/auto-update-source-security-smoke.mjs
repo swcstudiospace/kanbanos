@@ -39,6 +39,8 @@ if (delegated.length > 0) {
   if (r.error) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation failed to start: ${r.error.message}`); process.exit(1); }
   if (r.signal) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation terminated by signal ${r.signal}`); process.exit(1); }
   if (r.status !== 0) process.exit(r.status ?? 1);
+  // F-17: legacy delegated invocation runs BOTH legs — fall through to the source-text assertions below instead of exiting on the behavioral result alone.
+  console.log(`auto-update-source-security-smoke: delegated behavioral leg (${delegated.join(" ")}) passed; running source-text assertions`);
 }
 
 const source = readFileSync(

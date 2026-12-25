@@ -461,6 +461,8 @@ for (const scenario of scenarios) {
     );
     const tokenPatchErrorFile = await readFile(resolve(root, "token-patch-error-B.txt"), "utf8").catch(() => null);
     assert.equal(tokenPatchErrorFile, null, `${scenario.name}: tokenCalls audit patch must not fail (error=${tokenPatchErrorFile})`);
+    const tokenPatchErrorFileA = await readFile(resolve(root, "token-patch-error-A.txt"), "utf8").catch(() => null); // F-19: phase A audit file is gated too, not only B
+    assert.equal(tokenPatchErrorFileA, null, `${scenario.name}: phase A tokenCalls audit patch must not fail (error=${tokenPatchErrorFileA})`);
     assert.equal(B.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (B.tokenPatchError=${B.tokenPatchError})`);
     assert.equal(A.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (A.tokenPatchError=${A.tokenPatchError})`);
     assert.equal(

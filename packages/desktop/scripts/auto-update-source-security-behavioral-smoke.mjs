@@ -275,7 +275,7 @@ async function settle(predicate, windowMs = 1500, allowInFlight = false) {
   // resolver call that produces no finished response in the window (lazy
   // retry, swallowed throw) must still reset the stability clock.
   // F-17 (round-4): serverInFlight IS in the signature (its change resets the clock like a finish does) but no longer gates held — a held/slow response with a constant in-flight count must not spin to the deadline when state is already final.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + serverInFlight + '|' + wire.length + '|' + tokenCalls + '|' + (globalThis.__smokeLogs?.length ?? 0);
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + tokenCalls + '|' + (globalThis.__smokeLogs?.length ?? 0); // F-18: wire.length/serverInFlight excluded — responsesFinished counts finishes; a legit late request must not reset the clock to the deadline
   let last = null;
   // F-14/F-15: 10s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
@@ -284,7 +284,8 @@ async function settle(predicate, windowMs = 1500, allowInFlight = false) {
   // condition and body and reset both clocks on a predicate rise, so a
   // flapping updater could loop to the deadline even once the final state
   // was correct.
-  const deadline = Date.now() + Math.max(10000, windowMs * 3);
+  const timeoutMs = Math.max(10000, windowMs * 3); // F-18: deadline and message share this value
+  const deadline = Date.now() + timeoutMs;
   // F-19: held also requires no response in flight, so a predicate that
   // is already true at entry cannot snapshot over a slow late response.
   // F-17 (this round): predicate/signature evaluated ONCE per iteration
@@ -316,7 +317,7 @@ async function settle(predicate, windowMs = 1500, allowInFlight = false) {
     if (held && settledSince === null) settledSince = now;
     const finishFresh = lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < WINDOW;
     if (held && settledSince !== null && now - settledSince >= WINDOW && !finishFresh) break;
-    if (now > deadline) { const msg = 'settle timed out after 10s; state=' + last; console.error(msg); try { writeFileSync(resolve(root, 'result.json'), JSON.stringify({ error: msg }, null, 2)); } catch {} try { app.exit(1); } catch {} throw new Error(msg); }
+    if (now > deadline) { const msg = 'settle timed out after ' + timeoutMs + 'ms; state=' + last; console.error(msg); try { writeFileSync(resolve(root, 'result.json'), JSON.stringify({ error: msg }, null, 2)); } catch {} try { app.exit(1); } catch {} throw new Error(msg); }
     await new Promise((d) => setTimeout(d, 50));
   }
 }
