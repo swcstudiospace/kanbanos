@@ -92,7 +92,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // F-9: detach from Base.prototype — every clone-time prop is already
         // shadowed above, so post-clone additions to Base.prototype must not
         // leak into the pristine restore.
-        try { Object.setPrototypeOf(wrapper["prototype"] as object, Object.prototype); } catch { /* keep Base chain */ } // F-5: detach from live Base.prototype — parenting on it leaks post-clone additions/mutations into the pristine clone
+        // F-6 (round2): do NOT sever to Object.prototype — that broke `instanceof Base` and grandparent prototype methods for pristine-restored handlers. Clone-time props are shadowed above; keeping the Base chain preserves instanceof (tradeoff: post-clone Base.prototype additions remain visible, as F-36 notes).
       } catch { /* wrapper keeps Base prototype */ }
     } else {
       wrapper = function (this: unknown, ...args: unknown[]) { if (new.target) return Reflect.construct(src as unknown as new (...a: unknown[]) => object, args, new.target as unknown as new (...a: unknown[]) => object); return src.apply(this, args); } as unknown as Record<string, unknown>;
@@ -107,7 +107,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // so instances stay `instanceof` the original constructor (the cloned
         // own fields shadow, detaching caller mutation of those fields).
         const clonedProtoObj = cloneSnapshotWithFallback(protoDesc.value, seen);
-        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, Object.prototype); } catch { /* keep cloned shape */ } // F-5: detach from live original prototype (all chain props shadowed below) so post-clone mutations cannot leak in
+        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, protoDesc.value as object); } catch { /* keep cloned shape */ } // F-6 (round2): parent on the ORIGINAL prototype object so instances stay `instanceof` the original constructor (own shadowed props above/below win); severing to Object.prototype broke instanceof
         // F-3: shadow ancestor-prototype own props (closest wins) so later
         // grandparent mutation cannot leak through the original-prototype parent.
         try {
@@ -645,7 +645,7 @@ function createConfigView(
                   // F-6: no pristine restore possible — adopt the mutated
                   // content key so later reads serve stably instead of
                   // re-running prepare + queueing a notification per read.
-                  currentKey = mutatedKey; syncFingerprint(); handled = true;
+                  currentKey = mutatedKey; handled = true; // F-7 (round2): do NOT syncFingerprint — that legitimized caller-mutated content as the trusted baseline and defeated pristine restore on later reads
                 }
               } else {
                 handled = true;
@@ -683,10 +683,10 @@ function createConfigView(
               if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
             } else if (mutatedKey !== null) {
               // No restore possible: adopt the current content key without notifying. Keeping lastRawSnapshot=next makes the next read return stably instead of queueing a notification per read (unbounded microtask loop).
-              currentKey = mutatedKey; syncFingerprint(); // F-32: adopt fingerprint too, else fpMutated stays true and every read re-runs prepare forever
+              currentKey = mutatedKey; // F-7 (round2): do NOT adopt the mutated fingerprint as trusted baseline (prepare re-runs per read in this no-restore path — acceptable vs legitimizing mutation)
             } else {
               // F-6: unkeyable mutated content (mutatedKey===null) with no pristine clone — adopt sentinel so subsequent reads take the stable branch instead of re-running prepare+snapshot() per read.
-              currentKey = "\u0000unkeyable"; syncFingerprint(); // F-32
+              currentKey = "\u0000unkeyable"; // F-7 (round2): keep pristine fingerprint baseline, do not sync from mutated content
             }
           } else { lastRefreshFailureKey = undefined; }
         }

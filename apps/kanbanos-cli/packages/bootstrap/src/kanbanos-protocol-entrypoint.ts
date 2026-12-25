@@ -1522,7 +1522,11 @@ export async function runKanbanOSProtocolAgent(
       // F-1: a pending failed eviction bypasses the early return so the
       // next detached/offline publish retries refresh+eviction.
       const pendingEviction = !trusted && substrateEvictionPendingBySession.has(status.sessionId);
-      if (!pendingEviction && (substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted) return;
+      if (!pendingEviction && (substrateMcpTrustedBySession.get(status.sessionId) ?? false) === trusted) {
+        // F-9 (round2): toggle-on republishes `attaching` with trusted unchanged (marker already false) — bump the epoch so in-flight toggle-off late watchers captured under the old epoch stand down instead of evicting the re-enabled session.
+        if (status.state === "attaching") substrateMcpEpochBySession.set(status.sessionId, ++substrateEpochCounter);
+        return;
+      }
       substrateEvictionPendingBySession.delete(status.sessionId);
       substrateMcpTrustedBySession.set(status.sessionId, trusted);
       const epoch = ++substrateEpochCounter;

@@ -475,9 +475,8 @@ export function resolveEffectiveMcpConfiguration(input: {
             if (k === "constructor") continue;
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined || "value" in d || typeof d.get !== "function") continue;
-            let gv: unknown;
-            try { gv = d.get.call(protoObj); } catch { continue; }
-            if (containsTokenReference(gv, new Set())) return { keep: false, changed: true, lost: true };
+            // F-5/F-14 (round2): never invoke prototype getters during scrub (untrusted code, TOCTOU) — any proto accessor on a by-reference callable fails closed without invocation; a throwing getter is likewise a drop, never clean-by-default.
+            return { keep: false, changed: true, lost: true };
           }
         }
       }
@@ -521,9 +520,8 @@ export function resolveEffectiveMcpConfiguration(input: {
           for (const k of Reflect.ownKeys(p)) {
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined || "value" in d || typeof d.get !== "function") continue;
-            let gv: unknown;
-            try { gv = d.get.call(value); } catch { continue; }
-            if (containsTokenReference(gv, new Set())) return { keep: false, changed: true, lost: true };
+            // F-5/F-14 (round2): do not invoke proto getters (side effects/TOCTOU; catch-continue was fail-open for throw-once getters) — any proto accessor on a by-reference entry fails closed uninvoked.
+            return { keep: false, changed: true, lost: true };
           }
         }
         return { keep: true, value, changed: false, lost: false };
@@ -601,7 +599,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     // F-3: evict EVERY URL-less explicit-remote survivor regardless of
     // name/token-stripping — a renamed {type:'http'} with no bearer at all
     // still defaults to port 7410 in the client (7410 squatter risk).
-    if (stripped !== undefined && strippedUrl === undefined && remote && (name === "substrate" || tokenStrippedNames.has(name))) { // F-8: only substrate-named or bearer-stripped survivors evict; other URL-less user entries are preserved
+    if (stripped !== undefined && strippedUrl === undefined && remote) { // F-1 (round2): evict EVERY URL-less explicit-remote survivor, matching canonical isBuiltInSubstrateMcpEntry — a renamed {type:'http'} with a non-token header still defaults to 7410
       delete configured[name];
     }
     } catch { delete configured[name]; } // F-7 fail-closed on throwing getters

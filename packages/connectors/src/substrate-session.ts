@@ -21,6 +21,7 @@ import {
   isBuiltInSubstrateMcpEntry as canonicalIsBuiltInSubstrateMcpEntry,
   isLoopbackHost,
   isProvablyLiveSubstrateMcpEntry as canonicalIsProvablyLiveSubstrateMcpEntry,
+  urlTargets7410,
 } from "@kanbanos/shared/substrate-mcp-entry";
 
 export const SUBSTRATE_DEFAULT_URL = "http://127.0.0.1:7410/";
@@ -225,6 +226,8 @@ function isValidSteeringContent(request: SteeringRequest): boolean {
     request.message.trim() !== "" &&
     request.message.length <= SUBSTRATE_MAX_STEERING_MESSAGE_LENGTH &&
     !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(request.message) &&
+    // F-11 (round2): reject format/zero-width chars anywhere in the ORIGINAL message — the framed output uses the original, so a zero-width-joined fence (<\u200b<<) must never reach the model even if the normalized check would catch it.
+    !/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD]/.test(request.message) &&
     !fenceLike(request.message) &&
     !fenceLike(normalized)
   );
@@ -322,8 +325,8 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // hash interpretation so an operator provisioning the natural bare-hex
   // SPKI fingerprint (no `sha256:` prefix) does not fail every attestation.
   // Trust still requires the presented key's SPKI digest to equal the pin.
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // F-3: bare 64-hex is a raw key ONLY, never also a hash pin
-  if (hashPin !== undefined && pinned === null) {
+  const hashPin = /^(?:sha256:)?([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // F-2 (round2): bare 64-hex is also tried as an SPKI-digest fingerprint; signature verification against the raw-interpretation pinned key is still required, so trying both interpretations cannot accept an unsigned/wrong key
+  if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
       try {
@@ -362,7 +365,7 @@ const defaultProbe: SubstrateProbe = async (url, timeoutMs, token, serverKeyFing
       { method: "GET", headers: { [SUBSTRATE_CHALLENGE_HEADER]: nonce } },
       timeoutMs,
     );
-    if (response.status < 200 || response.status >= 300) return false; // F-24: Connection:close here is fine — no bearer follows on this socket
+    // F-3 (round2): a genuine Substrate may answer the unauthenticated challenge with 401 (like Phoenix) plus proof headers — accept any status here and let header attestation below decide, matching the register path. Non-2xx without valid proof still fails.
     return (
       headerValue(response.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() === SUBSTRATE_SERVICE_ID &&
       verifyAttestation(response.headers, nonce, expectedEndpointOf(parsed), serverKeyFingerprint)
@@ -880,15 +883,8 @@ export class SubstrateSessionRegistry {
       // evicts it (capacity drops must not manufacture eviction).
       return dropped("capacity");
     }
-    if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) {
-      const evictCount = Math.ceil(SUBSTRATE_MAX_SEEN_REQUEST_IDS / 2);
-      let evicted = 0;
-      for (const oldest of record.seenRequestIds) {
-        if (evicted >= evictCount) break;
-        record.seenRequestIds.delete(oldest);
-        evicted += 1;
-      }
-    }
+    // F-10 (round2): never evict seen ids — an authenticated flood must not manufacture a replay window for an evicted victim id. At capacity, drop new ids fail-closed (not marked seen); exactly-once holds for every admitted id for the session lifetime.
+    if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) return dropped("capacity");
 
     record.seenRequestIds.add(request.requestId);
     record.pending.push(Object.freeze({ ...request }));
@@ -1456,6 +1452,10 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
   if (Object.prototype.hasOwnProperty.call(safeServers, SUBSTRATE_MCP_SERVER_NAME)) return { ...safeServers };
   if (entry === undefined) return { ...safeServers };
+  // F-12 (round2): refuse to install a bearer-less direct-7410 explicit entry — the non-conforming shape §7 prohibits; such an entry must go through resolveEffective removal, not bypass it via this merge helper.
+  try {
+    if (typeof entry.url === "string" && urlTargets7410(entry.url) && !entry.bearerTokenEnvVar) return { ...safeServers };
+  } catch { return { ...safeServers }; }
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
 

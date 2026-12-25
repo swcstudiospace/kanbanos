@@ -119,10 +119,15 @@ function identityMemoKey(value: unknown, cacheIdentity?: object): string | null 
       // F-7: symbol/non-enumerable/accessor own props are invisible to the
       // Object.entries walk below — mutating one must not hit the same fp.
       // Throwing bypasses the memo (caller falls back to full content key).
+      const extraParts: string[] = [];
       for (const k of Reflect.ownKeys(v)) {
         if (Array.isArray(v) && k === "length") continue;
         const d = Object.getOwnPropertyDescriptor(v, k);
-        if (typeof k === "symbol" || d === undefined || !d.enumerable || !("value" in d)) throw new Error("unkeyable own prop");
+        // F-13 (round2): fingerprint symbol/non-enumerable/accessor own props WITHOUT invoking getters (descriptor ref-ids only) instead of throwing to memoBypass — a symbol-keyed broker handler field no longer forces full re-prepare (and snapshot identity churn) on every read.
+        if (typeof k === "symbol") { extraParts.push(`#sym:${k.description ?? ""}=${d !== undefined && "value" in d ? fingerprint(d.value, seen) : `#acc${d?.get ? memoRefId(d.get) : 0}`}`); continue; }
+        if (d === undefined) { extraParts.push(`${k}=#nodesc`); continue; }
+        if (!("value" in d)) { extraParts.push(`${k}=#acc${d.get ? memoRefId(d.get) : 0}/${d.set ? memoRefId(d.set) : 0}`); continue; }
+        if (!d.enumerable) extraParts.push(`${k}=${fingerprint(d.value, seen)}`);
       }
       let fp: string;
       if (Array.isArray(v)) {
@@ -152,6 +157,7 @@ function identityMemoKey(value: unknown, cacheIdentity?: object): string | null 
           .join(",");
         fp = `${prefix}{${props}}`;
       }
+      if (extraParts.length > 0) fp += `#extra{${extraParts.join(",")}}`; // F-13 (round2)
       completed.set(cacheKey, fp);
       return fp;
     } finally {

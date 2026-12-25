@@ -88,7 +88,7 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(hasLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true); // F-1: real URL-less pooled projection under `substrate` is not proved revoked while connected
     expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true); // F-1/F-8: URL-less connected under `substrate` is the real pooled projection and counts as live for trusted verification (absent-entry unproven while connected)
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // URL-less projection under any other key proves no target
-    expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/" } })).toBe(true); // F-2: any-host 7410 is built-in for trusted verification (may resolve to loopback)
+    expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/" } })).toBe(false); // F-8 (round2): trusted path counts only loopback-7410 as substrate-live; a distinct any-host 7410 user entry must not fail trusted verification forever
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/", status: "disconnected" } })).toBe(false); // F-2: terminal status proves unreachable
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://127.0.0.1:7410/" } })).toBe(true);
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://[::ffff:127.0.0.1]:7410/" } })).toBe(true); // F-1: mapped-IPv6 loopback is provably live per canonical isLoopbackHost

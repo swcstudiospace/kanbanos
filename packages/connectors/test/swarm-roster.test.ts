@@ -64,7 +64,8 @@ describe("substrate attach", () => {
     expect(buildSubstrateMcpEntry("http://localhost:7410", "SUBSTRATE_TOKEN")).toEqual({ type: "http", url: "http://localhost:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" });
     expect(buildSubstrateMcpEntry("http://[::1]:7410", "SUBSTRATE_TOKEN")).toEqual({ type: "http", url: "http://[::1]:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" });
     expect(() => buildSubstrateMcpEntry("https://substrate.example.com", "SUBSTRATE_TOKEN")).toThrow(/loopback/);
-    expect(buildSubstrateMcpEntry("http://foo.localhost:7410", "SUBSTRATE_TOKEN").url).toContain("foo.localhost"); // F-4: canonical loopback set, same as assertLoopbackHttpUrl
+    expect(() => buildSubstrateMcpEntry("http://foo.localhost:7410", "SUBSTRATE_TOKEN")).toThrow(/loopback/); // F-12 (round2): builder accepts only canonical 127.0.0.1/localhost/[::1]
+    expect(() => buildSubstrateMcpEntry("http://127.0.0.1:7410")).toThrow(/environment variable/); // F-12 (round2): bearer-less direct-7410 entry is no longer minted
     expect(() => buildSubstrateMcpEntry("http://127.0.0.1:7410", "token value")).toThrow(/environment variable/);
   });
 });

@@ -242,12 +242,12 @@ export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: Substr
     // nothing); terminal statuses prove unreachable, as in
     // isProvablyLiveSubstrateMcpEntry.
     try {
-      if (typeof entry === "string") return urlTargets7410(entry.replace(/\u0000/g, ""));
+      if (typeof entry === "string") return urlTargetsLoopback7410(entry.replace(/\u0000/g, "")); // F-8 (round2): trusted path counts only loopback-7410 as substrate-live; a distinct any-host 7410 user entry must not fail trusted verification forever
       if (entry === null || typeof entry !== "object") return false;
       const rec = entry as Record<string, unknown>;
       const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
       if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-      return entryUrls(rec).some(urlTargets7410);
+      return entryUrls(rec).some(urlTargetsLoopback7410); // F-8 (round2): loopback-only for trusted verification (config-level removal stays any-host fail-closed)
     } catch { return true; } // F-39: unreadable entry fail-closes to still-live
   });
 }
@@ -292,7 +292,11 @@ export async function toggleToolkitTool(
           try {
             if (context.substrate?.isReverifyInFlight?.(sessionId) === true) return true;
             const sub = context.substrate;
-            return typeof sub?.attachStatus === "function" && (sub.attachStatus(sessionId) ?? []).some((s) => s.state === "attaching");
+            if (typeof sub?.attachStatus !== "function") return false;
+            const statuses = sub.attachStatus(sessionId) ?? [];
+            if (statuses.some((s) => s.state === "attaching")) return true;
+            // F-9 (round2): a stale `attached` projection (registry not yet republished after toggle-on, epoch unchanged) with no fresh verified attach is also a pending re-attach — defer late eviction instead of destroying the re-enabled session.
+            return statuses.some((s) => s.state === "attached") && context.substrate?.hasVerifiedAttach?.(sessionId) !== true;
           } catch { return false; }
         };
         // F-2: bound every app-operation await (reload/list/close) so a hung

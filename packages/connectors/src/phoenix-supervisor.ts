@@ -359,6 +359,8 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string): v
 function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
+    // F-15 (round2): env keys are case-sensitive on POSIX — a lowercase `path`/`home` must not pass the uppercase allowlist check and create duplicate PATH/path entries; only win32 matching is case-insensitive.
+    if (process.platform !== "win32" && key !== key.toUpperCase()) continue;
     const upper = key.toUpperCase();
     // F-16: HOME is kept only as a plain absolute path (many binaries need
     // it); PATH keeps only fixed system bin dirs.
@@ -1143,7 +1145,8 @@ export class PhoenixSupervisor {
               // dial gated by the fresh proof+pid above and synchronous
               // childSendable() at send time (beforeSend) — skipping it
               // would never become ready against a close-mode Phoenix.
-              authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshReusable ? freshUnauthenticated.socket : undefined, childSendable);
+              // F-4 (round2): never send the bearer on an unpinned fresh dial — childSendable() proves only pid liveness, not port ownership, so a squatter that won the port after the fresh proof (child alive but unbound) would harvest it. Poll again for a reusable pinned socket instead.
+              if (freshReusable) authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshUnauthenticated.socket, childSendable);
             }
           }
           if (authenticated !== undefined && authenticated.status === 401) {

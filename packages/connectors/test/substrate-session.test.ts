@@ -457,7 +457,8 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
   it("F-1: no direct-7410 default is merged (spec §7 non-conforming); explicit entry wins", () => {
     expect(mergeSubstrateMcpEntry({})).toEqual({}); // F-4: no default entry and no crash for legacy callers
     const explicit = mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL });
-    expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual(explicit);
+    expect(explicit).toEqual({}); // F-12 (round2): bearer-less direct-7410 explicit entry is not installed via merge
+    expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual({});
     expect(Object.keys(explicit)).toEqual(["substrate"]);
   });
 

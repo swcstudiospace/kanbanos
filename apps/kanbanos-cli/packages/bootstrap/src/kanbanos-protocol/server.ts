@@ -454,7 +454,24 @@ export class KanbanOSProtocolAgentServer {
       // hasProvablyLiveSubstrateMcpEntry counts a URL-less connected
       // projection under `substrate` (the real pooled projection) as live,
       // so success is never reported while it may still be connected.
-      const stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
+      let stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
+      if (stillBuiltIn) {
+        // F-8 (round2): a URL-less connected projection may merely be disconnect-lag from the previous untrusted state, not a surviving entry — actively disconnect the live names and re-list once before failing trusted verification (avoids retry/evict loops on reconciling projections).
+        try {
+          for (const name of liveSubstrateMcpEntryNames(liveNow, this.context.deps.env)) {
+            try { await boundedApp(() => record.app.disconnectMcpServer?.(name), "disconnectMcpServer"); } catch { /* re-list below decides */ }
+          }
+          assertCurrent();
+          if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+          const relisted = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
+          assertCurrent();
+          if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+          stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(relisted, this.context.deps.env);
+        } catch (retryError) {
+          if (retryError instanceof Error && /verified attach expired/.test(retryError.message)) throw retryError;
+          /* fall through to the provablyLive throw below based on the first listing */
+        }
+      }
       if (stillBuiltIn) throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`), { provablyLive: true as const });
       assertDisconnectProved();
     };
