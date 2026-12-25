@@ -46,6 +46,14 @@ const delegated = process.argv.slice(2);
   if (r.error) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation failed to start: ${r.error.message}`); process.exit(1); }
   if (r.signal) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation terminated by signal ${r.signal}`); process.exit(1); }
   if (r.status !== 0) process.exit(r.status ?? 1);
+  // F-14 (review): conditional platform flags SKIP+exit 0 off-platform in
+  // the behavioral smoke; that SKIP must fail loud here instead of
+  // falling through to a PASS on source-text assertions alone.
+  const conditionalSkip =
+    (delegated.includes("--appimage-if-linux") && process.platform !== "linux") ||
+    (delegated.includes("--nsis-if-windows") && process.platform !== "win32") ||
+    (delegated.includes("--platform-leg-if-capable") && process.platform !== "linux" && process.platform !== "win32");
+  if (conditionalSkip) { console.error(`FAIL auto-update-source-security-smoke: delegated behavioral leg (${delegated.join(" ")}) SKIPped on ${process.platform} — no behavioral evidence; failing loud instead of PASSing on source-text assertions`); process.exit(1); }
   // F-17: legacy delegated invocation runs BOTH legs — fall through to the source-text assertions below instead of exiting on the behavioral result alone.
   console.log(`auto-update-source-security-smoke: delegated behavioral leg (${delegated.join(" ")}) passed; running source-text assertions`);
 }

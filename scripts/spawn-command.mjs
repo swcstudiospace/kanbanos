@@ -2179,6 +2179,18 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
     if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]);
+    // F-13 (review): mirror runCommand's post-resolver vetted-csc re-vet —
+    // the resolver fallback can resurrect a clean absolute non-tool .exe
+    // as a direct spawn after rejecting a forged/hash-mismatched token,
+    // so re-vet the token/hash here before spawnSync.
+    if (_vettedCscToken2 !== undefined) {
+      const vetted = vettedCscForToken(_vettedCscToken2);
+      if (!vetted) throw new Error(`refusing csc.exe with unrecognized vetted token: ${command}`);
+      const canon = (p) => p.replace(/\//g, "\\").toLowerCase();
+      const rechecked = isTrustedWindowsCscCandidate(spawnCommand.replace(/^"(.*)"$/, "$1"), vetted.env, (p) => realpathSync(p));
+      if (!rechecked || canon(rechecked) !== canon(vetted.path) || canon(rechecked) !== canon(spawnCommand.replace(/^"(.*)"$/, "$1"))) throw new Error(`refusing csc.exe failing pre-spawn re-vet: ${command}`);
+      if (createHash("sha256").update(readFileSync(rechecked)).digest("hex") !== vetted.hash) throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
+    }
   }
   // F-14 (review): resolver-only keys stripped before spawnSync spread.
   delete spawnOptions.__vettedCscEnv;
