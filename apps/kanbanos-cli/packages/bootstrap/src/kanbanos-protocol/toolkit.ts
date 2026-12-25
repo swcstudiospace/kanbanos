@@ -2,7 +2,7 @@
 // 工具 id 就是内置 connector id，状态唯一来源是 ConnectorBootHandle 的快照；这里只做映射与严格校验，
 // 不持有状态、不持久化（持久化归 Host 偏好，Host 启动时用 toolkit/toggle 重放）。
 import { isProvablyLiveSubstrateMcpEntry, SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
-import { entryUrls, isSubstrateBearerEntry, urlTargets7410, urlTargetsLoopback7410 } from "@kanbanos/shared/substrate-mcp-entry";
+import { entryUrls, isSubstrateBearerEntry, urlTargetsLoopback7410 } from "@kanbanos/shared/substrate-mcp-entry";
 import {
   kanbanosProtocolErrorCodes,
   kanbanosSteeringPauseParamsSchema,
@@ -227,15 +227,15 @@ function isProvablyLiveSubstrateEntry(entry: unknown, hostEnv?: SubstrateLiveEnv
   if (name === "substrate" && isLiveSubstrateMcpEntryStillPresent(entry, hostEnv)) return true;
   if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
   try {
-    // F-1: any-host 7410 here, matching hasProvablyLiveSubstrateMcpEntry — an
-    // any-host entry must appear in these names so verifyTrustedLive can
-    // disconnect it and re-list instead of retrying it live forever.
-    if (typeof entry === "string") return urlTargets7410(entry.replace(/\u0000/g, ""));
+    // Trusted path counts only loopback-7410, matching the canonical
+    // revocation predicates — a non-loopback :7410 user entry is a distinct
+    // target and must not fail trusted verification or be disconnected.
+    if (typeof entry === "string") return urlTargetsLoopback7410(entry.replace(/\u0000/g, ""));
     if (entry === null || typeof entry !== "object") return false;
     const rec = entry as Record<string, unknown>;
     const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
     if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-    return entryUrls(rec).some(urlTargets7410);
+    return entryUrls(rec).some(urlTargetsLoopback7410);
   } catch { return true; } // F-39: unreadable entry fail-closes to still-live
 }
 
@@ -263,20 +263,17 @@ export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: Substr
     if (isProvablyLiveSubstrateEntry(entry, hostEnv, name)) return true; // F-2: includes URL-less connected projection under `substrate`
     if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
     // F-3: no `substrate`-key URL-less clause on the trusted path — a legitimate user-defined `substrate` server at a distinct URL has exactly that URL-less projection, so counting it would retry trusted refresh forever or disconnect the user's server. Only provable 7410/bearer evidence counts here (revocation via liveSubstrateMcpEntryNames keeps the substrate-key clause).
-    // F-2: any-host 7410 (e.g. attacker.example:7410) is built-in for the
-    // trusted path — canonical removal treats it as such because the host
-    // may resolve to loopback, so a surviving direct-7410 entry of any
-    // spelling must fail trusted verification. URL-less projections under
-    // keys other than `substrate` are unaffected here (no URL proves
-    // nothing); terminal statuses prove unreachable, as in
+    // Trusted path counts only loopback-7410 (canonical revocation
+    // predicates); a non-loopback :7410 user entry is a distinct target.
+    // Terminal statuses prove unreachable, as in
     // isProvablyLiveSubstrateMcpEntry.
     try {
-      if (typeof entry === "string") return urlTargets7410(entry.replace(/\u0000/g, "")); // F-8 (round2): trusted path counts only loopback-7410 as substrate-live; a distinct any-host 7410 user entry must not fail trusted verification forever
+      if (typeof entry === "string") return urlTargetsLoopback7410(entry.replace(/\u0000/g, ""));
       if (entry === null || typeof entry !== "object") return false;
       const rec = entry as Record<string, unknown>;
       const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
       if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-      return entryUrls(rec).some(urlTargets7410); // F-4: any-host 7410 counts on the trusted path, matching config-level removal
+      return entryUrls(rec).some(urlTargetsLoopback7410);
     } catch { return true; } // F-39: unreadable entry fail-closes to still-live
   });
 }

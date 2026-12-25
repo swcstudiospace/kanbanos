@@ -473,8 +473,10 @@ export class KanbanOSProtocolAgentServer {
           if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
           stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(relisted, this.context.deps.env);
         } catch (retryError) {
-          if (retryError instanceof Error && /verified attach expired/.test(retryError.message)) throw retryError;
-          /* fall through to the provablyLive throw below based on the first listing */
+          // Transient disconnect/re-list failure: rethrow untagged (transient
+          // retry) — never fall through to the provablyLive throw below on
+          // the first listing alone.
+          throw retryError;
         }
       }
       if (stillBuiltIn) throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`), { provablyLive: true as const });

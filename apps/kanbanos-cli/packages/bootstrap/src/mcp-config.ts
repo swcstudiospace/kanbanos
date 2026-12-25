@@ -522,7 +522,7 @@ export function resolveEffectiveMcpConfiguration(input: {
             if (typeof k === "string" && referencesSubstrateToken(k)) return { keep: false, changed: true, lost: true };
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined) return { keep: false, changed: true, lost: true };
-            if (!("value" in d)) { let pv: unknown; try { pv = (instanceReceiver as Record<PropertyKey, unknown>)[k]; } catch { continue; } if (containsTokenReference(pv, new Set())) return { keep: false, changed: true, lost: true }; continue; } // F-4: invoke proto getters on an instance-shaped receiver (Object.create(fn.prototype)), not the prototype object — brand/`this`-gated getters yield the token only for a real instance
+            if (!("value" in d)) { let pv: unknown; try { pv = (instanceReceiver as Record<PropertyKey, unknown>)[k]; } catch { return { keep: false, changed: true, lost: true }; } if (containsTokenReference(pv, new Set())) return { keep: false, changed: true, lost: true }; continue; } // F-4: invoke proto getters on an instance-shaped receiver (Object.create(fn.prototype)), not the prototype object — brand/`this`-gated getters yield the token only for a real instance; a throwing getter fails closed like the non-plain instance branch
             // Prototype data is reachable by clients via constructed instances:
             // check it fail-closed like the non-plain instance branch, or a
             // literal/expansion token reference in fn.prototype data survives

@@ -2359,7 +2359,7 @@ export async function runKanbanOSProtocolAgent(
         let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
         let sessionEnv: Record<string, string | undefined> = { ...sessionEnvRaw };
         let appOptionsWithPerSessionRealmPlugin: typeof appOptions =
-          realmPlugin !== undefined ? withPerSessionRealmPlugin(appOptions, realmPlugin) : withPerSessionRealmPlugin(appOptions, CLEAR_PER_SESSION_REALM_PLUGIN); // F-12: no startup plugin clears any stale caller plugin; per-session provisioning below overwrites when needed
+          realmPlugin !== undefined ? withPerSessionRealmPlugin(appOptions, realmPlugin) : withPerSessionRealmPlugin(appOptions, undefined); // no startup plugin: preserve any host-supplied plugin; per-session provisioning below overwrites when needed
         // F-4: record disable attempts BEFORE per-session provisioning, so a
         // provisioning failure (assertCleared/createRealmPlugin) cannot lose
         // the audit trail. The later block is skipped when this succeeds.

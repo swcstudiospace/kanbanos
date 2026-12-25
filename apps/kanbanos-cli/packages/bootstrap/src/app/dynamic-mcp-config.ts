@@ -241,7 +241,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       seen.set(value, { value, nonPlain: true, done: true });
       return { value, nonPlain: true };
     }
-    const out: Record<string, unknown> = {};
+    const out: Record<string, unknown> = Object.create(proto) as Record<string, unknown>; // preserve a null prototype — {} would restore Object.prototype members the caller never had
     const entry = { value: out, nonPlain: false };
     seen.set(value, entry);
     let nonPlain = false;
