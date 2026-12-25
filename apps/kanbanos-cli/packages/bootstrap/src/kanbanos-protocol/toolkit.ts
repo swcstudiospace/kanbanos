@@ -375,13 +375,13 @@ export async function toggleToolkitTool(
           if (record.app.reloadWorkspaceMcpTrust === undefined) {
             throw new Error("reloadWorkspaceMcpTrust unavailable; cannot verify substrate eviction");
           }
-          await boundedApp(() => record.app.reloadWorkspaceMcpTrust!(), 25_000, "reloadWorkspaceMcpTrust timed out", () => { void evictLateIfLive(); });
+          await boundedApp(() => record.app.reloadWorkspaceMcpTrust!(), 25_000, "reloadWorkspaceMcpTrust timed out", () => { void evictLateIfLive().catch(() => { /* late eviction isolated */ }); });
           // F-11: reuse during the await is a revocation failure, not silent success.
           if (context.sessions.get(sessionId) !== record) throw Object.assign(new Error("substrate session reused during reload; revocation unproven"), { provablyLive: true as const });
           if (typeof record.app.listMcpServers !== "function") {
             throw new Error("listMcpServers unavailable; cannot verify substrate eviction");
           }
-          const live = await boundedApp(() => record.app.listMcpServers!(), 5_000, "listMcpServers timed out", (lateLive) => { if (hasLiveSubstrateMcpEntry(lateLive, context.deps?.env)) void evictLateIfLive(); }); // F-35
+          const live = await boundedApp(() => record.app.listMcpServers!(), 5_000, "listMcpServers timed out", (lateLive) => { if (hasLiveSubstrateMcpEntry(lateLive, context.deps?.env)) void evictLateIfLive().catch(() => { /* late eviction isolated */ }); }); // F-35
           if (context.sessions.get(sessionId) !== record) throw Object.assign(new Error("substrate session reused during list; revocation unproven"), { provablyLive: true as const }); // F-11
           // F-4: scan every key — a renamed 7410/token-bearing entry is live too.
           if (hasLiveSubstrateMcpEntry(live, context.deps?.env)) { // F-35: union host+process tokens

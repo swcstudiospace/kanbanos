@@ -423,13 +423,13 @@ export async function createAppMcpConfigurationSource(input: {
             ? undefined
             : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
       const tokenValues = [...new Set([(options.env ?? process.env)["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted(); // F-1: revision covers both scrub channels (authoritative + process.env), deduped by reference
-      const envParts: string[] = [];
-      for (const src of [...new Set([options.env ?? process.env, process.env])]) {
-        if (!src) continue;
-        for (const [k, v] of Object.entries(src)) {
-          if (v !== undefined) envParts.push(`${k}=${createHash("sha256").update(v).digest("hex")}`); // F-4: every env entry (incl. FINGERPRINT/non-credential aliases); F-7: hashed values only
-        }
-      }
+      // F-4: substrate-relevant env only — token values (hashed below)
+      // plus alias names whose value equals a token (cheap equality, no
+      // per-value hashing of the full environment on every read). The
+      // KANBANOS_SUBSTRATE_ENABLED-derived `substrateEnabled` is already
+      // part of the revision returned below.
+      const hostEnv = options.env ?? process.env;
+      const aliasNames = tokenValues.length === 0 ? [] : [...new Set([...Object.entries(hostEnv), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && tokenValues.includes(v)).map(([k]) => k))].toSorted();
       const nonPlainFp = (val: unknown, seen = new Set<object>()): string => {
         if (typeof val === "function") {
           if (seen.has(val as object)) return `#fn${memoRefId(val as object)}`;
@@ -497,7 +497,7 @@ export async function createAppMcpConfigurationSource(input: {
         try { key = mcpConfigKey(snap.value); } catch { return createHash("sha256").update(`unkeyable|${String(snap.value)}`).digest("hex"); }
         return createHash("sha256").update(key).digest("hex");
       };
-      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), envParts.toSorted(), revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers), enabled ?? null, revOf(servers, servers), revOf(pluginServers, pluginServers)]); // F-7: hashed token values only; F-3/F-5: loader-owned maps by their own identity
+      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), aliasNames, revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers), enabled ?? null, revOf(servers, servers), revOf(pluginServers, pluginServers)]); // F-7: hashed token values only; F-3/F-5: loader-owned maps by their own identity
     },
   };
   // 同一进程内输入相同的会话共用一组 watcher 与读盘结果；prepare 仍按会话执行。

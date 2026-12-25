@@ -714,6 +714,7 @@ export class SubstrateSessionRegistry {
         record.verifiedAt = undefined;
         this.#clearReverifyInFlight(record);
         record.reachable = undefined;
+        for (const r of record.pending) record.seenRequestIds.delete(r.requestId); // F-2: discarded unapplied pending releases seen ids for redelivery
         record.pending = []; // F-25: no late application after toggle off/on
         record.state = "detached";
         this.#publish(record);
@@ -741,7 +742,7 @@ export class SubstrateSessionRegistry {
     const record = this.#sessions.get(sessionId);
     if (record === undefined) throw new SubstrateUnknownSessionError(sessionId);
     record.steeringPaused = paused;
-    if (paused) record.pending = []; // F-25: paused-away pending never applies late
+    if (paused) { for (const r of record.pending) record.seenRequestIds.delete(r.requestId); record.pending = []; } // F-25/F-2: paused-away pending never applies late; release seen ids so redelivery after resume is re-evaluated
     record.state = this.#decide(record);
     this.#publish(record);
     return this.#statusOf(record);
@@ -1250,6 +1251,7 @@ export class SubstrateSessionRegistry {
       record.verifiedAt = undefined;
       record.steeringToken = undefined;
       this.#clearReverifyInFlight(record);
+      for (const r of record.pending) record.seenRequestIds.delete(r.requestId); // F-2: release seen ids of discarded unapplied pending
       record.pending = []; // F-2: credential loss discards accepted-before-detach steering
       this.#transition(record); // needs-credentials; re-triggered by notifyCredentialAvailable
       // F-9: keep polling (bounded backoff) so a credential supplied while enabled
@@ -1288,6 +1290,7 @@ export class SubstrateSessionRegistry {
       this.#clearReverifyInFlight(record);
       // F-2: detach (failed re-verify/probe/register) discards pending steering
       // accepted before the detach — never applied late after a later reattach.
+      for (const r of record.pending) record.seenRequestIds.delete(r.requestId);
       record.pending = [];
     };
     if (!wasAttached) {
@@ -1341,6 +1344,7 @@ export class SubstrateSessionRegistry {
     // which previously misclassified this as offline).
     if (registerToken === undefined || registerToken === "") {
       if (wasAttached) clearVerifiedAttach();
+      for (const r of record.pending) record.seenRequestIds.delete(r.requestId);
       record.pending = [];
       record.credentialRejected = true;
       record.reachable = undefined;
@@ -1386,6 +1390,7 @@ export class SubstrateSessionRegistry {
           : randomBytes(32).toString("hex");
     if (registerToken === undefined || registerToken === "") {
       if (wasAttached) clearVerifiedAttach();
+      for (const r of record.pending) record.seenRequestIds.delete(r.requestId); // F-2: release seen ids of discarded unapplied pending
       record.pending = []; // F-2: credential loss discards pending steering
       // F-3: hasCredential() may still say true (decoupled deps), so reachable=undefined
       // alone decides `attaching` and strands the session. Mark rejected so #decide()
@@ -1415,7 +1420,7 @@ export class SubstrateSessionRegistry {
       // applied before a detach/expiry/agent flap must stay duplicate
       // on redelivery, preserving per-session exactly-once semantics.
       // Pending is discarded only on agent change (below).
-      if (previousAgentId !== undefined && agentId !== previousAgentId) record.pending = [];
+      if (previousAgentId !== undefined && agentId !== previousAgentId) { for (const r of record.pending) record.seenRequestIds.delete(r.requestId); record.pending = []; }
       record.registered = true;
       record.verifiedAt = Date.now();
       record.agentId = agentId;
