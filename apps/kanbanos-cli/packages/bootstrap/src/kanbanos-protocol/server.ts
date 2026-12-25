@@ -460,7 +460,8 @@ export class KanbanOSProtocolAgentServer {
         // F-8 (round2): a URL-less connected projection may merely be disconnect-lag from the previous untrusted state, not a surviving entry — actively disconnect the live names and re-list once before failing trusted verification (avoids retry/evict loops on reconciling projections).
         try {
           for (const name of provablyLiveSubstrateMcpEntryNames(liveNow, this.context.deps.env)) { // F-3: disconnect only provably built-in entries — never a URL-less user `substrate` server (left disconnected with no reload following here)
-            try { await boundedApp(() => record.app.disconnectMcpServer?.(name), "disconnectMcpServer"); } catch { /* re-list below decides */ }
+            if (typeof record.app.disconnectMcpServer !== "function") { disconnectError ??= new Error(`refreshSessionMcpTrust: disconnectMcpServer unavailable for session ${sessionId}`); disconnectUnproven = true; continue; } // F-1: absent disconnect can never prove revocation (F-57) — the re-list below must not clear it
+            try { await boundedApp(() => record.app.disconnectMcpServer!(name), "disconnectMcpServer"); } catch { /* re-list below decides */ }
           }
           assertCurrent();
           if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
@@ -489,7 +490,8 @@ export class KanbanOSProtocolAgentServer {
       } catch (error) { /* fall back to the literal key; discovery failure itself is unproven (F-57) */ disconnectError ??= error; disconnectUnproven = true; }
       for (const name of names) {
         try {
-          await boundedApp(() => record.app.disconnectMcpServer?.(name), "disconnectMcpServer");
+          if (typeof record.app.disconnectMcpServer !== "function") throw new Error(`refreshSessionMcpTrust: disconnectMcpServer unavailable for session ${sessionId}`); // F-1: absent disconnect resolves undefined in boundedApp and silently proved revocation — treat as unproven (F-57)
+          await boundedApp(() => record.app.disconnectMcpServer!(name), "disconnectMcpServer");
         } catch (error) {
           disconnectError ??= error;
           // F-2: a failed fallback disconnect (no live names discovered)

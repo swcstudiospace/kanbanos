@@ -21,7 +21,6 @@ import {
   isBuiltInSubstrateMcpEntry as canonicalIsBuiltInSubstrateMcpEntry,
   isLoopbackHost,
   isProvablyLiveSubstrateMcpEntry as canonicalIsProvablyLiveSubstrateMcpEntry,
-  urlTargets7410,
 } from "@kanbanos/shared/substrate-mcp-entry";
 
 export const SUBSTRATE_DEFAULT_URL = "http://127.0.0.1:7410/";
@@ -144,7 +143,9 @@ export class SubstrateUnknownSessionError extends Error {
   }
 }
 
-export type SubstrateProbe = (url: string, timeoutMs: number, token?: string, serverKeyFingerprint?: string) => Promise<boolean>;
+/** Legacy probes return a bare reachable boolean; rich results thread the attestation outcome (F-5) so an answering-but-unverified responder is not collapsed to offline. */
+export type SubstrateProbeResult = boolean | { readonly reachable: boolean; readonly unverified?: boolean };
+export type SubstrateProbe = (url: string, timeoutMs: number, token?: string, serverKeyFingerprint?: string) => Promise<SubstrateProbeResult>;
 export type SubstrateRegister = (args: {
   readonly sessionId: string;
   readonly url: string;
@@ -190,6 +191,8 @@ interface SessionRecord {
   registered: boolean;
   agentId: string | undefined;
   credentialRejected: boolean;
+  /** F-5: last completed attempt reached an answering responder whose Ed25519 attestation failed/was absent (§7 server-unverified) — overlays the base decision to needs-credentials, distinct from credentialRejected. */
+  serverUnverified: boolean;
   steeringPaused: boolean;
   seenRequestIds: Set<string>;
   pending: SteeringRequest[];
@@ -371,11 +374,11 @@ const defaultProbe: SubstrateProbe = async (url, timeoutMs, token, serverKeyFing
     // F-7: only 2xx or 401 (pre-registration) may pass the probe, and only with
     // valid attestation — accepting 404/500 with replayed headers would conflate
     // attestation-pass with reachability and misclassify the register outcome.
-    return (
-      ((response.status >= 200 && response.status < 300) || response.status === 401) &&
+    const attested =
       headerValue(response.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() === SUBSTRATE_SERVICE_ID &&
-      verifyAttestation(response.headers, nonce, expectedEndpointOf(parsed), serverKeyFingerprint)
-    );
+      verifyAttestation(response.headers, nonce, expectedEndpointOf(parsed), serverKeyFingerprint);
+    if (!attested) return { reachable: false, unverified: true }; // F-5: a responder answered but attestation failed/absent (no pin, bad/missing signature or endpoint) — §7 server-unverified, not unreachable/offline. Unreachable/refused/timed-out before any response still throws to the catch below (reachable=false, unverified unset).
+    return (response.status >= 200 && response.status < 300) || response.status === 401;
   } catch {
     return false;
   } finally {
@@ -659,6 +662,7 @@ export class SubstrateSessionRegistry {
       registered: false,
       agentId: undefined,
       credentialRejected: false,
+      serverUnverified: false,
       steeringPaused: false,
       seenRequestIds: new Set(),
       pending: [],
@@ -1161,9 +1165,12 @@ export class SubstrateSessionRegistry {
   }
 
   #decide(record: SessionRecord): SubstrateAttachState {
+    const hasCredential = this.#hasCredential(record);
+    // F-5 (§7/§5 overlay over the unchanged base decision): a completed attempt whose responder answered but failed/absent attestation surfaces needs-credentials (subreason server-unverified on the amended wire; no bearer was sent), never offline — regardless of reachable. Missing credential still wins (hasCredential false above), so supply-credential remains the first next step.
+    if (record.serverUnverified && hasCredential && this.#isEnabled()) return "needs-credentials";
     return decideSubstrateAttachState({
       enabled: this.#isEnabled(),
-      hasCredential: this.#hasCredential(record),
+      hasCredential,
       reachable: record.reachable,
       registered: record.registered,
     });
@@ -1411,18 +1418,24 @@ export class SubstrateSessionRegistry {
       this.#scheduleRetry(record);
       return;
     }
+    record.serverUnverified = false; // F-5: each completed attempt re-derives the attestation outcome; a stale unverified flag must not overlay a fresh attempt
     let reachable: boolean;
+    let unverified = false;
     try {
-      reachable = await this.#probe(url, SUBSTRATE_PROBE_TIMEOUT_MS, registerToken, serverKeyFingerprint);
-    } catch {
+      const probeResult = await this.#probe(url, SUBSTRATE_PROBE_TIMEOUT_MS, registerToken, serverKeyFingerprint);
+      reachable = typeof probeResult === "boolean" ? probeResult : probeResult.reachable;
+      unverified = typeof probeResult !== "boolean" && probeResult.unverified === true;
+    } catch (error) {
       reachable = false;
+      unverified = error instanceof SubstrateUnverifiedResponderError; // F-5: a probe that fails attestation (not merely reachability) threads server-unverified instead of offline
     }
     if (stale()) { this.#handleStaleReverify(record, generation); return; }
     record.reachable = reachable;
     if (!reachable) {
       if (wasAttached) clearVerifiedAttach(); // F-85: failed re-verify evicts only now
-      this.#transition(record); // offline
-      this.#scheduleRetry(record);
+      record.serverUnverified = unverified;
+      this.#transition(record); // offline, or needs-credentials/server-unverified when unverified (F-5)
+      this.#scheduleRetry(record); // bounded-backoff re-attestation, as for offline (§7)
       return;
     }
 
@@ -1501,6 +1514,13 @@ export class SubstrateSessionRegistry {
     } catch (error) {
       if (stale()) { this.#handleStaleReverify(record, generation); return; }
       if (wasAttached) clearVerifiedAttach(); // F-85: failed re-verify evicts only now
+      if (error instanceof SubstrateUnverifiedResponderError) {
+        record.serverUnverified = true; // F-5: register's attestation failed — needs-credentials/server-unverified (§7), not offline; no bearer was sent
+        record.reachable = false;
+        this.#transition(record);
+        this.#scheduleRetry(record);
+        return;
+      }
       if (error instanceof SubstrateCredentialRejectedError) {
         record.credentialRejected = true;
         record.reachable = undefined;
@@ -1538,7 +1558,8 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   // or not — that is the non-conforming direct-send shape; such an entry must
   // go through resolveEffective removal, not bypass it via this merge helper.
   try {
-    if (typeof entry.url === "string" && urlTargets7410(entry.url)) return { ...safeServers };
+    // F-4: refuse every canonical built-in shape, not only a parseable 7410 URL — a blank/absent URL under an explicit remote transport ({type:'http',url:''}) reaches the client-defaulted 7410 target, and a bearer-bearing entry sends SUBSTRATE_TOKEN directly; the canonical predicate covers both (any URL field, nested connection, bearer, throwing accessor fail-closed).
+    if (canonicalIsBuiltInSubstrateMcpEntry(entry)) return { ...safeServers };
   } catch { return { ...safeServers }; }
   return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }

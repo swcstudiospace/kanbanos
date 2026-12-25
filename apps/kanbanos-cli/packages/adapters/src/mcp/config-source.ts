@@ -349,8 +349,11 @@ function stableSnapshotClone<T>(value: T): T {
     try {
       const ownVals: unknown[] = [];
       for (const k of Reflect.ownKeys(v)) {
+        if (typeof k === "symbol") return true; // F-2: structuredClone drops symbol-keyed own props — route to the fallback clone that preserves them
         const d = Object.getOwnPropertyDescriptor(v, k);
         if (d !== undefined && !("value" in d)) return true;
+        if (d !== undefined && !d.enumerable && k !== "length" && !ArrayBuffer.isView(v)) return true; // F-2: structuredClone drops non-enumerable own props (array length/typed-array internals stay faithful)
+        if (Array.isArray(v) && k !== "length" && !/^(0|[1-9]\d*)$/.test(k)) return true; // F-2: extra own props on arrays are dropped by structuredClone
         if (d !== undefined) ownVals.push(d.value);
       }
       if (v instanceof Map) { for (const [mk, mv] of v) ownVals.push(mk, mv); }
@@ -815,13 +818,15 @@ function createConfigView(
       const nextFpElse = deepFingerprint(next);
       const driftedElse = (curJsonKey === null || curJsonKey !== currentKey) || currentFingerprint === null || currentFingerprint.startsWith("#unfingerprintable") || curFpElse === null || curFpElse.startsWith("#unfingerprintable") || curFpElse !== currentFingerprint; // F-8: null/sentinel baseline is drifted, never unchanged
       const nextDriftedElse = nextFpElse !== currentFingerprint; // F-2: a fresh handler-only swap (same JSON key, untouched current) must still be adopted
-      if (driftedElse && curJsonKey !== null && curJsonKey === nextKey && curFpElse !== null && nextFpElse === curFpElse && pristineClone !== undefined) {
+      if (driftedElse && curJsonKey !== null && curJsonKey === nextKey && curFpElse !== null && !curFpElse.startsWith("#unfingerprintable") && nextFpElse === curFpElse && pristineClone !== undefined) { // F-3: two sentinel fingerprints are equal strings, not proof of equal content — never restore+notify on sentinel equality
         let restoredElse: typeof current | undefined;
         try { restoredElse = stableSnapshotClone(pristineClone); } catch { restoredElse = undefined; }
         if (restoredElse !== undefined) {
           current = restoredElse; syncFingerprint(); notifyGen += 1;
           if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
         }
+      } else if (driftedElse && nextKey === currentKey && curJsonKey !== null && curJsonKey === nextKey && (currentFingerprint === null || currentFingerprint.startsWith("#unfingerprintable") || curFpElse === null || curFpElse.startsWith("#unfingerprintable") || nextFpElse === null || nextFpElse.startsWith("#unfingerprintable"))) {
+        // F-3: a sentinel/null baseline makes driftedElse true on every read. The full refresh above already re-ran prepare; when the fresh snapshot's content key is unchanged, serve the last-good snapshot stably — no adoption, no notifyGen bump, no listener notification per getSnapshot (a listener re-reading getSnapshot would loop microtask notifications forever).
       } else if (nextKey !== currentKey || driftedElse || nextDriftedElse) {
         try {
           logger?.debug("MCP configuration snapshot published", {
