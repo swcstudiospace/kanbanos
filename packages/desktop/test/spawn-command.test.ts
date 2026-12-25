@@ -214,7 +214,7 @@ describe("Windows shell command quoting", () => {
     for (const bad of ["%0", "%0foo%", "%0%"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
-    expect(quoteArgsForWindowsShell(["% path%"])).toEqual(["% path%"]);
+    expect(quoteArgsForWindowsShell(["% path%"])).toEqual(['"% path%"']);
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     // F-14 (review): the legacy opt-in is an explicit BREAKING CHANGE
     // error naming the migration — not a silent no-op (benign args too)

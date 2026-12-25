@@ -157,19 +157,25 @@ const hasWindowsShellExpansion = (value) => {
       // percent-encoding is two URL escapes (a%20b%20c), not an expansion.
       // F-24 (review): no %HH carve-out — '%20a%' / joined '%20%' pair
       // under batch semantics (%2 expands, trailing digit literal).
-      // F-21: any paired digit-start inner rejects (%2 expands on the .cmd-shim batch path), incl. whitespace-bearing joined forms ("%20 x%", "%2 0%"); lone unpaired %20 still passes (no pair).
-      if (inner !== "" && /^[0-9]/.test(inner)) return true;
-      // F-16 (review): no %HH carve-out — a digit+letter paired inner
-      // (a%20b%20c -> "20b") rejects because %2 expands on the .cmd
-      // shim path; a lone unpaired %20 still passes above.
-      // F-13 (review round-4): on the JOINED line a digit-start pair
-      // spanning an arg separator contains whitespace in its inner
-      // ("20a https://x/" across two %20 URL args) — that cannot be a
-      // %VAR% name (letter-start pairs above still reject spaced
-      // inners), so exempt whitespace-bearing digit+letter inners to
-      // keep multi-arg %20 URLs passing like a lone %20. Single-token
-      // digit+letter inners (a%20b%20c) still reject.
-      // (digit-start pairs already rejected above — no whitespace exemption, F-21)
+      // F-13 (review): digit-start pairs reject single-token
+      // (a%20b%20c -> "20b", %200%) because %2 expands on the .cmd-shim
+      // batch path, but pass on the joined line when the pair spans an
+      // arg separator (whitespace in inner) and both %s are %HH escapes
+      // (multi-arg %20 URLs: opener %20, closer %20), or the inner is
+      // all digits plus trailing separator space before a solitary
+      // closer (%12 + %). "%20 x%" still rejects: whitespace-bearing,
+      // but its closer is a solitary % and its inner is not
+      // all-digit+trailing-space. Lone unpaired %20 still passes.
+      if (inner !== "" && /^[0-9]/.test(inner)) {
+        const closerIsPercentEncoding =
+          delimiter === "%" &&
+          /[0-9]/.test(value[close + 1] ?? "") &&
+          /[0-9]/.test(value[close + 2] ?? "");
+        const spansSeparatorAsPercentEncoding =
+          /\s/.test(inner) &&
+          (closerIsPercentEncoding || /^[0-9]+\s+$/.test(inner));
+        if (!spansSeparatorAsPercentEncoding) return true;
+      }
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
