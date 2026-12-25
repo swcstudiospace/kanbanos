@@ -96,27 +96,27 @@ describe("Windows shell command quoting", () => {
     // F-15 (review): %20 percent-escapes pass (solitary, paired, in URLs);
     // the first-regex digit check requires a non-digit next char, and the
     // paired scan carves out inners starting "20".
-    // F-15: lone %20-style escapes expand as %2 on the .cmd/.bat batch path.
-    for (const bad of ["%20", "https://x/%20y"]) {
-      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
+    // F-15 (review): lone %20 URL percent-encodings pass (digit followed
+    // by a digit is not a batch positional); %1-style positionals below
+    // still throw.
+    for (const ok of ["%20", "https://x/%20y", "a%20b%20c", "https://x/%20a%20b%20c"]) {
+      expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
     }
-    // F-18: paired %20 forms REJECT on every path (per-arg and joined
-    // line alike — cmd.exe expands %2 on the .cmd-shim batch path); only
-    // a lone unpaired %20 passes. All-digit %200% also rejects.
-    for (const bad of ["a%20b%20c", "https://x/%20a%20b%20c", "%20a%"]) {
-      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
-    }
+    // A %20 opener paired with a non-encoding closer still rejects, as
+    // does the all-digit %200%.
+    expect(() => quoteArgsForWindowsShell(["%20a%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%200%"])).toThrow();
     // F-12: ONE contract (see hasWindowsShellExpansion) — digit-start joined
     // inner "12 " is a benign literal like %20 escapes and passes; the
     // all-digit paired form %12% itself still rejects below.
-    expect(() => quoteArgsForWindowsShell(["%12", "%"])).toThrow();
-    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).toThrow();
+    // F-15: %12 is a %-encoding (digit+digit), not a positional — passes.
+    expect(quoteArgsForWindowsShell(["%12", "%"])).toEqual(["%12", "%"]);
+    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).not.toThrow();
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     // F-11 (review): multi-digit positional paired forms reject like %1foo%/%12%.
     expect(() => quoteArgsForWindowsShell(["%12foo%"])).toThrow();
-    // F-15: lone %12foo expands as %1 on the .cmd/.bat batch path.
-    expect(() => quoteArgsForWindowsShell(["%12foo"])).toThrow();
+    // F-15: lone %12foo is %-encoding + literal, not a %1 positional.
+    expect(quoteArgsForWindowsShell(["%12foo"])).toEqual(["%12foo"]);
     expect(() => quoteArgsForWindowsShell(["%34abc%"])).toThrow();
     expect(() => quoteWindowsShellCommand("C:\\%12foo%\\pnpm.cmd")).toThrow();
     expect(() => quoteArgsForWindowsShell(["%12%"])).toThrow();
@@ -194,7 +194,7 @@ describe("Windows shell command quoting", () => {
     // F-12: benign digit/space-start pairs pass per-arg AND joined (one
     // contract): "100%" alone or + "50%" passes; letter-start pairs throw.
     expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
-    expect(() => quoteArgsForWindowsShell(["100%", "%20x"])).toThrow();
+    expect(quoteArgsForWindowsShell(["100%", "%20x"])).toEqual(["100%", "%20x"]);
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "%PATH%"])).toThrow();
     // F-21: digit-preceded literal % in a path + a later solitary % must not pair spuriously (per-arg == joined contract).
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "test"])).not.toThrow();
@@ -203,10 +203,12 @@ describe("Windows shell command quoting", () => {
     // SystemRoot) does not corroborate a system root — fail closed.
     expect(trustedWindowsComSpecPath({ windir: "C:\\Windows" }, (p: string) => p)).toBeNull();
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
-    // F-14: a lone unpaired %20 passes per-arg; two %20 args pair on the
-    // joined line (inner "20a https://x/") and reject like paired forms.
-    expect(() => quoteArgsForWindowsShell(["https://x/%20a"])).toThrow();
-    expect(() => quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toThrow();
+    // F-15: %20 URL escapes pass per-arg and on the joined line.
+    expect(quoteArgsForWindowsShell(["https://x/%20a"])).toEqual(["https://x/%20a"]);
+    expect(quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toEqual([
+      "https://x/%20a",
+      "https://x/%20b",
+    ]);
     // F-13 (review): %0 batch script-name positional forms reject.
     for (const bad of ["%0", "%0foo%", "%0%"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
@@ -1061,6 +1063,16 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
     expect(isTrustedWindowsPnpmPath("C:\\Program Files\\git.exe", e, node, id, ["git.exe"])).toBe(
       false,
     );
+    // F-14: admin-installed generic tools under versioned/other PF children.
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Program Files\\Python312\\python.exe", e, node, id, ["python.exe"]),
+    ).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Program Files\\7-Zip\\7z.exe", e, node, id, ["7z.exe"]),
+    ).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Program Files\\GitHub CLI\\gh.exe", e, node, id, ["gh.exe"]),
+    ).toBe(true);
     expect(isTrustedWindowsPnpmPath("C:\\Temp\\evil\\node.exe", e, node, id, ["node.exe"])).toBe(
       false,
     );
@@ -1515,6 +1527,15 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // F-13 (round-2): bare .exe spellings throw without a trusted candidate.
     for (const bare of ["7z.exe", "g++.exe", "_tool.exe"]) {
       expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing/);
+    }
+    // F-14: bare generic names have an allowCallerNamedPath migration path.
+    for (const bare of ["python", "7z", "gh", "7z.exe"]) {
+      const migrated = resolveWindowsShellSpawn(bare, {
+        env: {},
+        allowCallerNamedPath: true,
+      } as never);
+      expect(migrated.direct, bare).toBe(true);
+      expect(migrated.command, bare).toBe(bare);
     }
     // A leading '-' still never reaches where.exe as a bare query.
     expect(() => resolveWindowsShellSpawn("-tool", { env: {} })).toThrow(/refusing/);

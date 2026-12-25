@@ -957,6 +957,17 @@ try {
       code === 0 ? resolveExit() : reject(new Error(`Electron exited ${code}`));
     });
   });
+} catch (exitError) {
+  // F-16: surface the fixture diagnostic instead of a bare exit code — a
+  // settle() timeout writes {error} to result.json then app.exit(1), so
+  // read it (and the captured output tail) into the thrown error here.
+  let fixtureDiagnostic = "<result.json unreadable>";
+  try {
+    fixtureDiagnostic = await readFile(resolve(root, "result.json"), "utf8");
+  } catch {}
+  const err = exitError instanceof Error ? exitError : new Error(String(exitError));
+  err.message = `${err.message}; result.json: ${fixtureDiagnostic}; runtime.log tail:\n${output.slice(-4000)}`;
+  throw err;
 } finally {
   // F-13: bound close so a hung Electron cannot hang CI past the outer timer.
   await Promise.race([electronApp.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);

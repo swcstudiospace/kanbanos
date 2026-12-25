@@ -105,15 +105,15 @@ const hasWindowsShellExpansion = (value) => {
   // F-13 (review): %0 is the batch script-name positional on the .cmd
   // shim path, so cover %0 too ([0-9] with a non-digit lookahead still
   // lets %20 URL escapes pass the positional check itself).
-  // F-15 (review): %<digit> rejects even when followed by a digit —
-  // on the .cmd/.bat shim (batch) path cmd.exe substitutes the lone
-  // positional (%20 -> %2 + "0", %12foo -> %1 + "2foo"), so %20-style
-  // escapes are NOT a safe carve-out for a solitary argument.
+  // F-15 (review): %<digit> followed by another digit is a %HH URL
+  // percent-encoding (%20), not a batch positional — the (?![0-9])
+  // lookahead lets lone %20 escapes pass; a digit followed by a
+  // non-digit/end (%1, %1foo) still rejects as a positional.
   // F-17 (review round-3): the ~ forms keep no (?<!%) guard — in %%~dp0
   // the second % (preceded by %) still introduces a batch modifier
   // expansion, so match %~... anywhere; %<digit>/%* keep the guard so
   // "100%%5" stays literal.
-  if (/(?<!%)%(?:[0-9]|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
+  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -149,6 +149,14 @@ const hasWindowsShellExpansion = (value) => {
       // rejects under the all-digit/digit+letter rules below, per-arg
       // and on the joined line (cmd.exe expands %2 on the .cmd-shim
       // batch path).
+      // F-15: a pair whose opener and closer both start a %HH (digit-digit)
+      // percent-encoding is two URL escapes (a%20b%20c), not an expansion.
+      if (
+        delimiter === "%" &&
+        /^[0-9][0-9]/.test(value.slice(i + 1)) &&
+        /^[0-9][0-9]/.test(value.slice(close + 1))
+      )
+        continue;
       if (inner !== "" && /^[0-9]+$/.test(inner)) return true;
       if (inner !== "" && /^[0-9]+[A-Za-z_]/.test(inner)) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
@@ -1056,8 +1064,11 @@ export function resolveTrustedWindowsPnpmPath(
         // "windows defender", "github cli") — multi-installer writable
         // subtrees there are not provenance for a generic tool. Tighten
         // to the same known-layout children the depth rule documents.
-        : ["nodejs", "pnpm", "git", "microsoft", "dotnet", "powershell"];
-      if (!allowedChildren.includes(child)) return false;
+        : ["nodejs", "pnpm", "git", "microsoft", "dotnet", "powershell", "7-zip", "github cli", "python"];
+      // F-14: versioned Python installs (Program Files\Python312\python.exe)
+      // are admin-installed generic tools, like the allowlisted children.
+      if (!allowedChildren.includes(child) && (isPnpmNpmTool || !/^python\d*$/.test(child)))
+        return false;
     }
     return true;
   });
@@ -1484,6 +1495,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       // exe ext) — PATH presence alone (writable earlier PATH dir) is not
       // provenance.
       if (bareName) {
+        // F-14: bare generic .exe has an explicit migration path — the
+        // allowCallerNamedPath opt-in direct-spawns the bare spelling
+        // (no shell), so existing runCommand('python'/'7z'/'gh') callers
+        // whose install is outside the trusted PF roots can opt in.
+        if (options.allowCallerNamedPath && !options.__trailingDotNormalized)
+          return directExe(command);
         const genericExe = trustedGenericCmdBat(stem, "exe");
         const trustedExe = genericExe?.trusted ?? null;
         // F-15/F-12 (this round): trust is not advisory — never fall back to
@@ -1564,6 +1581,9 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
     }
+    // F-14: bare-name allowCallerNamedPath migration (see bare .exe above).
+    if (options.allowCallerNamedPath && !options.__trailingDotNormalized)
+      return directExe(command);
     // F-15: generic bare names (git, node) resolve via trusted where.exe;
     // .exe spawns directly, .cmd/.bat fall through to the pinned ComSpec.
     const genericCandidates = matchGenericBare(bareName.toLowerCase(), null) ?? [];
