@@ -69,7 +69,13 @@ if (textOnly) {
       }
     }
     if (newest && newest.s.mtimeMs <= Date.now() && Date.now() - newest.s.mtimeMs < 120_000) {
-      // F-17: chained && legs finish seconds before --text-only starts; a 120s window binds this invocation to the immediately preceding behavioral run, unlike a stale 15-minute-old result { const j = JSON.parse(readFileSync(newest.p, "utf8")); const gh = j?.packagedGitHubWireExecution; const reqs = Array.isArray(gh?.requests) ? gh.requests : []; const sentinelOk = (() => { try { const sj = JSON.parse(readFileSync(resolve(newest.p, "..", "outer-gate-pass.json"), "utf8")); return sj.sha256 === createHash("sha256").update(readFileSync(newest.p)).digest("hex") && sj.variant === j?.variant; } catch { return false; } })(); // F-15 (review): require the behavioral parent's outer-gate sentinel for this exact result.json bytes — a good GitHub leg alone (outer assertions failed) never passes standalone --text-only // F-16 (review): only the newest result counts, and its GitHub leg must be fully successful (mirrors the behavioral outer gate) — a truthy/error leg or an older unrelated run never passes
+      // F-17: chained && legs finish seconds before --text-only starts; a 120s window binds this invocation to the immediately preceding behavioral run, unlike a stale 15-minute-old result.
+      // F-15 (review): require the behavioral parent's outer-gate sentinel for this exact result.json bytes — a good GitHub leg alone (outer assertions failed) never passes standalone --text-only.
+      // F-16 (review): only the newest result counts, and its GitHub leg must be fully successful (mirrors the behavioral outer gate) — a truthy/error leg or an older unrelated run never passes.
+      const j = JSON.parse(readFileSync(newest.p, "utf8"));
+      const gh = j?.packagedGitHubWireExecution;
+      const reqs = Array.isArray(gh?.requests) ? gh.requests : [];
+      const sentinelOk = (() => { try { const sj = JSON.parse(readFileSync(resolve(newest.p, "..", "outer-gate-pass.json"), "utf8")); return sj.sha256 === createHash("sha256").update(readFileSync(newest.p)).digest("hex") && sj.variant === j?.variant; } catch { return false; } })();
       if (
         sentinelOk &&
         gh &&
