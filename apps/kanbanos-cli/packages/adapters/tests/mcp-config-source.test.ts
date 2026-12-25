@@ -859,8 +859,11 @@ it("F-1 (round3): restored class-instance handler with #private state still work
   try {
     expect(source.getSnapshot()).toBeDefined();
     (memoized.servers as unknown as Record<string, unknown>).extra = { type: "stdio", command: "x" };
+    (memoized.servers as unknown as Record<string, { handler: Handler }>).node_repl!.handler.mode = "mutated";
     const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: Handler }>; };
     expect(restored.servers.node_repl!.handler).toBeInstanceOf(Handler);
+    expect(restored.servers.node_repl!.handler).not.toBe(handler); // pristine clone must not alias the handed-out #private instance
+    expect(restored.servers.node_repl!.handler.mode).toBe("pristine"); // caller mutation of public fields must not leak into the restore point
     expect(restored.servers.node_repl!.handler.reveal()).toBe("pristine");
     expect(restored.servers.extra).toBeUndefined();
   } finally {

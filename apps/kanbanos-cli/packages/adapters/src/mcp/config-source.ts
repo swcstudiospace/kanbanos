@@ -290,6 +290,26 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // F-1: cannot faithfully detach (internal slots/#private live on the
       // original identity) — keep by reference so instanceof, constructor
       // and #private/native methods keep working on restored snapshots.
+      // #private user classes: a fresh constructor run carries real
+      // #private slots (initial values) without aliasing the handed-out
+      // instance, so caller mutation of public fields cannot leak into
+      // the pristine clone. Copy cloned public own fields onto it.
+      try {
+        const ctor = (proto as { constructor?: unknown } | null)?.constructor;
+        const hasPriv = typeof ctor === "function" && /#[A-Za-z_$][\w$]*/.test(Function.prototype.toString.call(ctor));
+        if (hasPriv && typeof ctor === "function" && !/\[native code\]/.test(Function.prototype.toString.call(ctor))) {
+          const fresh = Reflect.construct(ctor as new (...a: never[]) => object, []);
+          if (fresh !== null && typeof fresh === "object") {
+            seen.set(value, fresh);
+            for (const k of Reflect.ownKeys(value)) {
+              const desc = Object.getOwnPropertyDescriptor(value, k);
+              if (desc !== undefined && !("value" in desc)) continue;
+              try { Object.defineProperty(fresh, k, { value: cloneSnapshotWithFallback(desc?.value, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* keep fresh shape */ }
+            }
+            return fresh;
+          }
+        }
+      } catch { /* fall through to by-reference original */ }
       seen.set(value, value);
       return value;
     }

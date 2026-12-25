@@ -85,12 +85,12 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
   });
   it("F-4: URL-less connected projection under an unrelated key is not a live substrate entry; under 'substrate' it is", () => {
     const unrelated = { other: { status: "connected", transport: "http", toolCount: 3 } };
-    expect(hasLiveSubstrateMcpEntry(unrelated)).toBe(true); // F-7: URL-less connected projection under any key fails revocation proof fail-closed (a renamed pooled entry is indistinguishable from an unrelated server in this projection)
+    expect(hasLiveSubstrateMcpEntry(unrelated)).toBe(false); // URL-less projection under a non-substrate key proves no substrate target — an unrelated HTTP server has the same shape and must not evict
     expect(hasLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true); // F-1: URL-less projection under `substrate` still counts for revocation (fail-closed)
     expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // F-2(rev): trusted path counts only provable 7410/bearer — URL-less `substrate` projection is also a legitimate user server at a distinct URL
     expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(provablyLiveSubstrateMcpEntryNames({ substrate: { status: "connected", transport: "http", toolCount: 3 } }).length > 0); // F-2: has/names predicates agree on the URL-less shape
     const mixed = { other: { status: "connected", transport: "http", toolCount: 1 }, substrate: { status: "connected", transport: "http", toolCount: 3 }, renamed: { type: "http", url: "http://127.0.0.1:7410/" } };
-    expect(liveSubstrateMcpEntryNames(mixed)).toEqual(["other", "substrate", "renamed"]); // F-7: any-key URL-less connected counts for revocation discovery
+    expect(liveSubstrateMcpEntryNames(mixed)).toEqual(["substrate", "renamed"]); // URL-less counts only under `substrate`; renamed counts via provable 7410
     expect(provablyLiveSubstrateMcpEntryNames(mixed)).toEqual(["renamed"]); // F-2(rev): URL-less `substrate` excluded from provably-live names so verifyTrustedLive never disconnects a legitimate user server
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // URL-less projection under any other key proves no target
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/" } })).toBe(false); // trusted path counts only loopback-7410, matching canonical revocation; a non-loopback :7410 user entry is a distinct target

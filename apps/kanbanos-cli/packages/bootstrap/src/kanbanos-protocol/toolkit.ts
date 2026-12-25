@@ -213,7 +213,13 @@ export function liveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiv
   // live solely by key evicted every session. Require provable 7410/bearer
   // evidence for every key; a URL-less projection has none.
   return Object.entries(live as Record<string, unknown>)
-    .filter(([, entry]) => isLiveSubstrateMcpEntryStillPresent(entry, hostEnv)) // F-7: URL-less connected projections count live under ANY key — a renamed pooled entry must be discovered for disconnect and fail the post-reload proof, not fall back to a vacuous literal-`substrate` disconnect (fail closed: the projection cannot distinguish a renamed pooled 7410 entry from an unrelated server)
+    // URL-less clause only under the canonical `substrate` key: under any
+    // other key a {connected,http} projection proves no substrate target
+    // (an unrelated HTTP server has the same shape), so require provable
+    // 7410/bearer evidence there instead of evicting on any-key shape.
+    .filter(([name, entry]) => name === "substrate"
+      ? isLiveSubstrateMcpEntryStillPresent(entry, hostEnv)
+      : isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv))
     .map(([name]) => name);
 }
 

@@ -1435,6 +1435,7 @@ export async function runKanbanOSProtocolAgent(
   // 与 connector boot 同生命周期。SessionStart 同步 ack、probe/register 后台跑；
   // 开关状态与 substrate connector 的 toggle 同步（见下方 toolkit.toggle），
   // 初始值与 boot 相同的 env/argv 禁用收集口径一致。
+  let substrateRegistry!: SubstrateSessionRegistry; // declared before the flag initializer: a throw there must not TDZ-mask the original error in finally
   let substrateEnabledFlag = !collectConnectorDisableAttempts({
     env: options.env,
     argv: process.argv.slice(2),
@@ -1479,7 +1480,7 @@ export async function runKanbanOSProtocolAgent(
       if (timer !== undefined) clearTimeout(timer);
     }
   };
-  const substrateRegistry = new SubstrateSessionRegistry({
+  substrateRegistry = new SubstrateSessionRegistry({
     enabled: () => substrateEnabledFlag,
     // F-43: host-supplied env (same channel as KANBANOS_SUBSTRATE_ENABLED / connector boot) wins over process.env.
     credential: () => (options.env ?? process.env)[SUBSTRATE_TOKEN_ENV_VAR],
@@ -2740,7 +2741,7 @@ export async function runKanbanOSProtocolAgent(
     throw error;
   } finally {
     connectorBoot?.close();
-    substrateRegistry.dispose();
+    substrateRegistry?.dispose();
     // Bounded disposal, like the per-session sweep below: a startup-plugin
     // close that never settles (or throws synchronously) must not block
     // the sweep, credential disposal, or lifecycle shutdown.

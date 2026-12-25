@@ -527,14 +527,13 @@ export function resolveEffectiveMcpConfiguration(input: {
       // the non-plain instance branch) yielding a token reference drops.
       const protoObj = (value as { prototype?: unknown }).prototype;
       if (protoObj !== null && typeof protoObj === "object") {
-        const instanceReceiver = Object.create(protoObj);
         for (let p: object | null = protoObj; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
           for (const k of Reflect.ownKeys(p)) {
             if (k === "constructor") continue;
             if (typeof k === "string" && referencesSubstrateToken(k)) return { keep: false, changed: true, lost: true };
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined) return { keep: false, changed: true, lost: true };
-            if (!("value" in d)) { let pv: unknown; try { pv = (instanceReceiver as Record<PropertyKey, unknown>)[k]; } catch { return { keep: false, changed: true, lost: true }; } if (containsTokenReference(pv, new Set())) return { keep: false, changed: true, lost: true }; continue; } // F-4: invoke proto getters on an instance-shaped receiver (Object.create(fn.prototype)), not the prototype object — brand/`this`-gated getters yield the token only for a real instance; a throwing getter fails closed like the non-plain instance branch
+            if (!("value" in d)) return { keep: false, changed: true, lost: true }; // fail closed without invoking: a getter clean on this read can yield the token on the later client read
             // Prototype data is reachable by clients via constructed instances:
             // check it fail-closed like the non-plain instance branch, or a
             // literal/expansion token reference in fn.prototype data survives
@@ -594,16 +593,15 @@ export function resolveEffectiveMcpConfiguration(input: {
         // closed above via containsTokenReference; a prototype accessor could
         // yield a token on later client access, so that also fails closed.
         if (containsTokenReference(value, new Set())) return { keep: false, changed: true, lost: true };
-        // F-10: a prototype accessor alone must not evict a legitimate class
-        // entry — invoke it once on this instance; drop only if it yields a
-        // token reference or throws (fail closed on throw).
+        // Fail closed on any prototype accessor without invoking it: a
+        // getter clean on this read can yield the token on the later
+        // client read of the by-reference entry (plain-object accessors
+        // already drop the same way).
         for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
           for (const k of Reflect.ownKeys(p)) {
             const d = Object.getOwnPropertyDescriptor(p, k);
-            if (d === undefined || "value" in d || typeof d.get !== "function") continue;
-            // F-3: invoke once on this instance; drop only if token-bearing or throwing.
-            let pv: unknown; try { pv = (value as Record<PropertyKey, unknown>)[k]; } catch { return { keep: false, changed: true, lost: true }; }
-            if (containsTokenReference(pv, new Set())) return { keep: false, changed: true, lost: true };
+            if (d === undefined || "value" in d) continue;
+            return { keep: false, changed: true, lost: true };
           }
         }
         return { keep: true, value, changed: false, lost: false };
