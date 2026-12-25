@@ -151,13 +151,13 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
             // prototype keys are visible; getPrototypeOf keeps the real chain
             // so instanceof the original constructor still holds.
             const snapKeys = new Set<PropertyKey>(Reflect.ownKeys(clonedProtoObj as object));
-            const origProto = Object.getPrototypeOf(protoDesc.value as object);
+            const objectKeys = new Set<PropertyKey>(Reflect.ownKeys(Object.prototype));
             wrapper["prototype"] = new Proxy(clonedProtoObj as object, {
-              get(t, k, r) { return snapKeys.has(k) ? Reflect.get(t, k, r) : undefined; },
-              has(_t, k) { return snapKeys.has(k); },
+              get(t, k, r) { if (snapKeys.has(k)) return Reflect.get(t, k, r); if (objectKeys.has(k)) return Reflect.get(Object.prototype, k as string, r); return undefined; },
+              has(_t, k) { return snapKeys.has(k) || objectKeys.has(k); },
               ownKeys(t) { return [...snapKeys].filter((k) => Reflect.getOwnPropertyDescriptor(t, k) !== undefined); },
-              getOwnPropertyDescriptor(t, k) { return snapKeys.has(k) ? Reflect.getOwnPropertyDescriptor(t, k) : undefined; },
-              getPrototypeOf(_t) { return origProto; },
+              getOwnPropertyDescriptor(t, k) { if (snapKeys.has(k)) return Reflect.getOwnPropertyDescriptor(t, k); if (objectKeys.has(k)) return Reflect.getOwnPropertyDescriptor(Object.prototype, k); return undefined; },
+              getPrototypeOf(_t) { return protoDesc.value as object; },
             });
           }
         } catch { /* functions without writable prototype */ }

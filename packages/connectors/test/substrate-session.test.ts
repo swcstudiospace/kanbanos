@@ -456,7 +456,7 @@ describe("steering consumer", () => {
 
 describe("merged Substrate MCP entry (scenario 16)", () => {
   it("F-5: default and explicit entries merge (restored contract); prepared-session removal still evicts built-ins", () => {
-    expect(mergeSubstrateMcpEntry({})).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL } }); // no entry argument installs the previous default
+    expect(mergeSubstrateMcpEntry({})).toEqual({}); // §7: no entry argument installs no direct-7410 default; servers unchanged
     const explicit = mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL });
     expect(explicit).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL } }); // explicit buildSubstrateMcpEntry-shaped entry is installed as given
     expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL } });
@@ -480,7 +480,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
   });
 
   it("F-51: null server maps do not throw on merge or removal", () => {
-    expect(mergeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL } }); // F-5: null maps do not throw and get the default entry
+    expect(mergeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({}); // §7: null maps do not throw and get no entry
     expect(removeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({});
   });
 
@@ -855,7 +855,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
       registry.handleSessionStart("s1");
       scheduler.flushNext();
       for (let i = 0; i < 10; i += 1) await new Promise((r) => setTimeout(r, 20));
-      expect(registry.getStatus("s1")?.state).toBe("offline");
+      expect(registry.getStatus("s1")?.state).toBe("needs-credentials"); // §7: answered-but-unverified squatter is needs-credentials/server-unverified, not offline
       expect(registry.hasVerifiedAttach("s1")).toBe(false);
     } finally {
       await new Promise<void>((r) => squatter.close(() => r()));

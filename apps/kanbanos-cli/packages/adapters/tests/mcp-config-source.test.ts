@@ -767,6 +767,8 @@ it("F-36: restored class/non-class handlers stay instanceof the original constru
     expect(cls.label).toBe("pristine");
     const inst = new (restored.servers.b!.handler as unknown as new () => { mode: string; label: string })();
     expect(inst).toBeInstanceOf(restored.servers.b!.handler as never); // F-9: detached pristine prototype
+    expect(inst).toBeInstanceOf(Ctor); // F-3: non-class branch preserves instanceof-original like the class branch
+    expect(typeof inst.toString).toBe("function"); // F-3: Object.prototype members survive the sealing proxy
     expect(inst.label).toBe("pristine");
   } finally {
     source.close();

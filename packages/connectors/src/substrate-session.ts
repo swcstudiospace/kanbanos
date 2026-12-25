@@ -12,7 +12,6 @@ import { createCipheriv, createHash, createHmac, createPublicKey, randomBytes, t
 import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import {
-  buildSubstrateMcpEntry,
   decideSubstrateAttachState,
   type SubstrateAttachState,
   type SubstrateMcpEntry,
@@ -1560,15 +1559,13 @@ export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
   if (Object.prototype.hasOwnProperty.call(safeServers, SUBSTRATE_MCP_SERVER_NAME)) return { ...safeServers };
-  // F-5 (restored contract): no entry argument installs the previous default
-  // direct-7410 entry, and an explicit entry (including one minted by
-  // buildSubstrateMcpEntry) is installed as given — existing callers relying
-  // on either silently lost their substrate server when both were refused.
-  // Prepared-session policy is unchanged: resolveEffectiveMcpConfiguration
-  // still removes/scrubs built-in 7410 entries before anything reaches a
-  // client, so this helper must not second-guess explicit caller intent.
-  const toInstall = entry ?? buildSubstrateMcpEntry(SUBSTRATE_DEFAULT_URL);
-  return { [SUBSTRATE_MCP_SERVER_NAME]: toInstall, ...safeServers };
+  // §7: with no explicit entry, install no direct-7410 default — return the
+  // servers unchanged until the Main local-socket proxy lands. An explicit
+  // entry is installed as given; prepared-session policy in
+  // resolveEffectiveMcpConfiguration still removes/scrubs built-in 7410
+  // entries before anything reaches a client.
+  if (!entry) return { ...safeServers };
+  return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
 }
 
 /**
