@@ -60,7 +60,13 @@ async function applyAnthropicRequestBodyCompatibility(
     // unreadable/disturbed, so forwarding `init` unchanged would send
     // the request un-rewritten past direct compat callers that have no
     // strip layer below — fail closed instead.
-    try { bodyText = await readBoundedRequestText(input.clone().body); } catch { throw new Error("Anthropic request body could not be read; refusing to forward an un-rewritten request"); }
+    // F-37: best-effort compat — a disturbed/uncloneable or binary body
+    // forwards unchanged (strip layer below still guards credentialed
+    // turns) instead of hard-failing legitimate streaming/binary shapes.
+    const ct = (init?.headers !== undefined ? new Headers(init.headers).get("content-type") : null) ?? input.headers.get("content-type") ?? "";
+    const ctBase = ct.toLowerCase().split(";")[0]?.trim() ?? "";
+    if (ctBase !== "" && !ctBase.includes("json") && !ctBase.startsWith("text/")) return init;
+    try { bodyText = await readBoundedRequestText(input.clone().body); } catch { return init; }
     if (bodyText === undefined) return init;
   }
   if (bodyText === undefined) return init;

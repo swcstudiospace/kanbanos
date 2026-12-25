@@ -811,6 +811,9 @@ const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
  * messageStop/metadata validates): the per-frame cap alone let a misbehaving
  * endpoint stream unbounded frames and grow that buffer without limit. */
 const MAX_EVENT_STREAM_TOTAL_BYTES = 64 * 1024 * 1024;
+/** F-34: bound chunk count too — 1-byte chunks would otherwise grow the
+ * chunks array unbounded (64M entries) long before the byte cap bites. */
+const MAX_EVENT_STREAM_CHUNKS = 1_000_000;
 
 async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<BedrockFrame> {
   const reader = body.getReader();
@@ -890,6 +893,7 @@ async function* iterateBedrockFrames(body: ReadableStream<Uint8Array>): AsyncGen
         if (totalStreamBytes > MAX_EVENT_STREAM_TOTAL_BYTES) {
           throw new Error(`Amazon Bedrock event-stream exceeds the ${MAX_EVENT_STREAM_TOTAL_BYTES}-byte aggregate limit; refusing to buffer unbounded response text`);
         }
+        if (chunks.length - head > MAX_EVENT_STREAM_CHUNKS) throw new Error(`Amazon Bedrock event-stream exceeds the ${MAX_EVENT_STREAM_CHUNKS}-chunk limit; refusing to buffer unbounded chunk count`);
         chunks.push(value);
         bufferedLength += value.length;
       }
@@ -1075,14 +1079,21 @@ async function readBoundedStsCallerIdentityText(response: Response): Promise<str
   return new TextDecoder().decode(out);
 }
 
+/** F-41: short-TTL cache of successful STS checks (keyed by credential
+ * fingerprint + pin) so throttling/latency of a per-request STS call does
+ * not fail every Converse request; failures are never cached. */
+const stsIdentityCache = new Map<string, number>();
+const STS_IDENTITY_TTL_MS = 5 * 60 * 1000;
 function verifyBedrockCallerIdentity(
   underlying: typeof fetch,
   credentials: BedrockCredentials,
   now: () => Date,
   pin: { region: string; accountId: string },
 ): Promise<boolean> {
-  // F-32: no caching — every Converse request re-verifies against STS, so a
-  // once-forged/once-honest result cannot be replayed for 5 minutes.
+  const cacheKey = sha256Hex(`${credentials.accessKeyId}\0${credentials.secretAccessKey}\0${credentials.sessionToken ?? ""}\0${pin.region}\0${pin.accountId}`);
+  const cachedUntil = stsIdentityCache.get(cacheKey);
+  if (cachedUntil !== undefined && cachedUntil > now().getTime()) return Promise.resolve(true);
+  if (cachedUntil !== undefined) stsIdentityCache.delete(cacheKey);
   const promise = (async (): Promise<boolean> => {
     try {
       const partitionSuffix = pin.region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
@@ -1123,6 +1134,7 @@ function verifyBedrockCallerIdentity(
       if (accounts.length !== 1 || arns.length !== 1) return false;
       const arnAccount = /^arn:[^:<]+:[^:<]+:[^:<]*:(\d{12}):[^<]+$/.exec(arns[0]![1]!)?.[1];
       const ok = accounts[0]![1] === pin.accountId && arnAccount === pin.accountId;
+      if (ok) { if (stsIdentityCache.size > 32) stsIdentityCache.clear(); stsIdentityCache.set(cacheKey, now().getTime() + STS_IDENTITY_TTL_MS); }
       return ok;
     } catch {
       return false;

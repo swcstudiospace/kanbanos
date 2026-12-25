@@ -168,7 +168,7 @@ export function createGitLabDuoFetch(
       // compat(strippedFetch) reads this Request via clone() and replays
       // the stripped text, so the body reaches the proxy stripped.
       const streamBody = input.body !== null;
-      const base = new Request(rewritten, streamBody ? { method: input.method, headers: input.headers, body: input.body, signal: input.signal, duplex: "half" } : input);
+      const base = new Request(rewritten, streamBody ? { method: input.method, headers, body: input.body, signal: input.signal, duplex: "half" } : input);
       const request = new Request(base, streamBody ? { headers, duplex: "half" } : { headers });
       // 不透传 init：init 会覆盖已清理的 Request 头（PAT 可能被重新带上）。
       return underlying(request);

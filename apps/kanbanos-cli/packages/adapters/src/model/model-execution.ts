@@ -887,7 +887,7 @@ async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestIni
       if (body instanceof ReadableStream) return await readBoundedRequestStreamText(body);
       throw new Error("request body type is unsupported; refusing to send an unstripped request");
     }
-    if (input instanceof Request) { const cloned = input.clone(); if (cloned.body !== null) return await readBoundedRequestStreamText(cloned.body); return ""; }
+    if (input instanceof Request) { if (input.body === null) return undefined; let cloned: Request; try { cloned = input.clone(); } catch { return undefined; } if (cloned.body !== null) return await readBoundedRequestStreamText(cloned.body); return undefined; }
   } catch (error) {
     if (error instanceof Error && /unsupported/.test(error.message)) throw error;
     throw new Error("request body could not be read; refusing to send an unstripped request");
@@ -1115,12 +1115,13 @@ export function createDestinationPinnedFetch(
       throw new Error(`${options.label} pinned base URL (${options.envPinName}) is invalid; refusing to send the request`);
     }
     const canonicalExpectedPath = canonicalPath(expectedPath);
-    // F-33: canonical "" (from canonicalPath("") and canonicalPath("/")) must
-    // only admit like a bare-origin prefix when the configured/env path was
-    // itself empty; a non-empty configured path that canonicalizes to ""
-    // (or undefined) must never widen to underPrefix("").
+    // F-32: a configured root-only path ("/") canonicalizes to "" but is an
+    // explicit configured path, not a bare-origin absence: it must not widen
+    // to underPrefix("") admitting arbitrary paths on a canonical origin.
+    // Only a genuinely non-empty canonical prefix (or no configured path at
+    // all, handled by expectedOrigin===undefined) restricts/admits here.
     const expectedPathAdmissible =
-      canonicalExpectedPath !== undefined && (canonicalExpectedPath !== "" || expectedPath === "" || expectedPath === "/");
+      canonicalExpectedPath !== undefined && canonicalExpectedPath !== "" && expectedPath !== "";
     const envPinPathAdmissible =
       canonicalEnvPinPath !== undefined && (canonicalEnvPinPath !== "" || envPinPath === "" || envPinPath === "/");
     const underPrefix = (prefix: string): boolean =>
@@ -1274,10 +1275,10 @@ export function createAssistantTextStripFetch(
       // is inspected like text/* and refused unless it is a JSON
       // object/array the stripper could actually inspect.
       else if (effectiveContentType.startsWith("text/") || effectiveContentType === "") {
-        // F-33: a bare explicit text/plain Request-held body is refused even
-        // when its payload is JSON-shaped and the stripper made no change:
-        // JSON shape alone must not let forged JSON ride past unstripped.
-        if (strippedBody === undefined && input instanceof Request && init?.body == null && effectiveContentType === "text/plain") refuseUnstripped();
+        // F-40: undici defaults a Request-held string body to text/plain;
+        // JSON-shaped bodies the stripper inspected (even no-change) are
+        // legitimate SDK JSON and must replay, not hard-fail. Non-JSON
+        // shapes still refuse below via isJsonShape.
         let isJsonShape = false;
         try { const parsed = JSON.parse(rawBody) as unknown; isJsonShape = typeof parsed === "object" && parsed !== null; } catch { isJsonShape = false; }
         if (!isJsonShape) refuseUnstripped();
@@ -1326,7 +1327,7 @@ export function createAssistantTextStripFetch(
       // F-32: drop stale content-length only when a body is actually
       // sent (replayed/replaced, or an unchanged bodied passthrough whose
       // length fetch recomputes); GET/no-body requests keep their headers.
-      if (forwardedBody !== undefined || (hasBody && mayHaveBody)) headers.delete("content-length");
+      if (forwardedBody !== undefined || mayHaveBody) headers.delete("content-length");
       if (typeof Blob !== "undefined" && init?.body instanceof Blob && init.body.type !== "" && !headers.has("content-type")) headers.set("content-type", init.body.type);
       if (forwardedBody === undefined) { const next0: RequestInit & { duplex?: string } = { ...init, headers, redirect: "error" }; if (!(next0.body instanceof ReadableStream)) delete (next0 as Record<string, unknown>)["duplex"]; return next0; }
       const next: RequestInit & { duplex?: string } = { ...init, headers, body: forwardedBody, redirect: "error" };
@@ -1719,7 +1720,9 @@ function toAiSdkProviderConfig(
   // F-35/F-42: an omitted baseUrl fills the canonical default below, but a
   // configured-but-blank (whitespace-only) baseUrl fails closed instead of
   // silently rerouting to the canonical default origin.
-  if (config.api.baseUrl !== undefined && config.api.baseUrl.trim() === "") {
+  // F-39: exactly "" (older UI stored empty string) means SDK-default, like
+  // omitted; whitespace-only is a configured-but-blank value and fails closed.
+  if (config.api.baseUrl !== undefined && config.api.baseUrl !== "" && config.api.baseUrl.trim() === "") {
     throw new Error("Provider baseUrl is blank; refusing to fall back to a canonical default endpoint");
   }
   const configuredBaseUrl = config.api.baseUrl?.trim() || undefined;

@@ -1034,7 +1034,7 @@ export function createGoogleVertexFetch(
     }
     if (/^\/v1(?:beta1|beta)?\/projects\/[^/]+\/locations\/[^/]+$/.test(prefix)) prefix = "";
     parsed.pathname =
-      `${prefix}/${VERTEX_API_VERSION}/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(location)}` +
+      `${prefix}/${VERTEX_API_VERSION}/projects/${project.split(":").map((p) => encodeURIComponent(p)).join(":")}/locations/${encodeURIComponent(location)}` +
       `/publishers/google/models/${encodeRfc3986PathSegment(modelId)}:${action}`;
     parsed.searchParams.delete("key");
     url = parsed.toString();

@@ -121,6 +121,8 @@ function resolveAzureCredential(apiKey: string | undefined): { apiKey: string; t
     throw new Error("Azure OpenAI credentials are missing; sign in with apiKey/tenantHost first");
   }
   if (trimmed.startsWith("{")) {
+    // F-36: reject padded JSON like the bare path below (login stores exact JSON).
+    if (apiKey !== trimmed) throw new Error("Azure OpenAI credential is malformed; sign in again");
     // JSON-looking credentials must carry the tenantHost-bound shape; anything
     // else fails closed instead of sending the whole serialized string as the
     // api-key header (same decoder discipline as Bedrock/Kiro/Vertex).
@@ -319,7 +321,7 @@ export function createAzureOpenAIResponsesFetch(
 ): typeof fetch {
   return async (input, init) => {
     const credential = resolveAzureCredential(apiKey);
-    envAzureTenantPin(); // F-44: validate pin before consuming the request body.
+    const validatedEnvPin = envAzureTenantPin(); // F-44/F-36: validate once, before consuming body.
     const rawBodyText = await readAzureRequestText(input, init);
     const strippedBody = rawBodyText !== undefined ? stripAzureAssistantTextForToolsEnabled(rawBodyText) : undefined;
     // F-32/F-33: a consumed ReadableStream body is replayed as text when no
@@ -337,7 +339,7 @@ export function createAzureOpenAIResponsesFetch(
     // pin by construction and exfiltrate the body to the attacker's tenant.
     // Only the local-operator env pin or a trusted in-code caller's explicit
     // options pin counts; model-execution passes neither from config.
-    const envPin = envAzureTenantPin();
+    const envPin = validatedEnvPin;
     const optionsPin =
       options?.expectedBaseUrl !== undefined ? normalizeAzureExpectedBaseUrl(options.expectedBaseUrl) : undefined;
     if (options?.expectedBaseUrl !== undefined && optionsPin === undefined) {

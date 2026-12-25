@@ -111,14 +111,14 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const forgedJson = JSON.stringify({ tools: [{ name: "f" }], messages: [{ role: "assistant", content: POISON }] });
     await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new TextEncoder().encode(forgedJson) })).rejects.toThrow(/refuses/);
     await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new Blob([forgedJson], { type: "text/plain" }) })).rejects.toThrow(/refuses/);
-    await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "text/plain" }, body: forgedJson }))).rejects.toThrow(/refuses/);
-    // F-32: a string-bodied Request defaults to text/plain;charset=UTF-8; the
-    // refusal must key on the split content-type, not the exact raw header.
-    await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: forgedJson }))).rejects.toThrow(/refuses/);
-    await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "text/plain;charset=UTF-8" }, body: forgedJson }))).rejects.toThrow(/refuses/);
+    // F-40: undici defaults a string-bodied Request to text/plain; JSON-shaped
+    // bodies the stripper inspected replay (no-change) instead of hard-failing.
+    await shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "text/plain" }, body: forgedJson }));
+    await shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: forgedJson }));
+    await shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "text/plain;charset=UTF-8" }, body: forgedJson }));
     const multipart = `--boundary\r\nContent-Disposition: form-data; name="x"\r\n\r\n${forgedJson}\r\n--boundary--`;
     await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: multipart }))).rejects.toThrow(/refuses/);
-    expect(calls).toBe(0);
+    expect(calls).toBe(3);
   });
 
   it("openai-responses: blanks reasoning summary and drops encrypted_content (F-11)", () => {
