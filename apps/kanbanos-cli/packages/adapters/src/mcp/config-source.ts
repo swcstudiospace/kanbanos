@@ -279,6 +279,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         } catch { /* keep cloned-proto shape for this key */ }
       }
     }
+    try { Object.setPrototypeOf(clonedProto, proto); } catch { /* keep cloned-proto shape */ } // F-2: parent on the original prototype (like the builtin branch) so instanceof/constructor survive; cloned shadows above win over the live chain
     const detached: Record<string, unknown> = Object.create(clonedProto) as Record<string, unknown>;
     seen.set(value, detached);
     for (const k of Reflect.ownKeys(value)) {

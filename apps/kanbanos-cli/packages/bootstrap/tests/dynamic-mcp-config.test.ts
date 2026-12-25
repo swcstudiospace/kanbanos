@@ -286,6 +286,42 @@ it("sessions in one process share the injected configuration source registry", a
   }
 });
 
+it("F-1: throwing explicit servers getter fails closed to last-good instead of file fallback", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-explicit-throwing-getter-"));
+  const user = join(root, "user.json");
+  await writeFile(user, JSON.stringify({ mcp: { servers: { file: { command: "file" } } } }));
+  let shouldThrow = false;
+  const explicit: Record<string, unknown> = { enabled: true };
+  Object.defineProperty(explicit, "servers", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      if (shouldThrow) throw new Error("boom");
+      return { pinned: { type: "stdio", command: "pinned" } };
+    },
+  });
+  const source = await createAppMcpConfigurationSource({
+    options: { pluginStorageRoot: join(root, "plugins"), runtimeConfig: { mcp: explicit } as never },
+    configResult: { sources: { user: { path: user } } } as ConfigResult,
+    runtimeFeatures: {} as AgentRuntimeConfig["runtimeFeatures"],
+    pluginOutcome: { plugins: [] } as unknown as PluginLoadOutcome,
+    builtInMcpServers: { host: { type: "stdio" as const, command: "host" } },
+    cliStorageRoot: root,
+    workingDirectory: root,
+    logger: { warn: vi.fn(), debug: vi.fn() } as unknown as Logger,
+  });
+  try {
+    expect(Object.keys(source!.getSnapshot().servers).sort()).toEqual(["host", "pinned"]);
+    shouldThrow = true;
+    const after = source!.getSnapshot();
+    expect(Object.keys(after.servers).sort()).toEqual(["host", "pinned"]); // last-good, not the file map
+    expect(after.servers.file).toBeUndefined();
+  } finally {
+    source?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("F-3: explicit null/non-object servers do not fall back to input.servers", () => {
   const fallback = { leaked: { type: "stdio" as const, command: "leaked" } };
   for (const explicit of [{ servers: null }, { servers: 42 }, null, "nope"] as unknown[]) {

@@ -732,6 +732,36 @@ it("F-37: Map/Set custom-prop mutation restores pristine (prepareRevision fast p
   }
 });
 
+it("F-2: restored detached class-instance handler stays instanceof the original class", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-handler-instance-detached-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  class Handler { mode = "pristine"; greet() { return "hi"; } }
+  const handler = new Handler();
+  const memoized = { enabled: true, servers: { node_repl: { type: "stdio", command: "node", handler } as never } };
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: () => memoized as never,
+  });
+  try {
+    expect(source.getSnapshot()).toBeDefined();
+    (memoized.servers as unknown as Record<string, unknown>).extra = { type: "stdio", command: "x" };
+    const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: Handler }> };
+    expect(restored.servers.node_repl!.handler).toBeInstanceOf(Handler);
+    expect(restored.servers.node_repl!.handler.constructor).toBe(Handler);
+    expect(restored.servers.node_repl!.handler.mode).toBe("pristine");
+    expect(restored.servers.node_repl!.handler.greet()).toBe("hi");
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-1 (round3): restored class-instance handler with #private state still works after mutation-triggered restore", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-handler-private-"));
   const config = join(root, "config.json");

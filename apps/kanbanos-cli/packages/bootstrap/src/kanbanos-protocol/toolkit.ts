@@ -137,10 +137,7 @@ export function isLiveSubstrateMcpEntryStillPresent(entry: unknown, hostEnv?: Su
   // A supplied URL that is not provably 7410/bearer proves a distinct target.
   const conn = rec["connection"];
   const connRec = conn !== null && typeof conn === "object" && !Array.isArray(conn) ? (conn as Record<string, unknown>) : undefined;
-  const hasUrl = ["url", "serverUrl", "endpoint", "urlPath", "href"].some(
-    (f) => (typeof rec[f] === "string" && (rec[f] as string).trim() !== "") || (typeof connRec?.[f] === "string" && (connRec[f] as string).trim() !== ""),
-  );
-  if (hasUrl) return false;
+  if (entryUrls(rec).length > 0) return false; // F-3: canonical walk includes nested connection.connection URLs — a distinct URL there proves a distinct target, not still-live
   // Fail closed (revocation proof, not the canonical provably-live predicate):
   // a URL-less connected/connecting projection over an explicit remote
   // transport may still be the pooled 7410 connection during reconcile lag,

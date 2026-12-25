@@ -247,15 +247,20 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       // for memo purposes) — forcing enumerable:true exposed deliberately
       // non-enumerable fields in mcpConfigKey/JSON and the handed-out copy.
       // F-4: a throwing getter on one property must not drop the whole subtree — preserve siblings, flag nonPlain (memo bypass; structural failures still throw below).
+      // F-1: preserve the key itself as a throwing accessor on the copy — dropping it made resolveEffectiveMcpConfiguration treat an explicit `servers`/`enabled` getter failure as "key absent" and silently substitute the file servers map. The throwing accessor makes downstream structural reads fail closed (last-good) while sibling keys survive.
+      let desc: PropertyDescriptor | undefined;
       try {
         if (typeof k === "symbol") { nonPlain = true; entry.nonPlain = true; }
-        const desc = Object.getOwnPropertyDescriptor(value, k);
+        desc = Object.getOwnPropertyDescriptor(value, k);
         const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
         if (desc === undefined || !("value" in desc)) nonPlain = true;
         const r = snapshotCallerInput(raw, seen);
         Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
         nonPlain ||= r.nonPlain;
-      } catch { nonPlain = true; }
+      } catch (error) {
+        nonPlain = true;
+        try { Object.defineProperty(out, k, { get() { throw error; }, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* keep nonPlain verdict */ }
+      }
       entry.nonPlain = nonPlain;
     }
     return { value: out, nonPlain };
