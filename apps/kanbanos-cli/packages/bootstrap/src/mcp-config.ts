@@ -516,7 +516,6 @@ export function resolveEffectiveMcpConfiguration(input: {
       return { keep: true, value: changed ? out : value, changed, lost };
     } finally { seen.delete(value); }
   };
-  const tokenStrippedNames: string[] = [];
   for (const name of Object.keys(configured)) {
     // F-2: scrub EVERY entry — a distinct-port entry still must not receive
     // the long-lived SUBSTRATE_TOKEN in any field/header/env/arg shape.
@@ -524,7 +523,6 @@ export function resolveEffectiveMcpConfiguration(input: {
     if (!r.keep) { delete configured[name]; continue; }
     if (r.keep && r.changed) {
       setOwn(configured, name, r.value as McpServerConfig); // F-8
-      tokenStrippedNames.push(name);
     }
   }
   // F-97/F-3: survivor eviction applies to ANY entry name, not only
@@ -543,15 +541,13 @@ export function resolveEffectiveMcpConfiguration(input: {
     const strippedUrl = [stripped?.["url"], stripped?.["serverUrl"], stripped?.["endpoint"], stripped?.["urlPath"], stripped?.["href"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["url"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["href"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["serverUrl"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["endpoint"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["urlPath"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const strippedTransport = [stripped?.["type"], stripped?.["transport"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["type"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["transport"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "")?.trim().toLowerCase();
     const remote = strippedTransport !== undefined && ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(strippedTransport);
-    // F-2: evict every URL-less explicit-remote survivor, matching the
-    // canonical isBuiltInSubstrateMcpEntry (fail-closed: such an entry
-    // reaches the client-defaulted 7410 target) regardless of
-    // substrateEnabled/token stripping — otherwise it reaches the MCP
-    // client via non-entrypoint callers (substrateEnabled===undefined).
-    // F-10: gate fail-closed eviction when substrateEnabled===undefined on
-    // token-stripped names only — URL-less user entries relying on client
-    // defaults / later connect-time population must not be silently dropped.
-    if ((input.substrateEnabled !== undefined || tokenStrippedNames.includes(name)) && stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
+    // F-2/F-18: evict every URL-less explicit-remote survivor on every
+    // path, matching the canonical isBuiltInSubstrateMcpEntry
+    // (fail-closed: such an entry reaches the client-defaulted 7410
+    // target) regardless of substrateEnabled/token stripping — a
+    // {type:'http'} entry with no bearer and substrateEnabled undefined
+    // must not survive via non-entrypoint callers.
+    if (stripped !== undefined && strippedUrl === undefined && remote && !(typeof stripped["command"] === "string" && stripped["command"].trim() !== "")) {
       delete configured[name];
     }
   }

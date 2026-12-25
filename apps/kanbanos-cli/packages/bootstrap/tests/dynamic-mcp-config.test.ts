@@ -409,10 +409,9 @@ it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is 
     substrateEnabled: false,
   });
   expect(urllessOff.configuredServers["substrate"]).toBeUndefined();
-  // F-4 (review): substrateEnabled undefined (non-entrypoint caller) +
-  // URL-less explicit-remote no-bearer user entry is preserved — it may
-  // target a non-7410 default elsewhere; only defined substrateEnabled or a
-  // token-stripped survivor evicts it.
+  // F-18: substrateEnabled undefined (non-entrypoint caller) + URL-less
+  // explicit-remote no-bearer entry is still evicted — fail-closed, it
+  // would reach the client-defaulted 7410 target.
   const urllessUndefined = resolveEffectiveMcpConfiguration({
     enabled: true,
     servers: { substrate: { type: "http" as const } as never },

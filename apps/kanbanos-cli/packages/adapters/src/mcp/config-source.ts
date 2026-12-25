@@ -179,6 +179,73 @@ function stableSnapshotClone<T>(value: T): T {
   }
 }
 
+// F-20: mutation fingerprint covering non-plain fields mcpConfigKey drops
+// (functions/classes, handler own fields, prototypes). Returns a hash so
+// no literal values are retained; null when unkeyable (caller falls back
+// to the JSON key).
+const fpRefIds = new WeakMap<object, number>();
+let fpRefSeq = 0;
+const fpRefId = (o: object): number => {
+  let id = fpRefIds.get(o);
+  if (id === undefined) { id = ++fpRefSeq; fpRefIds.set(o, id); }
+  return id;
+};
+function deepFingerprint(value: unknown): string | null {
+  const seen = new Set<object>();
+  const keyName = (k: string | symbol): string => (typeof k === "symbol" ? `#sym:${k.description ?? ""}` : k);
+  const ownParts = (v: object): string[] =>
+    Reflect.ownKeys(v).map((k) => {
+      const d = Object.getOwnPropertyDescriptor(v, k);
+      if (d !== undefined && !("value" in d)) return `${keyName(k)}=#acc${d.get ? fpRefId(d.get) : 0}/${d.set ? fpRefId(d.set) : 0}`;
+      let raw: unknown;
+      try { raw = d !== undefined && "value" in d ? d.value : (v as Record<PropertyKey, unknown>)[k]; } catch { return `${keyName(k)}=#throw`; }
+      return `${keyName(k)}=${fp(raw)}`;
+    });
+  const fp = (v: unknown): string => {
+    if (typeof v === "function") {
+      if (seen.has(v)) return `#fnref${fpRefId(v)}`;
+      seen.add(v);
+      try {
+        const proto = Object.getPrototypeOf(v);
+        const parts = Reflect.ownKeys(v).filter((k) => k !== "arguments" && k !== "caller").map((k) => {
+          const d = Object.getOwnPropertyDescriptor(v, k);
+          if (d !== undefined && !("value" in d)) return `${keyName(k)}=#acc${d.get ? fpRefId(d.get) : 0}/${d.set ? fpRefId(d.set) : 0}`;
+          let raw: unknown;
+          try { raw = d !== undefined && "value" in d ? d.value : (v as Record<PropertyKey, unknown>)[k]; } catch { return `${keyName(k)}=#throw`; }
+          return `${keyName(k)}=${fp(raw)}`;
+        });
+        return `#fn${fpRefId(v)}|proto${proto ? fpRefId(proto) : 0}{${parts.join(",")}}`;
+      } finally { seen.delete(v); }
+    }
+    if (v === null || typeof v !== "object") return v === undefined ? "#undef" : typeof v === "bigint" ? `#bigint:${v}` : typeof v === "number" ? (Number.isNaN(v) ? "#num:NaN" : v === Infinity ? "#num:Inf" : v === -Infinity ? "#num:-Inf" : Object.is(v, -0) ? "#num:-0" : `#num:${v}`) : typeof v === "string" ? `#str:${v.length}:${v}` : `#${typeof v}:${String(v)}`;
+    if (seen.has(v)) return `#ref${fpRefId(v)}`;
+    seen.add(v);
+    try {
+      if (v instanceof Date) return `#date(${v.getTime()}){${ownParts(v).join(",")}}`;
+      if (v instanceof RegExp) return `#regexp(${v.source}/${v.flags}@${v.lastIndex}){${ownParts(v).join(",")}}`;
+      if (v instanceof Map) return `#map{${[...v.entries()].map(([k, val]) => `${fp(k)}=${fp(val)}`).join(",")}}`;
+      if (v instanceof Set) return `#set{${[...v.values()].map((item) => fp(item)).join(",")}}`;
+      let prefix = "";
+      const proto = Object.getPrototypeOf(v);
+      if (proto === null) prefix = "#nullproto";
+      else if (proto !== Object.prototype) {
+        prefix = `#proto${fpRefId(proto)}`;
+        // Include prototype-chain fields: mutating a prototype (e.g. a
+        // handler's prototype greeting) must change the fingerprint.
+        let p: object | null = proto;
+        while (p !== null && p !== Object.prototype) {
+          if (seen.has(p)) { prefix += `#pref${fpRefId(p)}`; break; }
+          seen.add(p);
+          try { prefix += `#p${fpRefId(p)}{${Reflect.ownKeys(p).filter((k) => k !== "constructor").map((k) => { const d = Object.getOwnPropertyDescriptor(p as object, k); if (d !== undefined && !("value" in d)) return `${keyName(k)}=#acc`; let raw: unknown; try { raw = d !== undefined && "value" in d ? d.value : (p as Record<PropertyKey, unknown>)[k]; } catch { return `${keyName(k)}=#throw`; } return `${keyName(k)}=${fp(raw)}`; }).join(",")}}`; } finally { seen.delete(p); }
+          p = Object.getPrototypeOf(p);
+        }
+      }
+      return `${prefix}{${ownParts(v).join(",")}}`;
+    } finally { seen.delete(v); }
+  };
+  try { return createHash("sha256").update(fp(value)).digest("hex"); } catch { return null; }
+}
+
 export interface McpConfigSourceRegistry {
   /** 同一进程内输入相同的会话共用一组 watcher 与读盘结果；每次返回一个可幂等释放的 view。 */
   acquire(options: McpConfigurationSourceOptions): Promise<McpConfigurationSource>;
@@ -278,7 +345,12 @@ function createConfigView(
   // non-plain entries by reference, so a pristine clone exists even when
   // structuredClone throws (e.g. broker-injected node_repl handler).
   let pristineClone: typeof current | undefined;
-  const refreshPristineClone = () => { try { pristineClone = stableSnapshotClone(current); } catch { pristineClone = undefined; } };
+  // F-20: baseline fingerprint of the trusted `current` (covers non-plain
+  // fields mcpConfigKey drops); synced wherever `current` is adopted or
+  // restored so drift of the handed-out object is detectable.
+  let currentFingerprint: string | null = deepFingerprint(current);
+  const syncFingerprint = () => { currentFingerprint = deepFingerprint(current); };
+  const refreshPristineClone = () => { try { pristineClone = stableSnapshotClone(current); } catch { pristineClone = undefined; } syncFingerprint(); };
   refreshPristineClone();
   // F-5: last loaded-entry reference + prepare revision that served `current`.
   let lastLoaded: unknown;
@@ -292,7 +364,11 @@ function createConfigView(
   try { lastLoaded = entry.current(); } catch { lastLoaded = undefined; }
   lastRevision = lastLoaded !== undefined ? readRevision(lastLoaded as Awaited<ReturnType<SharedConfigEntry["current"]>>) : readRevision();
   revisionInit = prepareRevision !== undefined && lastRevision !== undefined;
-  let lastRawSnapshot: unknown;
+  // F-19: initialize from the initial snapshot — otherwise the first full
+  // refresh after a fast-path read sees next !== undefined and adopts a
+  // caller-mutated memoized object as trusted (refreshing the pristine
+  // clone from the mutation) instead of restoring.
+  let lastRawSnapshot: unknown = current;
   let closed = false;
   let refreshing = false;
   let refreshPending = false;
@@ -390,7 +466,12 @@ function createConfigView(
         if (loadedSame) {
           let k: string | null = null;
           try { k = mcpConfigKey(current); } catch { k = null; }
-          if (k === currentKey) return current;
+          // F-20: JSON key alone is blind to handler/prototype-only
+          // mutation — require fingerprint stability too. F-19: record
+          // the raw snapshot on this path when unset (restore paths keep
+          // lastRawSnapshot pointing at prepare's mutated object).
+          const fpOk = currentFingerprint === null || deepFingerprint(current) === currentFingerprint;
+          if (k === currentKey && fpOk) { if (lastRawSnapshot === undefined) lastRawSnapshot = current; return current; }
         }
       }
     }
@@ -412,7 +493,10 @@ function createConfigView(
         // fresh snapshot() and adopt it, instead of serving the mutation forever.
         let mutatedKey: string | null = null;
         try { mutatedKey = mcpConfigKey(current); } catch { mutatedKey = null; }
-        if ((mutatedKey ?? "\u0000unkeyable") === currentKey) { lastRefreshFailureKey = undefined; } else if ((mutatedKey ?? "\u0000unkeyable") !== currentKey) {
+        // F-20: handler/prototype-only mutation leaves mutatedKey unchanged.
+        const currentFp = deepFingerprint(current);
+        const fpMutated = currentFingerprint !== null && currentFp !== null && currentFp !== currentFingerprint;
+        if (!fpMutated && (mutatedKey ?? "\u0000unkeyable") === currentKey) { lastRefreshFailureKey = undefined; } else if (fpMutated || (mutatedKey ?? "\u0000unkeyable") !== currentKey) {
           let handled = false;
           try {
             const fresh = snapshot();
@@ -425,18 +509,18 @@ function createConfigView(
               // clone from it. Restore the pristine clone instead
               // (currentKey stays the pristine key; lastRawSnapshot=fresh
               // keeps later reads on the pristine clone).
-              if (freshKey === mutatedKey) {
+              if (freshKey === mutatedKey && (currentFp === null || deepFingerprint(fresh) === null || deepFingerprint(fresh) === currentFp)) {
                 let restored: typeof current | undefined;
                 try { restored = pristineClone !== undefined ? stableSnapshotClone(pristineClone) : undefined; } catch { restored = undefined; }
                 if (restored !== undefined) {
                   handled = true;
-                  current = restored; notifyGen += 1;
+                  current = restored; syncFingerprint(); notifyGen += 1;
                   if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
                 } else {
                   // F-6: no pristine restore possible — adopt the mutated
                   // content key so later reads serve stably instead of
                   // re-running prepare + queueing a notification per read.
-                  currentKey = mutatedKey; handled = true;
+                  currentKey = mutatedKey; syncFingerprint(); handled = true;
                 }
               } else {
                 handled = true;
@@ -446,7 +530,7 @@ function createConfigView(
                 } else current = fresh;
                 refreshPristineClone();
               }
-            } else if (mutatedKey !== null && pristineClone !== undefined) {
+            } else if ((mutatedKey !== null || fpMutated) && pristineClone !== undefined) {
               // F-6: fresh snapshot is the same caller-mutated object — do
               // NOT legitimize it as trusted current. Restore a fresh clone
               // of the last pristine snapshot (currentKey stays the
@@ -457,7 +541,7 @@ function createConfigView(
               try { restored = stableSnapshotClone(pristineClone); } catch { restored = undefined; }
               if (restored !== undefined) {
                 handled = true;
-                current = restored; notifyGen += 1;
+                current = restored; syncFingerprint(); notifyGen += 1;
                 if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
               }
             }
@@ -486,7 +570,22 @@ function createConfigView(
       // F-46: only advance lastRawSnapshot after snapshot/key succeed; on throw the next read retries.
       lastRawSnapshot = next;
       lastRefreshFailureKey = undefined; // F-4: success re-arms the warn dedup
-      if (nextKey !== currentKey) {
+      // F-20: drift of the handed-out snapshot (JSON or fingerprint) whose
+      // content prepare merely re-derived (next equals the mutated content)
+      // must restore pristine, never adopt/refresh pristine from it.
+      let curJsonKey: string | null = null;
+      try { curJsonKey = mcpConfigKey(current); } catch { curJsonKey = null; }
+      const curFpElse = deepFingerprint(current);
+      const nextFpElse = deepFingerprint(next);
+      const driftedElse = (curJsonKey === null || curJsonKey !== currentKey) || (currentFingerprint !== null && curFpElse !== null && curFpElse !== currentFingerprint);
+      if (driftedElse && curJsonKey !== null && curJsonKey === nextKey && curFpElse !== null && nextFpElse === curFpElse && pristineClone !== undefined) {
+        let restoredElse: typeof current | undefined;
+        try { restoredElse = stableSnapshotClone(pristineClone); } catch { restoredElse = undefined; }
+        if (restoredElse !== undefined) {
+          current = restoredElse; syncFingerprint(); notifyGen += 1;
+          if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
+        }
+      } else if (nextKey !== currentKey || driftedElse) {
         try {
           logger?.debug("MCP configuration snapshot published", {
             serverNames: Object.keys(next.servers),
@@ -494,6 +593,7 @@ function createConfigView(
         } catch { /* a throwing logger must not fail a successful refresh */ }
         current = next;
         currentKey = nextKey;
+        syncFingerprint();
         try { pristineClone = stableSnapshotClone(current); } catch { pristineClone = undefined; } // F-6: refresh the pristine restore point on adoption
         notifyGen += 1; // F-6: every distinct change advances the generation, even when coalesced
         if (!notifyQueued) {
@@ -509,9 +609,7 @@ function createConfigView(
         // in place; its stored key no longer matches its content. Adopt the
         // fresh (equal-content) snapshot without notifying, since the
         // published content key is unchanged.
-        let currentContentKey: string | null = null;
-        try { currentContentKey = mcpConfigKey(current); } catch { currentContentKey = null; }
-        if (currentContentKey !== nextKey) { current = next; refreshPristineClone(); }
+        if (curJsonKey !== nextKey) { current = next; refreshPristineClone(); }
       }
       }
       refreshOk = true;

@@ -515,3 +515,89 @@ it("F-5 (round2): caller mutation of a handler's prototype does not leak into th
     watchers.length = 0;
   }
 });
+
+it("F-19: prepareRevision fast path does not bypass pristine restore after caller mutation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-fastpath-pristine-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  const memoized = { enabled: true, servers: { a: { type: "stdio", command: "node" } as never } };
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: () => memoized as never,
+    prepareRevision: () => "rev",
+  });
+  try {
+    const first = source.getSnapshot() as unknown as { servers: Record<string, unknown> };
+    expect(first.servers.a).toBeDefined();
+    first.servers.extra = { type: "stdio", command: "x" };
+    const restored = source.getSnapshot() as unknown as { servers: Record<string, unknown> };
+    expect(restored.servers.extra).toBeUndefined();
+    expect(restored.servers.a).toBeDefined();
+    expect((source.getSnapshot() as unknown as { servers: Record<string, unknown> }).servers.extra).toBeUndefined();
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
+it("F-20: handler-field-only mutation (prepareRevision) restores pristine without a JSON-visible change", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-handler-only-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  const handler = Object.assign(() => "ok", { mode: "pristine" });
+  const memoized = { enabled: true, servers: { node_repl: { type: "stdio", command: "node", handler } as never } };
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: () => memoized as never,
+    prepareRevision: () => "rev",
+  });
+  try {
+    const first = source.getSnapshot() as unknown as { servers: Record<string, { handler: { mode: string } }> };
+    expect(first.servers.node_repl!.handler.mode).toBe("pristine");
+    handler.mode = "mutated";
+    const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: (() => string) & { mode: string } }> };
+    expect(restored.servers.node_repl!.handler.mode).toBe("pristine");
+    expect(restored.servers.node_repl!.handler()).toBe("ok");
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
+it("F-20: handler-prototype-only mutation (prepareRevision) restores pristine without a JSON-visible change", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-handler-proto-only-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  function handler(this: unknown) { return "ok"; }
+  (handler.prototype as Record<string, string>).greeting = "pristine";
+  const memoized = { enabled: true, servers: { node_repl: { type: "stdio", command: "node", handler } as never } };
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: () => memoized as never,
+    prepareRevision: () => "rev",
+  });
+  try {
+    const first = source.getSnapshot() as unknown as { servers: Record<string, { handler: { prototype: { greeting: string } } }> };
+    (first.servers.node_repl!.handler.prototype as Record<string, string>).greeting = "mutated";
+    const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: { prototype: { greeting: string } } }> };
+    expect(restored.servers.node_repl!.handler.prototype.greeting).toBe("pristine");
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
