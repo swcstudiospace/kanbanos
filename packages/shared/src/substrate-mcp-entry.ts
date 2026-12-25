@@ -62,7 +62,7 @@ function connectionRecord(entry: Record<string, unknown>): {
   const conn = r.value;
   return {
     rec:
-      conn !== null && typeof conn === "object" && !Array.isArray(conn)
+      conn !== null && (typeof conn === "object" || typeof conn === "function") && !Array.isArray(conn)
         ? (conn as Record<string, unknown>)
         : undefined,
     threw: false,
@@ -87,16 +87,18 @@ function entryUrlsInternal(entry: Record<string, unknown>): { urls: string[]; th
   // F-7: walk nested connection.connection chains to the same depth (4) as
   // entryTransportInternal — a parseable non-7410 URL in a deeper connection
   // proves a distinct target and must not read as URL-less explicit-remote.
+  // F-5: unbounded (cycle-guarded) walk — a fixed depth cap is evadable by
+  // nesting deeper; a revisited node fail-closes via threw.
+  const seenConn = new Set<object>([entry]);
   let nested = connR.rec;
-  for (let depth = 0; nested !== undefined && depth < 5; depth += 1) {
+  while (nested !== undefined) {
+    if (seenConn.has(nested)) { threw = true; break; }
+    seenConn.add(nested);
     collect(nested);
     const r = readField(nested, "connection");
-    if (r.threw) {
-      threw = true;
-      break;
-    }
+    if (r.threw) { threw = true; break; }
     nested =
-      r.value !== null && typeof r.value === "object" && !Array.isArray(r.value)
+      r.value !== null && (typeof r.value === "object" || typeof r.value === "function") && !Array.isArray(r.value)
         ? (r.value as Record<string, unknown>)
         : undefined;
   }
@@ -121,12 +123,17 @@ function entryTransportInternal(entry: Record<string, unknown>): {
   ];
   // F-3: follow deeper nested connection chains (connection.connection…) so a
   // remote transport spelled there cannot survive the survivor scan.
+  // F-5: unbounded (cycle-guarded) walk to match entryUrlsInternal.
+  const seenConn = new Set<object>([entry]);
+  if (connR.rec !== undefined) seenConn.add(connR.rec);
   let nested = connR.rec;
-  for (let depth = 0; nested !== undefined && depth < 4; depth += 1) {
+  while (nested !== undefined) {
     const r = readField(nested, "connection");
     if (r.threw) { threw = true; break; }
-    const nextRec = r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) ? (r.value as Record<string, unknown>) : undefined;
+    const nextRec = r.value !== null && (typeof r.value === "object" || typeof r.value === "function") && !Array.isArray(r.value) ? (r.value as Record<string, unknown>) : undefined;
     if (nextRec !== undefined) {
+      if (seenConn.has(nextRec)) { threw = true; break; }
+      seenConn.add(nextRec);
       candidates.push(readField(nextRec, "type"), readField(nextRec, "transport"));
     }
     nested = nextRec;

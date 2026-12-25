@@ -448,14 +448,14 @@ export async function createAppMcpConfigurationSource(input: {
           : options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === undefined
             ? undefined
             : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
-      const tokenValues = [...new Set([(options.env ?? process.env)["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted(); // F-1: revision must mirror the scrub union (authoritative channel + process.env), not only the authoritative channel
+      const tokenValues = [...new Set([(options.env ?? process.env)["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted(); // F-2: authoritative channel only (options.env when supplied, else process.env) — mirroring removal semantics; a process-only rotation must not invalidate when a host env governs
       // F-4: substrate-relevant env only — token values (hashed below)
       // plus alias names whose value equals a token (cheap equality, no
       // per-value hashing of the full environment on every read). The
       // KANBANOS_SUBSTRATE_ENABLED-derived `substrateEnabled` is already
       // part of the revision returned below.
       const hostEnv = options.env ?? process.env;
-      const aliasNames = tokenValues.length === 0 ? [] : [...new Set([...Object.entries(hostEnv), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && tokenValues.includes(v)).map(([k]) => k))].toSorted(); // F-1: scrub-union alias names (authoritative channel + process.env)
+      const aliasNames = tokenValues.length === 0 ? [] : [...new Set(Object.entries(hostEnv).filter(([, v]) => v !== undefined && tokenValues.includes(v)).map(([k]) => k))].toSorted(); // F-2: authoritative-channel alias names only
       let nonPlainFpBudget = 8192; // bound revision fingerprinting per prepareRevision call (shared-function DAGs must not re-walk exponentially)
       const nonPlainFpBudgetError = new Error("nonPlainFp budget exceeded"); // F-2: thrown (propagated past inner catches) -> fail-closed unique revision, never a constant "#budget" that collides beyond the cutoff
       let nonPlainFpBudgetSerial = 0;

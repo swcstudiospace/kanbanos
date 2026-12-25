@@ -228,21 +228,20 @@ export function liveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiv
  * `substrate` (a legitimate user-defined `substrate` server at a distinct
  * URL has exactly that projection and must not fail trusted verification
  * or be disconnected as built-in). */
-function isProvablyLiveSubstrateEntry(entry: unknown, _hostEnv?: SubstrateLiveEnv, _name?: string): boolean {
-  // Trusted path requires only absence of loopback-7410 entries: a distinct-URL
-  // entry bearing the literal substrate token (scrub missed it, e.g. added after
-  // prepare) is a legitimate user server and must not be disconnected here.
-  // Bearer/URL-less clauses belong only to revocation (liveSubstrateMcpEntryNames).
+function isProvablyLiveSubstrateEntry(entry: unknown, hostEnv?: SubstrateLiveEnv, _name?: string): boolean {
+  // F-4: a bearer-bearing entry (any URL) counts provably live on the trusted
+  // path too — scrub/revocation treat any SUBSTRATE_TOKEN-bearing entry as
+  // built-in, so one added after prepare must be disconnected/failed here
+  // rather than presenting the long-lived token to its distinct target.
+  // URL-less projections still prove no target (revocation-only clause).
   try {
-    // Trusted path counts only loopback-7410, matching the canonical
-    // revocation predicates — a non-loopback :7410 user entry is a distinct
-    // target and must not fail trusted verification or be disconnected.
-    if (typeof entry === "string") return urlTargetsLoopback7410(entry.replace(/\u0000/g, ""));
-    if (entry === null || typeof entry !== "object") return false;
+    if (typeof entry === "string") { const s = entry.replace(/\u0000/g, ""); return urlTargetsLoopback7410(s) || isSubstrateBearerEntry(s, substrateLiveTokenOpts(hostEnv)); }
+    // F-1: callable entries carry url/status like records (canonical predicates include them) — never skip before the URL/bearer check.
+    if (entry === null || (typeof entry !== "object" && typeof entry !== "function")) return false;
     const rec = entry as Record<string, unknown>;
     const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
     if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-    return entryUrls(rec).some(urlTargetsLoopback7410);
+    return entryUrls(rec).some(urlTargetsLoopback7410) || isSubstrateBearerEntry(entry, substrateLiveTokenOpts(hostEnv));
   } catch { return true; } // F-39: unreadable entry fail-closes to still-live
 }
 

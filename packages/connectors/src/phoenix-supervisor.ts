@@ -1097,7 +1097,7 @@ export class PhoenixSupervisor {
       // passes zombies and just-exited/reused pids whose exit event has
       // not been processed, reopening the fresh-dial bearer-harvest race.
       const now = procStatUncached(pid);
-      if (now === null) return childStillOurs(); // F-6: transient ps/powershell failure is not death — the direct child handle is still live and proof+pid headers gate any bearer; only a positive zombie/start-time mismatch fails closed
+      if (now === null) return false; // F-3: fail closed — a transient ps/powershell failure must not pass the fresh-dial liveness gate on the child handle alone (zombie/reused pid could harvest the bearer)
       return !now.state.startsWith("Z") && now.startTime !== "" && now.startTime === childStartTime;
     };
     const childSendable = (): boolean => childStillOurs() && pidAlive();

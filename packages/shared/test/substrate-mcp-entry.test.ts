@@ -60,6 +60,12 @@ describe("F-12 substrate MCP entry URL sources", () => {
       }),
     ).toBe(true);
   });
+  it("F-5: connection nesting beyond the former depth caps still discovers URL/transport", () => {
+    const nest = (leaf: unknown, depth: number): unknown => { let v: unknown = leaf; for (let i = 0; i < depth; i += 1) v = { connection: v }; return v; };
+    expect(isBuiltInSubstrateMcpEntry(nest({ url: "http://127.0.0.1:7410/" }, 8))).toBe(true);
+    expect(isBuiltInSubstrateMcpEntry(nest({ url: "http://127.0.0.1:9999/" }, 8))).toBe(false);
+    expect(isBuiltInSubstrateMcpEntry(nest({ type: "http" }, 8))).toBe(true); // URL-less explicit-remote at depth 8 fails closed
+  });
   it("URL-less connection.type explicit-remote entry is built-in (fail-closed default)", () => {
     expect(isBuiltInSubstrateMcpEntry({ connection: { type: "http" } })).toBe(true);
   });
