@@ -263,7 +263,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
         // a throwing getter is caught below and preserved as a throwing
         // accessor on the copy so downstream fails closed to last-good.
         // F-4: never invoke/materialize an accessor into a clean-looking data property — preserve it as an accessor (flagged nonPlain) so downstream scrub fails closed on it exactly like containsTokenReference does for non-plain nodes, instead of trusting a one-time clean getter read that masks a later token-yielding flip from the memo fingerprint.
-        if (!("value" in desc)) { nonPlain = true; entry.nonPlain = true; Object.defineProperty(out, k, { get: desc.get, set: desc.set, enumerable: desc.enumerable ?? true, configurable: true }); continue; }
+        if (!("value" in desc)) { nonPlain = true; entry.nonPlain = true; Object.defineProperty(out, k, { get() { throw new Error("snapshotCallerInput: accessor not materialized"); }, set() { throw new Error("snapshotCallerInput: accessor not materialized"); }, enumerable: desc.enumerable ?? true, configurable: true }); continue; } // F-8: never copy the live get/set onto the snapshot (every downstream read would re-invoke a flipping getter); a throwing accessor fails closed downstream without invoking the original
         // F-2: non-enumerable data props are preserved below but invisible
         // to mcpConfigKey (JSON, enumerable keys only) — flag nonPlain so
         // the prepare memo bypasses instead of serving a stale snapshot

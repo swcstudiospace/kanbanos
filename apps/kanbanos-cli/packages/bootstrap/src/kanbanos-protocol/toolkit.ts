@@ -2,7 +2,7 @@
 // 工具 id 就是内置 connector id，状态唯一来源是 ConnectorBootHandle 的快照；这里只做映射与严格校验，
 // 不持有状态、不持久化（持久化归 Host 偏好，Host 启动时用 toolkit/toggle 重放）。
 import { isProvablyLiveSubstrateMcpEntry, SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
-import { entryUrls, isSubstrateBearerEntry, urlTargetsLoopback7410 } from "@kanbanos/shared/substrate-mcp-entry";
+import { entryUrls, isSubstrateBearerEntry, urlTargets7410, urlTargetsLoopback7410 } from "@kanbanos/shared/substrate-mcp-entry";
 import {
   kanbanosProtocolErrorCodes,
   kanbanosSteeringPauseParamsSchema,
@@ -129,7 +129,7 @@ function substrateLiveTokenOpts(hostEnv?: SubstrateLiveEnv): { tokenValues: stri
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown, hostEnv?: SubstrateLiveEnv): boolean {
   if (typeof entry === "string") {
     const s = entry.replace(/\u0000/g, "");
-    return urlTargetsLoopback7410(s) || isSubstrateBearerEntry(s, substrateLiveTokenOpts(hostEnv));
+    return urlTargets7410(s) || isSubstrateBearerEntry(s, substrateLiveTokenOpts(hostEnv)); // F-3: any-host 7410
   }
   if (isProvablyLiveSubstrateMcpEntry(entry, substrateLiveTokenOpts(hostEnv))) return true;
   if (entry === null || typeof entry !== "object") return false;
@@ -170,7 +170,7 @@ function has7410OrSubstrateBearer(entry: unknown, hostEnv?: SubstrateLiveEnv, se
   if (isSubstrateBearerEntry(entry, substrateLiveTokenOpts(hostEnv))) return true;
   if (typeof entry === "string") {
     const s = entry.replace(/\u0000/g, "");
-    return urlTargetsLoopback7410(s) || isSubstrateBearerEntry(s, substrateLiveTokenOpts(hostEnv));
+    return urlTargets7410(s) || isSubstrateBearerEntry(s, substrateLiveTokenOpts(hostEnv)); // F-3: any-host 7410
   }
   // Limited to canonical fields: URL fields (top-level + connection.*)
   // targeting loopback 7410, credential-subtree substrate_token, and
@@ -184,7 +184,7 @@ function has7410OrSubstrateBearer(entry: unknown, hostEnv?: SubstrateLiveEnv, se
   // F-4: canonical loopback-7410 predicate (shared substrate-mcp-entry) —
   // no local re-parse, so mapped-IPv6/trailing-dot handling cannot drift
   // from isProvablyLiveSubstrateMcpEntry.
-  if (urls.some(urlTargetsLoopback7410)) return true;
+  if (urls.some(urlTargets7410)) return true; // F-3: any-host 7410 (config evicts it; live check must agree)
   const CRED_KEY_RE = /(?:bearer|auth|token|credential|secret|api[-_]?key|password|^env$|^headers$)/i;
   const visit = (value: unknown, credential: boolean, visited: Set<object>): boolean => {
     if (typeof value === "string") return /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(value) || (credential && /substrate_token/i.test(value));
@@ -235,15 +235,15 @@ function isProvablyLiveSubstrateEntry(entry: unknown, hostEnv?: SubstrateLiveEnv
   // scrub/revocation treat it as built-in, but trusted verification must
   // not disconnect it or fail on it. URL-less projections likewise prove
   // no target (revocation-only clause).
-  void hostEnv;
   try {
-    if (typeof entry === "string") { const s = entry.replace(/\u0000/g, ""); return urlTargetsLoopback7410(s); }
+    // F-1/F-2: trusted path counts any-host 7410 AND bearer-bearing entries (matching canonical provably-live/config eviction) — a distinct-URL bearer entry is disconnected here, not silently left live.
+    if (typeof entry === "string") { const s = entry.replace(/\u0000/g, ""); return urlTargets7410(s) || isSubstrateBearerEntry(s, substrateLiveTokenOpts(hostEnv)); }
     // F-1: callable entries carry url/status like records (canonical predicates include them) — never skip before the URL/bearer check.
     if (entry === null || (typeof entry !== "object" && typeof entry !== "function")) return false;
     const rec = entry as Record<string, unknown>;
     const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
     if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-    return entryUrls(rec).some(urlTargetsLoopback7410);
+    return entryUrls(rec).some(urlTargets7410) || isSubstrateBearerEntry(rec, substrateLiveTokenOpts(hostEnv)); // F-1/F-2/F-3
   } catch { return true; } // F-39: unreadable entry fail-closes to still-live
 }
 

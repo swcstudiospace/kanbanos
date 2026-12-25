@@ -103,8 +103,8 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           const sealedChain = new Proxy(baseProto, {
             get(t, k, r) { if (snapshotKeys.has(k)) return Reflect.get(t, k, r); if (objectKeys.has(k)) return Reflect.get(Object.prototype, k as string, r); return undefined; },
             has(_t, k) { return snapshotKeys.has(k) || objectKeys.has(k); },
-            ownKeys(t) { return [...snapshotKeys].filter((k) => Reflect.getOwnPropertyDescriptor(t, k) !== undefined); },
-            getOwnPropertyDescriptor(t, k) { if (snapshotKeys.has(k)) return Reflect.getOwnPropertyDescriptor(t, k); if (objectKeys.has(k)) return Reflect.getOwnPropertyDescriptor(Object.prototype, k); return undefined; },
+            ownKeys(t) { return Reflect.ownKeys(t); }, // F-10: transparent enumeration (no snapshot-only filtering breaking Reflect.ownKeys/prototype walks)
+            getOwnPropertyDescriptor(t, k) { return Reflect.getOwnPropertyDescriptor(t, k); }, // F-10
             getPrototypeOf(_t) { return baseProto; },
           });
           Object.setPrototypeOf(liveProto, sealedChain);
@@ -155,8 +155,8 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
             wrapper["prototype"] = new Proxy(clonedProtoObj as object, {
               get(t, k, r) { if (snapKeys.has(k)) return Reflect.get(t, k, r); if (objectKeys.has(k)) return Reflect.get(Object.prototype, k as string, r); return undefined; },
               has(_t, k) { return snapKeys.has(k) || objectKeys.has(k); },
-              ownKeys(t) { return [...snapKeys].filter((k) => Reflect.getOwnPropertyDescriptor(t, k) !== undefined); },
-              getOwnPropertyDescriptor(t, k) { if (snapKeys.has(k)) return Reflect.getOwnPropertyDescriptor(t, k); if (objectKeys.has(k)) return Reflect.getOwnPropertyDescriptor(Object.prototype, k); return undefined; },
+              ownKeys(t) { return Reflect.ownKeys(t); }, // F-10: transparent enumeration
+              getOwnPropertyDescriptor(t, k) { return Reflect.getOwnPropertyDescriptor(t, k); }, // F-10
               getPrototypeOf(_t) { return protoDesc.value as object; },
             });
           }
@@ -813,7 +813,7 @@ function createConfigView(
         // F-20: handler/prototype-only mutation leaves mutatedKey unchanged.
         const currentFp = deepFingerprint(current);
         const fpUnknownMain = currentFingerprint === null || currentFingerprint.startsWith("#unfingerprintable") || currentFp === null || currentFp.startsWith("#unfingerprintable");
-        const fpMutated = (fpUnknownMain || currentFp !== currentFingerprint) && !(fpUnknownMain && current !== lastRawSnapshot && mutatedKey === currentKey); // F-3: sentinel/null on either side = UNPROVEN -> fail closed to pristine restore/full refresh below (never serve the handed-out object as proven-unchanged); the guard only re-serves a clone this branch itself just restored (current no longer aliases prepare's raw snapshot) so a restored oversized snapshot stays stable instead of restoring+notifying per read
+        const fpMutated = fpUnknownMain || currentFp !== currentFingerprint; // F-4: sentinel/null = UNPROVEN even for a restored clone (current!==lastRawSnapshot) — never serve it on JSON-key equality alone; fail closed to pristine restore below
         if (!fpMutated && (mutatedKey ?? "\u0000unkeyable") === currentKey) { lastRefreshFailureKey = undefined; } else if (fpMutated || (mutatedKey ?? "\u0000unkeyable") !== currentKey) {
           let handled = false;
           try {

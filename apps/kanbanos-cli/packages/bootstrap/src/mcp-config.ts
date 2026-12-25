@@ -331,8 +331,9 @@ export function resolveEffectiveMcpConfiguration(input: {
   // supplied does process.env govern.
   const substrateEnvSupplied = input.substrateEnv !== undefined;
   if (input.substrateEnabled !== undefined) {
-    const removalEnv = substrateEnvSupplied ? { ...input.substrateEnv } : { ...process.env };
-    const cleaned = removeSubstrateMcpEntry(configured, { tokenValues: [...new Set([input.substrateToken, removalEnv["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))], envVarValues: removalEnv });
+    // F-9: removal unions BOTH channels (like the scrub below) — a process-only token/alias bearing entry must be evicted on toggle-off, not merely scrubbed into a URL-less survivor that defaults to 7410.
+    const removalEnv = substrateEnvSupplied ? { ...process.env, ...input.substrateEnv } : { ...process.env };
+    const cleaned = removeSubstrateMcpEntry(configured, { tokenValues: [...new Set([input.substrateToken, removalEnv["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))], envVarValues: removalEnv });
     for (const key of Object.keys(configured)) {
       if (!Object.prototype.hasOwnProperty.call(cleaned, key)) delete configured[key]; // F-2: `in` matches Object.prototype members (toString/constructor/...)
     }

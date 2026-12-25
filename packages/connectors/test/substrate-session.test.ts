@@ -470,11 +470,10 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
   it("F-5: default and explicit entries merge (restored contract); prepared-session removal still evicts built-ins", () => {
     expect(mergeSubstrateMcpEntry({})).toEqual({}); // §7: no entry argument installs no direct-7410 default; servers unchanged
     const explicit = mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL });
-    expect(explicit).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL } }); // explicit buildSubstrateMcpEntry-shaped entry is installed as given
-    expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL } });
-    expect(Object.keys(explicit)).toEqual(["substrate"]);
-    // A bearer-bearing explicit entry is the caller's explicit intent (resolveEffective scrubs/removes it in prepared sessions).
-    expect(mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL, bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL, bearerTokenEnvVar: "SUBSTRATE_TOKEN" } });
+    expect(explicit).toEqual({}); // F-7: direct-7410 entry is refused, never installed
+    expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual({});
+    expect(Object.keys(explicit)).toEqual([]);
+    expect(mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL, bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toEqual({}); // F-7: bearer direct-7410 refused
     // A distinct non-7410 explicit entry is preserved.
     expect(mergeSubstrateMcpEntry({}, { type: "http", url: "http://127.0.0.1:9999/custom" })).toEqual({ substrate: { type: "http", url: "http://127.0.0.1:9999/custom" } });
   });
@@ -651,7 +650,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     statuses.length = 0;
     // The re-verify timer fires at the deadline; simulate that by advancing
     // the clock past verifiedAt+interval before flushing it.
-    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2_000);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000); // F-6: past interval+probe+register grace (1s+3s+5s)
     try {
       scheduler.flushNext(); // re-verify starts and stalls on the probe gate
       // Expiry alone must publish a non-attached transition so the entrypoint
@@ -699,7 +698,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     statuses.length = 0;
     scheduler.flushNext(); // early re-verify starts and stalls; proof still fresh
     expect(statuses).toEqual([]);
-    expect(scheduler.pendingDelays()[0]).toBeLessThanOrEqual(1_000); // F-2: expiry timer armed at verifiedAt+interval, not interval+probe+register timeouts
+    expect(scheduler.pendingDelays()[0]).toBeLessThanOrEqual(9_000); // F-6: expiry timer armed at verifiedAt+interval+probe+register grace
     const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2_000);
     try {
       scheduler.flushNext(); // deadline expiry timer fires while the attempt is in flight
@@ -728,9 +727,10 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     const t0 = Date.now();
     const now = vi.spyOn(Date, "now").mockReturnValue(t0 + 5_000);
     try {
-      // Strict expiry: no in-flight retention — past the interval a stalled
-      // re-verification loses trust immediately.
-      expect(registry.hasVerifiedAttach("s1")).toBe(false);
+      // F-6: in-flight grace — past the 1s interval but within
+      // interval+probe+register (9s) a stalled re-verification retains trust;
+      // beyond the grace window it fails closed (next assertion).
+      expect(registry.hasVerifiedAttach("s1")).toBe(true);
       // Beyond interval+probe+3*register timeouts a hanging re-verify fails closed.
       now.mockReturnValue(t0 + 1_000 + 3_000 + 3 * 5_000 + 1);
       expect(registry.hasVerifiedAttach("s1")).toBe(false);

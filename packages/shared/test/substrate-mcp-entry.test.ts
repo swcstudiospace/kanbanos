@@ -91,7 +91,7 @@ describe("F-12 substrate MCP entry URL sources", () => {
     expect(isBuiltInSubstrateMcpEntry("http://127.0.0.1:9999/")).toBe(false);
     expect(isProvablyLiveSubstrateMcpEntry("http://127.0.0.1:7410/")).toBe(true);
     expect(isProvablyLiveSubstrateMcpEntry("Bearer ${SUBSTRATE_TOKEN}")).toBe(true);
-    expect(isProvablyLiveSubstrateMcpEntry("http://attacker.example:7410/")).toBe(false);
+    expect(isProvablyLiveSubstrateMcpEntry("http://attacker.example:7410/")).toBe(true); // F-3: any-host 7410 is provably live (matches config eviction)
     expect(isProvablyLiveSubstrateMcpEntry("http://127.0.0.1:9999/")).toBe(false);
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: new String("Bearer [REDACTED]") } })).toBe(true); // F-3(rev): boxed String bearer counts — index walk alone sees single characters
   });

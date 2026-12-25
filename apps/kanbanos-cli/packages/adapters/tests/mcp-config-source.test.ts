@@ -27,7 +27,7 @@ it("F-3: unfingerprintable (over-budget) snapshot fails closed to pristine resto
     (first.servers["s0"] as Record<string, unknown>)["handler"] = () => 1;
     const restored = source.getSnapshot();
     expect((restored.servers["s0"] as Record<string, unknown>)["handler"]).toBeUndefined();
-    expect(source.getSnapshot()).toBe(restored);
+    expect((source.getSnapshot().servers["s0"] as Record<string, unknown>)["handler"]).toBeUndefined(); // F-4: unfingerprintable restored clone is re-proven (re-restored), never served on JSON key alone
   } finally {
     source.close();
     await rm(root, { recursive: true, force: true });

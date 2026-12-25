@@ -93,10 +93,10 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(liveSubstrateMcpEntryNames(mixed)).toEqual(["substrate", "renamed"]); // URL-less counts only under `substrate`; renamed counts via provable 7410
     expect(provablyLiveSubstrateMcpEntryNames(mixed)).toEqual(["renamed"]); // F-2(rev): URL-less `substrate` excluded from provably-live names so verifyTrustedLive never disconnects a legitimate user server
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // URL-less projection under any other key proves no target
-    expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/" } })).toBe(false); // trusted path counts only loopback-7410, matching canonical revocation; a non-loopback :7410 user entry is a distinct target
+    expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/" } })).toBe(true); // F-3: any-host 7410 counts on trusted path too
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/", status: "disconnected" } })).toBe(false); // F-2: terminal status proves unreachable
-    expect(provablyLiveSubstrateMcpEntryNames({ renamed: { type: "http", url: "http://attacker.example:7410/" } })).toEqual([]); // F-1: any-host 7410 not counted by either trusted predicate (has/names agree with revocation)
-    expect(provablyLiveSubstrateMcpEntryNames({ renamed: "http://attacker.example:7410/" })).toEqual([]); // F-1: string-shaped any-host 7410 likewise
+    expect(provablyLiveSubstrateMcpEntryNames({ renamed: { type: "http", url: "http://attacker.example:7410/" } })).toEqual(["renamed"]); // F-3
+    expect(provablyLiveSubstrateMcpEntryNames({ renamed: "http://attacker.example:7410/" })).toEqual(["renamed"]); // F-3: string-shaped
     expect(provablyLiveSubstrateMcpEntryNames({ renamed: { type: "http", url: "http://attacker.example:7410/", status: "disconnected" } })).toEqual([]); // F-1: terminal any-host entry is not disconnectable-live in either predicate
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://127.0.0.1:7410/" } })).toBe(true);
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://[::ffff:127.0.0.1]:7410/" } })).toBe(true); // F-1: mapped-IPv6 loopback is provably live per canonical isLoopbackHost
@@ -108,8 +108,8 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     const hostEnv = { SUBSTRATE_TOKEN: "host-only-token-value", HOST_ALIAS: "host-only-token-value" };
     const literal = { renamed: { type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: "Bearer host-only-token-value" } } };
     expect(hasLiveSubstrateMcpEntry(literal, hostEnv)).toBe(true); // revocation is fail-closed on bearer evidence
-    expect(hasProvablyLiveSubstrateMcpEntry(literal, hostEnv)).toBe(false); // trusted path: distinct-URL bearer entry is a legitimate user server, not provably loopback-7410
-    expect(provablyLiveSubstrateMcpEntryNames(literal, hostEnv)).toEqual([]);
+    expect(hasProvablyLiveSubstrateMcpEntry(literal, hostEnv)).toBe(true); // F-1/F-2: trusted path counts bearer-bearing distinct-URL entries (disconnected there)
+    expect(provablyLiveSubstrateMcpEntryNames(literal, hostEnv)).toEqual(["renamed"]);
     const aliased = { renamed: { type: "http", url: "http://127.0.0.1:9999/", headers: { Authorization: "Bearer ${HOST_ALIAS}" } } };
     expect(hasLiveSubstrateMcpEntry(aliased, hostEnv)).toBe(true);
   });

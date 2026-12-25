@@ -519,7 +519,7 @@ export function isProvablyLiveSubstrateMcpEntry(
   // exactly as the toolkit live check treats them.
   if (typeof value === "string") {
     const s = value.replace(/ /g, "");
-    return urlTargetsLoopback7410(s) || isSubstrateBearerEntry(s, opts);
+    return urlTargets7410(s) || isSubstrateBearerEntry(s, opts); // F-3: any-host 7410 may resolve to loopback — provably live for revocation, matching config-level eviction
   }
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
   const entry = value as Record<string, unknown>;
@@ -547,7 +547,7 @@ export function isProvablyLiveSubstrateMcpEntry(
   if (urls.length > 0) {
     if (transport === "stdio") return false;
     if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-    return urls.some(urlTargetsLoopback7410) || safeBearer();
+    return urls.some(urlTargets7410) || safeBearer(); // F-3: any-host 7410 counts live (hosts/DNS squatter), not loopback-only
   }
   if (status !== undefined && status !== "connected" && status !== "connecting") return false;
   if (transport === "stdio") return false;

@@ -349,17 +349,17 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, sc
     const alnum = (s: string) => s.replace(/[^a-z0-9]/gi, "").toLowerCase();
     const alnumNeedles = needles.map(alnum).filter((n) => n !== "");
     const alnumWindows: string[] = [];
-    for (const source of alnumNeedles) for (let i = 0; i + 12 <= source.length; i += 1) alnumWindows.push(source.slice(i, i + 12));
+    for (const source of alnumNeedles) for (let i = 0; i + 6 <= source.length; i += 1) alnumWindows.push(source.slice(i, i + 6)); // F-5: 6-char joined windows catch sub-12 chunks split across args
     // F-14: reject any >=12-char fragment (already-computed fragments and
     // 12-char windows of the bearer alnum form) in joined alnum form — a
     // 23-char visible fragment with separators must not slip past 24-windows.
-    const alnumFragments = fragments.map(alnum).filter((n) => n.length >= 12); // F-10: >=12 so short fragments in path/argv are rejected
+    const alnumFragments = fragments.map(alnum).filter((n) => n.length >= 6); // F-5: >=6 so sub-12 fragments are rejected
     const joinedLower = joinedAlnum.toLowerCase();
     // F-46: 12-char windows over EVERY alnum needle form (raw bearer plus
     // base64/base64url/hex/reversed), not only the raw bearer — a 12–23-char
     // encoded fragment split across argv (separators stripped in
     // joinedAlnum) must not pass while the raw-bearer equivalent is rejected.
-    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedLower.includes(n.toLowerCase()))) || alnumNeedles.some((n) => joinedLower.includes(n)) || alnumWindows.some((w) => joinedLower.includes(w)) || alnumFragments.some((n) => joinedLower.includes(n))) reject(); // F-7: 24-char windows only (windows12 removed)
+    if (needles.some((n) => n !== "" && (joined.includes(n) || joinedLower.includes(n.toLowerCase()))) || alnumNeedles.some((n) => joinedLower.includes(n)) || alnumWindows.some((w) => joinedLower.includes(w)) || alnumFragments.some((n) => joinedLower.includes(n))) reject(); // F-5: 6-char joined windows (code above) — comment matches code
   }
 }
 function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
