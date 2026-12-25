@@ -107,6 +107,9 @@ describe("provider login port", () => {
       await expect(validateGoogleVertexCredentialEntry({ adcPath: bad })).rejects.toMatchObject({ code: -32602 });
     }
     await expect(validateGoogleVertexCredentialEntry({ adcPath, project: "bad_project" })).rejects.toMatchObject({ code: -32602 });
+    for (const project of ["proj.", "proj-", "proj.:x", "proj:x-", "proj..x"]) {
+      await expect(validateGoogleVertexCredentialEntry({ adcPath, project })).rejects.toMatchObject({ code: -32602 });
+    }
     await expect(validateGoogleVertexCredentialEntry({ adcPath, location: "bad/location" })).rejects.toMatchObject({ code: -32602 });
     await expect(validateGoogleVertexCredentialEntry({ adcPath: "/nonexistent-outside/adc.json" })).rejects.toMatchObject({ code: -32602 });
   });

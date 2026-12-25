@@ -190,6 +190,11 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
     await expect(
       credentialEntryResult(vertexFlow({ adcPath, project: "bad/project" }), NOW_MS),
     ).rejects.toThrow(/project is invalid/);
+    for (const project of ["proj.", "proj-", "proj.:x", "proj:x-", "proj..x"]) {
+      await expect(
+        credentialEntryResult(vertexFlow({ adcPath, project }), NOW_MS),
+      ).rejects.toThrow(/project is invalid/);
+    }
     await expect(
       credentialEntryResult(vertexFlow({ adcPath, location: "bad/location" }), NOW_MS),
     ).rejects.toThrow(/location is invalid/);

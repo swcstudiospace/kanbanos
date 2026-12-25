@@ -343,7 +343,7 @@ export async function validateGoogleVertexCredentialEntry(fields: {
   const adcPath = fields.adcPath;
   const project = fields.project?.trim() ?? "";
   const location = fields.location?.trim() ?? "";
-  if (project.length > 0 && (!/^[A-Za-z0-9][A-Za-z0-9.-]*(:[A-Za-z0-9][A-Za-z0-9.-]*)?$/.test(project) || project.includes(".."))) {
+  if (project.length > 0 && (!/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:[.:][A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/.test(project) || project.includes(".."))) {
     throw new ProtocolRequestError(-32602, "Google Vertex project is invalid");
   }
   if (location.length > 0 && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(location)) {

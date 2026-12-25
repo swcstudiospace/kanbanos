@@ -193,7 +193,7 @@ export function createGitLabDuoFetch(
         const base = new Request(rewritten, { ...preserved, headers, body: input.body, redirect: "error", duplex: "half" } as RequestInit & { duplex?: string });
         request = new Request(base, { headers, redirect: "error", duplex: "half" } as RequestInit & { duplex?: string });
       } else {
-        const base = new Request(rewritten, input);
+        const base = new Request(rewritten, { ...preserved, headers, redirect: "error" });
         request = new Request(base, { headers, redirect: "error" });
       }
       // 不透传 init：init 会覆盖已清理的 Request 头（PAT 可能被重新带上）。

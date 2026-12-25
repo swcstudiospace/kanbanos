@@ -87,4 +87,36 @@ describe("GitLab Duo fetch wrapper — Request path", () => {
     expect(seen[0]?.headers.get("x-api-key")).toBeNull();
     expect(seen[0]?.headers.get("x-custom")).toBe("from-init");
   });
+
+  it("preserves init-overridable fields on the no-body Request branch", async () => {
+    const exchangeCalls = { count: 0 };
+    const seen: { request: Request }[] = [];
+    const underlying = (async (input: unknown) => {
+      seen.push({ request: input as Request });
+      return new Response("{}");
+    }) as typeof fetch;
+    const fetchFn = createGitLabDuoFetch(underlying, exchangeOk(exchangeCalls), "pat-token-nobody");
+    const controller = new AbortController();
+    const request = new Request("https://gitlab.com/v1/messages", { method: "GET" });
+    await fetchFn(request, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      mode: "same-origin",
+      referrerPolicy: "no-referrer",
+      integrity: "sha256-ceciitest",
+      keepalive: true,
+      signal: controller.signal,
+    });
+    const forwarded = seen[0]?.request;
+    expect(forwarded?.method).toBe("POST");
+    expect(forwarded?.credentials).toBe("include");
+    expect(forwarded?.cache).toBe("no-store");
+    expect(forwarded?.mode).toBe("same-origin");
+    expect(forwarded?.referrerPolicy).toBe("no-referrer");
+    expect(forwarded?.integrity).toBe("sha256-ceciitest");
+    expect(forwarded?.keepalive).toBe(true);
+    expect(forwarded?.signal).toBe(controller.signal);
+    expect(forwarded?.redirect).toBe("error");
+  });
 });
