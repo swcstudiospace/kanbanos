@@ -344,20 +344,18 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
       try {
-        // F-5: canonical-encoding gate — a `sha256:` pin accepts ONLY the
-        // canonical 44-byte SPKI DER form presented verbatim (hex/base64url
-        // decoding to exactly the exported SPKI bytes), never a raw/PEM/
-        // prefixed alias normalized through presentedKeyFromHeader to the
-        // digest-matching key; digest compared in constant time.
-        const headerMat = headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER).trim();
-        if (!headerMat.includes("BEGIN") && !/^(raw|spki|sha256):/i.test(headerMat) && isEd25519PublicKey(presented)) {
-          const bytes = /^[0-9a-fA-F]+$/.test(headerMat) && headerMat.length % 2 === 0 ? Buffer.from(headerMat, "hex") : Buffer.from(headerMat, "base64url");
+        // F-4: a `sha256:` pin binds the presented key in ANY form
+        // presentedKeyFromHeader accepts (raw 32-byte, PEM, prefixed, or
+        // SPKI): normalize to the key, then accept iff the SHA-256 of its
+        // SPKI DER (or of its raw 32 bytes) equals the pin — digest
+        // compared in constant time. A canonical-encoding-only gate here
+        // permanently rejected genuine raw-form responders whose digest
+        // matches the provisioned pin.
+        if (isEd25519PublicKey(presented)) {
           const spki = presented.export({ format: "der", type: "spki" }) as Buffer;
-          if (bytes.length === 44 && bytes.equals(spki)) {
-            const digest = createHash("sha256").update(spki).digest();
-            const pinBytes = Buffer.from(hashPin, "hex");
-            if (digest.length === pinBytes.length && timingSafeEqual(digest, pinBytes) && !keys.includes(presented)) keys.push(presented);
-          }
+          const pinBytes = Buffer.from(hashPin, "hex");
+          const digests = [createHash("sha256").update(spki).digest(), createHash("sha256").update(spki.subarray(spki.length - 32)).digest()];
+          if (digests.some((d) => d.length === pinBytes.length && timingSafeEqual(d, pinBytes)) && !keys.includes(presented)) keys.push(presented);
         }
       } catch { /* fall through: pinned-only keys may still verify */ }
     }

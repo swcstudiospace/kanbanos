@@ -229,19 +229,21 @@ export function liveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiv
  * URL has exactly that projection and must not fail trusted verification
  * or be disconnected as built-in). */
 function isProvablyLiveSubstrateEntry(entry: unknown, hostEnv?: SubstrateLiveEnv, _name?: string): boolean {
-  // F-4: a bearer-bearing entry (any URL) counts provably live on the trusted
-  // path too — scrub/revocation treat any SUBSTRATE_TOKEN-bearing entry as
-  // built-in, so one added after prepare must be disconnected/failed here
-  // rather than presenting the long-lived token to its distinct target.
-  // URL-less projections still prove no target (revocation-only clause).
+  // F-2: trusted verification counts ONLY provable loopback-7410 evidence
+  // (hasProvablyLiveSubstrateMcpEntry's documented contract). A bearer-
+  // bearing entry at a distinct URL is a legitimate user-defined server —
+  // scrub/revocation treat it as built-in, but trusted verification must
+  // not disconnect it or fail on it. URL-less projections likewise prove
+  // no target (revocation-only clause).
+  void hostEnv;
   try {
-    if (typeof entry === "string") { const s = entry.replace(/\u0000/g, ""); return urlTargetsLoopback7410(s) || isSubstrateBearerEntry(s, substrateLiveTokenOpts(hostEnv)); }
+    if (typeof entry === "string") { const s = entry.replace(/\u0000/g, ""); return urlTargetsLoopback7410(s); }
     // F-1: callable entries carry url/status like records (canonical predicates include them) — never skip before the URL/bearer check.
     if (entry === null || (typeof entry !== "object" && typeof entry !== "function")) return false;
     const rec = entry as Record<string, unknown>;
     const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
     if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-    return entryUrls(rec).some(urlTargetsLoopback7410) || isSubstrateBearerEntry(entry, substrateLiveTokenOpts(hostEnv));
+    return entryUrls(rec).some(urlTargetsLoopback7410);
   } catch { return true; } // F-39: unreadable entry fail-closes to still-live
 }
 

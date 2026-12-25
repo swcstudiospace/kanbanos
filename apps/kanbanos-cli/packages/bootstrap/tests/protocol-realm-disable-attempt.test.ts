@@ -47,6 +47,7 @@ import {
   recordProtocolRealmDisableAttempts,
   recordProtocolRealmDisableAttemptsOnFailure,
   runKanbanOSProtocolAgent,
+  CLEAR_PER_SESSION_REALM_PLUGIN,
   withPerSessionRealmPlugin,
 } from "../src/kanbanos-protocol-entrypoint.js";
 import { applyRealmEnvOverlay, resolveRealmEnvOverlay } from "@kanbanos/realm-client";
@@ -1709,17 +1710,17 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     expect("realmPlugin" in reused).toBe(false);
     const second = withPerSessionRealmPlugin(reused, undefined);
     expect("realmPlugin" in second).toBe(false);
-    // F-2: passing `undefined` CLEARS (original contract) — a reused options
-    // object must never leak a previous session's plugin into a later
-    // no-plugin session. Preserving a host-supplied plugin requires passing
-    // it explicitly; CLEAR_PER_SESSION_REALM_PLUGIN is the explicit spelling.
-    const cleared = withPerSessionRealmPlugin(first, undefined);
+    // F-5: passing `undefined` PRESERVES the existing plugin (pre-existing
+    // spread-through contract — 'no per-session plugin to layer on'); only
+    // CLEAR_PER_SESSION_REALM_PLUGIN deletes it.
+    const preserved = withPerSessionRealmPlugin(first, undefined);
+    expect(preserved.realmPlugin).toBe(plugin);
+    const cleared = withPerSessionRealmPlugin(first, CLEAR_PER_SESSION_REALM_PLUGIN);
     expect("realmPlugin" in cleared).toBe(false);
     expect(first.realmPlugin).toBe(plugin);
     const hostPlugin = { recordDisableAttempt: () => undefined } as never;
     const hostOptions: { realmPlugin?: unknown } = { realmPlugin: hostPlugin };
-    expect(withPerSessionRealmPlugin(hostOptions, undefined).realmPlugin).toBeUndefined();
-    expect("realmPlugin" in withPerSessionRealmPlugin(hostOptions, undefined)).toBe(false);
+    expect(withPerSessionRealmPlugin(hostOptions, undefined).realmPlugin).toBe(hostPlugin);
     expect(withPerSessionRealmPlugin(hostOptions, hostPlugin).realmPlugin).toBe(hostPlugin);
     expect(withPerSessionRealmPlugin(hostOptions, plugin).realmPlugin).toBe(plugin);
     expect(hostOptions.realmPlugin).toBe(hostPlugin);

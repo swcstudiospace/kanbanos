@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createDynamicMcpConfigSource } from "../src/mcp/config-source.js";
 
-it("F-1: unfingerprintable (over-budget) memoized snapshot serves stably without restore/notify churn", async () => {
+it("F-3: unfingerprintable (over-budget) snapshot fails closed to pristine restore on handler mutation instead of leaking it", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-fp-budget-"));
   const config = join(root, "config.json");
   await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
@@ -22,12 +22,12 @@ it("F-1: unfingerprintable (over-budget) memoized snapshot serves stably without
   });
   try {
     const first = source.getSnapshot();
-    const listener = vi.fn();
-    source.subscribe(listener);
-    expect(source.getSnapshot()).toBe(first);
-    expect(source.getSnapshot()).toBe(first);
-    await Promise.resolve();
-    expect(listener).not.toHaveBeenCalled();
+    // F-3: a handler-only mutation of the oversized (unfingerprintable)
+    // handed-out snapshot must fail closed to a pristine restore, not leak.
+    (first.servers["s0"] as Record<string, unknown>)["handler"] = () => 1;
+    const restored = source.getSnapshot();
+    expect((restored.servers["s0"] as Record<string, unknown>)["handler"]).toBeUndefined();
+    expect(source.getSnapshot()).toBe(restored);
   } finally {
     source.close();
     await rm(root, { recursive: true, force: true });
