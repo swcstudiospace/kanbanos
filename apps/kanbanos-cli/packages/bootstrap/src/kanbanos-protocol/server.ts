@@ -98,6 +98,7 @@ import {
   getSubstrateAttachStatus,
   getToolkitSnapshot,
   hasLiveSubstrateMcpEntry,
+  hasProvablyLiveSubstrateMcpEntry,
   liveSubstrateMcpEntryNames,
   pauseSubstrateSteering,
   receiveSubstrateSteering,
@@ -442,7 +443,7 @@ export class KanbanOSProtocolAgentServer {
       // F-1: reuse the canonical live check — JSON.stringify drops callable
       // entries and misses the URL-less pooled {status:'connected',transport:'http'}
       // projection under `substrate`, which hasLiveSubstrateMcpEntry treats as live.
-      const stillBuiltIn = hasLiveSubstrateMcpEntry(liveNow);
+      const stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow); // F-30: URL-less `substrate` projection may be a legitimate distinct-port user server — not provably built-in
       if (stillBuiltIn) throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`), { provablyLive: true as const });
     };
     let disconnectError: unknown;

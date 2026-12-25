@@ -108,7 +108,6 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) {
     if (value instanceof Date || value instanceof RegExp || value instanceof Map || value instanceof Set || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
-      try { const cloned = structuredClone(value); seen.set(value, cloned); return cloned; } catch { /* manual detach below — never return the original by reference */ }
       const copyOwn = (target: object): object => {
         for (const k of Reflect.ownKeys(value)) {
           // F-6: symbol-keyed state is copied, not silently dropped
@@ -119,19 +118,19 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         return target;
       };
       try {
-        if (value instanceof Date) { const out = new Date(value.getTime()); seen.set(value, out); return copyOwn(out); }
-        if (value instanceof RegExp) { const out = new RegExp(value.source, value.flags); out.lastIndex = value.lastIndex; seen.set(value, out); return copyOwn(out); }
+        if (value instanceof Date) { const out = new Date(value.getTime()); seen.set(value, out); try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } return copyOwn(out); } // F-31: preserve subclass proto + custom own fields (copyOwn now reachable)
+        if (value instanceof RegExp) { const out = new RegExp(value.source, value.flags); out.lastIndex = value.lastIndex; seen.set(value, out); try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } return copyOwn(out); }
         if (value instanceof Map) {
           const out = new Map<unknown, unknown>(); seen.set(value, out);
           for (const [k, v] of value) out.set(cloneSnapshotWithFallback(k, seen), cloneSnapshotWithFallback(v, seen));
-          return copyOwn(out);
+          try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } return copyOwn(out);
         }
         if (value instanceof Set) {
           const out = new Set<unknown>(); seen.set(value, out);
           for (const v of value) out.add(cloneSnapshotWithFallback(v, seen));
-          return copyOwn(out);
+          try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } return copyOwn(out);
         }
-        if (value instanceof ArrayBuffer) { const out = value.slice(0); seen.set(value, out); return out; }
+        if (value instanceof ArrayBuffer) { const out = value.slice(0); seen.set(value, out); try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } return copyOwn(out); }
         if (ArrayBuffer.isView(value)) {
           const buf = cloneSnapshotWithFallback(value.buffer, seen) as ArrayBuffer;
           const out = value instanceof DataView
@@ -558,10 +557,10 @@ function createConfigView(
               if (!notifyQueued) { notifyQueued = true; queueMicrotask(() => { notifyQueued = false; if (closed) return; notifyListeners(); }); }
             } else if (mutatedKey !== null) {
               // No restore possible: adopt the current content key without notifying. Keeping lastRawSnapshot=next makes the next read return stably instead of queueing a notification per read (unbounded microtask loop).
-              currentKey = mutatedKey;
+              currentKey = mutatedKey; syncFingerprint(); // F-32: adopt fingerprint too, else fpMutated stays true and every read re-runs prepare forever
             } else {
               // F-6: unkeyable mutated content (mutatedKey===null) with no pristine clone — adopt sentinel so subsequent reads take the stable branch instead of re-running prepare+snapshot() per read.
-              currentKey = "\u0000unkeyable";
+              currentKey = "\u0000unkeyable"; syncFingerprint(); // F-32
             }
           } else { lastRefreshFailureKey = undefined; }
         }

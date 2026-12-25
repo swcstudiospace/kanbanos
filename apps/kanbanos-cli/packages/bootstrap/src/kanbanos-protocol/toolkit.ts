@@ -227,6 +227,18 @@ export function hasLiveSubstrateMcpEntry(live: unknown): boolean {
   return liveSubstrateMcpEntryNames(live).length > 0;
 }
 
+/** F-30: provably-built-in only — URL-less connected projections carry no
+ * URL, so under `substrate` they are indistinguishable from a legitimate
+ * user server named `substrate` on a distinct port (kept by
+ * resolveEffectiveMcpConfiguration). Trusted verification must not treat
+ * them as provably live, or it throws on every attempt forever. */
+export function hasProvablyLiveSubstrateMcpEntry(live: unknown): boolean {
+  if (live === null || typeof live !== "object" || Array.isArray(live)) return false;
+  return Object.values(live as Record<string, unknown>).some(
+    (entry) => isLiveSubstrateMcpEntryStillPresent(entry) && has7410OrSubstrateBearer(entry),
+  );
+}
+
 export async function toggleToolkitTool(
   context: KanbanOSProtocolAgentServerContext,
   rawParams: unknown,

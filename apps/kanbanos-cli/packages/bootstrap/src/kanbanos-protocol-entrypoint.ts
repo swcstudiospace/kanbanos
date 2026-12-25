@@ -1456,11 +1456,11 @@ export async function runKanbanOSProtocolAgent(
   // F-1: a hung MCP-trust refresh must become a failure (retry/backoff/evict
   // path), not wedge the session forever behind an await with no timer.
   const SUBSTRATE_MCP_TRUST_TIMEOUT_MS = 30_000;
-  const withSubstrateTimeout = async (op: Promise<void> | undefined): Promise<void> => {
-    if (op === undefined) return;
+  const withSubstrateTimeout = async <T>(op: Promise<T> | undefined): Promise<T | undefined> => {
+    if (op === undefined) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
+      return await Promise.race([
         op,
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
