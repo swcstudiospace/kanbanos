@@ -22,6 +22,14 @@ import { resolve } from "node:path";
 // and being mistaken for platform evidence.
 // F-17: --text-only runs ONLY the source-text assertions (chained last in package.json after explicit behavioral legs — no delegation, no double generic run, no platform claim).
 const textOnly = process.argv.slice(2).includes("--text-only");
+// F-17: --text-only short-circuits all delegation, so combining it with
+// any other flag (e.g. --nsis --text-only) would PASS on source-text
+// assertions alone on any platform and masquerade as platform evidence.
+// Reject --text-only combined with any other flag.
+if (textOnly && process.argv.slice(2).some((a) => a !== "--text-only")) {
+  console.error(`FAIL auto-update-source-security-smoke: --text-only must not be combined with other flag(s) ${process.argv.slice(2).join(" ")}`);
+  process.exit(1);
+}
 const legacyPlatformFlags = ["--appimage", "--nsis", "--platform-leg", "--platform-leg-if-capable", "--appimage-if-linux", "--nsis-if-windows", "--text-only"];
 const unsupportedArgs = process.argv.slice(2).filter((a) => !legacyPlatformFlags.includes(a));
 if (unsupportedArgs.length > 0) {

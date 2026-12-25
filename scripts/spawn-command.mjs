@@ -1134,11 +1134,14 @@ export function resolveTrustedWindowsPnpmPath(
       const allowedChildren = isPnpmNpmTool
         ? ["nodejs", "pnpm"]
         // F-21 (this round): drop broad shared trees ("common files",
-        // "windows defender", "github cli") — multi-installer writable
-        // subtrees there are not provenance for a generic tool. Tighten
-        // to the same known-layout children the depth rule documents.
-        : ["nodejs", "pnpm", "git", "powershell", "7-zip"];
-      // F-22: Python/Microsoft/dotnet/github-cli broad trees dropped (user-writable subdirs under PF\PythonXXX etc. are not provenance at depth<=4). Sole Python exception: exactly PF\Python<ver>\python.exe|pythonw.exe (depth 2).
+        // "windows defender") — multi-installer writable subtrees there
+        // are not provenance for a generic tool. Tighten to the same
+        // known-layout children the depth rule documents. "github cli"
+        // is retained (F-14): gh.exe's standard MSI location is
+        // Program Files\GitHub CLI\gh.exe, so dropping it would refuse
+        // bare gh resolved via where.exe at runtime.
+        : ["nodejs", "pnpm", "git", "powershell", "7-zip", "github cli"];
+      // F-22: Python/Microsoft/dotnet broad trees dropped (user-writable subdirs under PF\PythonXXX etc. are not provenance at depth<=4). Sole Python exception: exactly PF\Python<ver>\python.exe|pythonw.exe (depth 2).
       if (!isPnpmNpmTool && /^python\d*$/.test(child)) {
         if (depth !== 2 || !["python.exe", "pythonw.exe"].includes(basename)) return false;
       } else if (!allowedChildren.includes(child)) return false;

@@ -26,17 +26,15 @@ import { resolve } from "node:path";
 import { build } from "esbuild";
 import { _electron } from "playwright-core";
 
-// F-11: --platform-leg (separate :platform-leg script, chained in the
-// headline main command but NOT in the :generic alias) selects the packaged-format leg for this host:
-// AppImage on Linux, NSIS on win32.
+// F-11: --platform-leg (separate :platform-leg script, NOT chained in
+// the headline main command and NOT in the :generic alias) selects the
+// packaged-format leg for this host: AppImage on Linux, NSIS on win32.
 // Other platforms have no AppImage/NSIS packaging and fail loud (exit 1,
 // no platform evidence); standalone --appimage/--nsis stay fail-loud.
-// F-15 (review) + F-13 (this round): the headline command chains the
-// fail-loud --platform-leg (linux/win32: the platform leg; macOS/other:
-// exit 1, so the headline FAILS there instead of SKIP-passing on the
-// generic legs alone). --platform-leg-if-capable keeps its conditional
-// SKIP semantics only for non-headline chained use; macOS hosts use the
-// :generic script directly.
+// F-18: the headline command chains --platform-leg-if-capable, which
+// SKIP-exits 0 on macOS/other and then passes on the generic +
+// source-text legs. A macOS headline PASS is therefore NOT platform
+// evidence; macOS hosts use the :generic script directly.
 // F-14 (review): conflict/duplicate guard first — conflicting explicit
 // variants, or --platform-leg combined with --platform-leg-if-capable,
 // fail loud; the if-capable SKIP must never mask the platform-leg fail.
@@ -74,11 +72,11 @@ if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") platformVariant = "appimage";
   else if (process.platform === "win32") platformVariant = "nsis";
   else {
-    // F-14/F-15 + F-13 (this round): standalone --platform-leg fails loud
-    // (exit 1) off-platform, and the headline command chains --platform-leg
-    // (not --platform-leg-if-capable), so the headline likewise FAILS on
-    // macOS instead of passing on the generic legs alone — use :generic
-    // there. Platform evidence
+    // F-18: standalone --platform-leg fails loud (exit 1) off-platform.
+    // The headline command instead chains --platform-leg-if-capable,
+    // which SKIP-exits 0 here and passes on the generic + source-text
+    // legs — that macOS headline pass is not platform evidence and must
+    // not be cited as such. Platform evidence
     // comes only from a Linux/win32 --platform-leg run or the standalone
     // fail-loud :appimage/:nsis scripts on their runners.
     console.error(
@@ -93,18 +91,22 @@ const variant = platformVariant ??
     : process.argv.includes("--appimage") || process.argv.includes("--appimage-if-linux")
       ? "appimage"
       : "default");
-// F-11/F-12 (this round): the headline gate
-// (test:auto-update-source-security-smoke) runs the source check +
-// this default generic leg + --platform-leg; only its :generic alias
-// runs ONLY the source check + default generic leg. The generic legs
+// F-18: the headline gate
+// (test:auto-update-source-security-smoke) runs
+// --platform-leg-if-capable + this default generic leg + the source
+// check; only its :generic alias runs ONLY the source check + default
+// generic leg. The generic legs
 // are scoped to the unpackaged generic feed and are NOT a packaged
 // GitHub HTTP wire gate (mocked-isPackaged setFeedURL capture does not
 // exercise provider construction outside applyGitHubUpdateProvider,
 // download headers, or logs on the real wire); the :generic alias
 // carries no AppImage/NSIS evidence on any host. Platform evidence
-// comes only from --platform-leg on Linux/win32 (the headline leg or
-// the standalone :platform-leg script)
-// (exit 1 elsewhere, e.g. macOS — no platform evidence; the headline chains this fail-loud leg, so it fails there too) or the separate
+// comes only from --platform-leg on Linux/win32 (the standalone
+// :platform-leg script; the headline chains the conditional
+// --platform-leg-if-capable variant instead)
+// (exit 1 elsewhere, e.g. macOS — no platform evidence; the headline's
+// if-capable leg SKIP-exits 0 there, so a macOS headline pass carries
+// no platform evidence) or the separate
 // fail-loud scripts (:appimage on Linux, :nsis on win32), which must be
 // wired/run on Linux/win32 runners respectively. The legacy --*-if-* chained flags SKIP + exit 0 off their
 // platform (restored contract, below), so a chained SKIP+pass is never

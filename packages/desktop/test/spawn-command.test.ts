@@ -1375,9 +1375,12 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
         resolveRealPath: onlyUnderCwd,
       } as never).command,
     ).toBe("C:\\work\\tools\\run.exe");
+    // F-16: missing-cwd case — differs from the call above by omitting
+    // cwd, so the relative spelling cannot pin under C:\work and refuses.
     expect(() =>
       resolveWindowsShellSpawn(".\\tools\\run.exe", {
         env: {},
+        cwd: "C:\\other",
         allowCallerNamedPath: true,
         resolveRealPath: onlyUnderCwd,
       } as never),
@@ -1741,12 +1744,12 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     expect(isTrustedWindowsCscCandidate(csc64, envC, () => "C:\\Windows\\t%mp\\csc.exe")).toBeNull();
     expect(isTrustedWindowsCscCandidate(csc64, envC, () => "C:\\Windows\\Temp\\csc.exe")).toBeNull();
     // Realpath junction out of the canonical tree rejects; an alias whose
-    // realpath is canonical passes and yields the resolved spelling.
+    // realpath is canonical also fails closed (F-15): a non-identity
+    // resolver naming a Tools\csc.exe spelling the real fs cannot resolve
+    // hits the lstat catch, where resolved !== canonical spelling returns
+    // null (F-16 fail-closed rule) on Linux runners too.
     expect(isTrustedWindowsCscCandidate(csc64, envC, () => "C:\\Temp\\evil\\csc.exe")).toBeNull();
-    if (process.platform !== "win32")
-      expect(isTrustedWindowsCscCandidate("C:\\Tools\\csc.exe", envC, () => csc64)).toBe(
-        csc64.toLowerCase(),
-      );
+    expect(isTrustedWindowsCscCandidate("C:\\Tools\\csc.exe", envC, () => csc64)).toBeNull();
     expect(isTrustedWindowsCscCandidate(csc64, envC, null as never)).toBeNull();
     expect(isTrustedWindowsCscCandidate(42 as never, envC, id)).toBeNull();
     // F-17 (review): a WRAPPED resolver (not === realpathSync) must fail
@@ -1790,12 +1793,13 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
   it("F-11/F-12/F-21: legitimate percents pass, direct %VAR% command refuses, broad Program Files trees untrusted", () => {
     expect(quoteArgsForWindowsShell(["100%%5"])).toEqual(["100%%5"]);
     // F-15 (this round): paired %HH escapes in one arg (a%20b%20c)
-    // reject — no %HH carve-out; lone %20 passes below.
+    // reject — no %HH carve-out.
     expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
-    // F-21: joined digit-start pairs reject (%2 expands on .cmd-shim batch path); lone %20 passes.
+    // F-21: joined digit-start pairs reject (%2 expands on .cmd-shim batch path).
     expect(() => quoteArgsForWindowsShell(["%20", "x%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%2", "0%"])).toThrow();
-    expect(quoteArgsForWindowsShell(["%20"])).toEqual(["%20"]);
+    // F-13: lone %20 also rejects — any %<digit> expands %2 on the .cmd shim path (same fail-closed policy as the earlier %20 assertions).
+    expect(() => quoteArgsForWindowsShell(["%20"])).toThrow();
     // F-13: forged vetted token / caller hash refuse in the resolver.
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\csc.exe", { env: {}, allowCallerNamedPath: true, __vettedCscToken: {} } as never)).toThrow(/unrecognized vetted token/);
     expect(() => resolveWindowsShellSpawn("C:\\Tools\\csc.exe", { env: {}, allowCallerNamedPath: true, __vettedCscHash: "abc" } as never)).toThrow(/caller-supplied/);
