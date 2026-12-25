@@ -684,6 +684,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     statuses.length = 0;
     scheduler.flushNext(); // early re-verify starts and stalls; proof still fresh
     expect(statuses).toEqual([]);
+    expect(scheduler.pendingDelays()[0]).toBeLessThanOrEqual(1_000); // F-2: expiry timer armed at verifiedAt+interval, not interval+probe+register timeouts
     const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2_000);
     try {
       scheduler.flushNext(); // deadline expiry timer fires while the attempt is in flight

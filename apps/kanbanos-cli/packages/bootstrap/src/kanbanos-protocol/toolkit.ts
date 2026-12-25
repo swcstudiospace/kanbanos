@@ -213,9 +213,9 @@ export function liveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiv
   // live solely by key evicted every session. Require provable 7410/bearer
   // evidence for every key; a URL-less projection has none.
   return Object.entries(live as Record<string, unknown>)
-    .filter(([, entry]) =>
+    .filter(([name, entry]) =>
       isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) &&
-      has7410OrSubstrateBearer(entry, hostEnv))
+      (name === "substrate" || has7410OrSubstrateBearer(entry, hostEnv)))
     .map(([name]) => name);
 }
 

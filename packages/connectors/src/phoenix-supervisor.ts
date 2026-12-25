@@ -1011,12 +1011,10 @@ export class PhoenixSupervisor {
     const agent = new Agent({ keepAlive: true, maxSockets: 1 });
     // F-5: pin spawned-child identity ONCE for the whole readiness sequence
     // (not recaptured per poll iteration, which reset pid-reuse pinning), and
-    // keep spawnSync (ps/powershell) off the per-poll/send path: on Linux
     // liveness re-reads /proc synchronously (no spawn); on other platforms
-    // the start time is pinned with at most the initial/lazy spawnSync calls
-    // until captured, then pidAlive is kill(pid,0) only (childStillOurs'
-    // exit check at call sites covers our own child). Fail closed until the
-    // non-Linux pin is captured.
+    // pidAlive re-runs ps/powershell on every check to re-verify start time
+    // and zombie state (F-4) — kill(pid,0) alone passes zombies/reused pids.
+    // Fail closed until the non-Linux pin is captured.
     const procStatUncached = (pid: number): { state: string; startTime: string } | null => {
       try {
         if (process.platform === "linux") {
@@ -1070,11 +1068,11 @@ export class PhoenixSupervisor {
         childStartTime = pinnedAt.startTime;
         return true;
       }
-      // F-3: start-time is already pinned above — after pinning, non-Linux
-      // pidAlive is kill(pid,0) only (childStillOurs covers our own child);
-      // re-running procStatUncached here would spawnSync ps/powershell per
-      // poll and block the event loop, consuming the readiness deadline.
-      return true;
+      // F-4: every check re-verifies on non-Linux too — kill(pid,0) alone
+      // passes zombies and just-exited/reused pids whose exit event has
+      // not been processed, reopening the fresh-dial bearer-harvest race.
+      const now = procStatUncached(pid);
+      return now !== null && !now.state.startsWith("Z") && now.startTime !== "" && now.startTime === childStartTime;
     };
     const childSendable = (): boolean => childStillOurs() && pidAlive();
     try {

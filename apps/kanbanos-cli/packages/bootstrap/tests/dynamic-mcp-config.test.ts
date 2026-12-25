@@ -552,7 +552,8 @@ it("F-2: live substrateEnabled callback flips preparation after env is cloned/fr
       pluginStorageRoot: join(root, "plugins"),
       env: frozenEnv,
       substrateEnabled: () => live,
-      runtimeConfig: { mcp: { enabled: true, servers: { substrate: { type: "http", url: "http://127.0.0.1:7410/" } } } } as never,
+      // F-3: distinct non-7410 bearer-bearing entry — kept (scrubbed) while substrateEnabled is undefined, evicted when it flips true; a direct-7410 entry is evicted on every path (F-55/F-88), so it cannot pin the undefined contract here.
+      runtimeConfig: { mcp: { enabled: true, servers: { substrate: { type: "http", url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } } } as never,
     },
     configResult: { sources: { user: { path: user } } } as ConfigResult,
     runtimeFeatures: {} as AgentRuntimeConfig["runtimeFeatures"],

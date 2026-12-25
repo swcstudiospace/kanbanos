@@ -229,12 +229,13 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         }
         const ctor = (proto as { constructor?: unknown } | null)?.constructor;
         if (typeof ctor === "function" && /\[native code\]/.test(Function.prototype.toString.call(ctor))) return true;
-        // User class instances are NOT unsafe here: they fall through to the
-        // detached copy below (cloned own fields on a cloned prototype), so
-        // caller mutation of a handed-out instance cannot mutate the
-        // pristine restore point. Only native/internal-slot types above
-        // (Promise/WeakMap/URL/...) stay by reference.
-        return false;
+        // F-5: user class instances are unsafe to detach too — an
+        // Object.create(clonedProto)+own-key copy loses #private fields
+        // and internal slots, so methods throw on pristine restore.
+        // Keep non-plain nodes by reference, like snapshotCallerInput
+        // (dynamic-mcp-config F-29); only the native types cloned above
+        // (URL/URLSearchParams) are detached.
+        return true;
       } catch { return true; }
     })();
     if (unsafeToDetach) {

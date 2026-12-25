@@ -1075,16 +1075,10 @@ export class SubstrateSessionRegistry {
    *  re-verification (or a squatter taking 7410 after the genuine Substrate died) fails
    *  closed instead of trusting the last proof indefinitely. */
   #isFreshlyVerified(record: SessionRecord): boolean {
-    if (this.#isStrictlyFreshlyVerified(record)) return true;
-    // F-18: MCP-trust gate only (steering stays strict) — while a routine
-    // re-verification is in flight, retain trust for at most one
-    // probe+register timeout past the deadline, so a >interval/2 re-verify
-    // does not flap attaching/attached every cycle. Bounded by the timeouts.
-    if (!record.reverifyInFlight || record.verifiedAt === undefined) return false;
-    const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
-    if (!(interval > 0)) return false;
-    const age = Date.now() - record.verifiedAt;
-    return age >= 0 && age < interval + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS;
+    // F-2: strict expiry only — NO in-flight retention past the deadline
+    // (and the strict gate checks record.state). reverifyInFlight is
+    // scheduling dedup only; a stalled re-verify loses trust at expiry.
+    return this.#isStrictlyFreshlyVerified(record);
   }
 
   /** Strict freshness for BOTH gates (hasVerifiedAttach/MCP trust and
@@ -1322,7 +1316,7 @@ export class SubstrateSessionRegistry {
     if (wasAttached && !expiryRevoked && record.verifiedAt !== undefined) {
       const intervalMs = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
       if (intervalMs > 0) {
-        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS - Date.now()); // F-18: publish revocation only after an in-flight attempt has had probe+register timeouts to settle
+        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs - Date.now()); // F-2: strict deadline — publish revocation at expiry even if the attempt stalls
         record.cancelExpiry = this.#schedule(() => {
           record.cancelExpiry = undefined;
           if (stale() || record.reverifyGeneration !== generation || record.state !== "attached") return;
