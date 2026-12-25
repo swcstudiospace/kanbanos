@@ -424,7 +424,13 @@ export function isTrustedWindowsCscCandidate(
       if (lstatSync(prefix).isSymbolicLink()) return null;
     }
   } catch (e) {
-    if (resolveRealPath === realpathSync || process.platform === "win32") return null;
+    // F-15 (review): fail closed on lstat errors only for the real fs
+    // resolver — an injected identity/fake-path resolver (unit tests) may
+    // name paths that do not exist on this host; on win32 those must not
+    // depend on whether the canonical file happens to be installed.
+    // A wrapped real resolver still gets the symbolic-link check whenever
+    // the prefixes exist (realpath already proved existence above).
+    if (resolveRealPath === realpathSync) return null;
     if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) return null;
   }
   return resolved;
@@ -597,7 +603,9 @@ export function resolveTrustedWindowsPnpmPath(
     addRoot(`${canonicalProfile}\\appdata\\local\\volta\\bin`);
     addRoot(`${canonicalProfile}\\scoop\\shims`);
     addRoot(`${canonicalProfile}\\scoop\\apps\\pnpm`, 1, 2);
-    addRoot(`${canonicalProfile}\\scoop\\apps`, 2);
+    // F-14 (review): generic tools nest deeper (scoop git at
+    // scoop\apps\git\current\cmd\git.exe is depth 4 below apps).
+    addRoot(`${canonicalProfile}\\scoop\\apps`, 2, isPnpmNpmTool ? 2 : 4);
     addRoot(`${canonicalProfile}\\appdata\\local\\microsoft\\winget\\links`);
     addRoot(`${canonicalProfile}\\appdata\\local\\microsoft\\winget\\packages`, 2);
   }
@@ -718,7 +726,7 @@ export function resolveTrustedWindowsPnpmPath(
     addRoot(`${derivedProfile}\\appdata\\local\\volta\\bin`);
     addRoot(`${derivedProfile}\\scoop\\shims`);
     addRoot(`${derivedProfile}\\scoop\\apps\\pnpm`, 1, 2);
-    addRoot(`${derivedProfile}\\scoop\\apps`, 2);
+    addRoot(`${derivedProfile}\\scoop\\apps`, 2, isPnpmNpmTool ? 2 : 4);
     addRoot(`${derivedProfile}\\appdata\\local\\microsoft\\winget\\links`);
     addRoot(`${derivedProfile}\\appdata\\local\\microsoft\\winget\\packages`, 2);
     // Actual LOCALAPPDATA/APPDATA values when coherent (covers suffix drift).
@@ -764,6 +772,14 @@ export function resolveTrustedWindowsPnpmPath(
   if (systemDriveLetter) {
     addRoot(`${systemDriveLetter}\\Program Files`, 2, programFilesMaxExtra);
     addRoot(`${systemDriveLetter}\\Program Files (x86)`, 2, programFilesMaxExtra);
+    // F-14 (review): legitimate non-canonical generic installs at
+    // <systemDrive>\Tools or \devtools (e.g. C:\Tools\node.exe) previously
+    // spawned via PATH; trust them for native generic tools only (never
+    // pnpm/npm shims), still realpath-verified and temp/tmp-excluded.
+    if (!isPnpmNpmTool) {
+      addRoot(`${systemDriveLetter}\\Tools`, 1, 3);
+      addRoot(`${systemDriveLetter}\\devtools`, 1, 3);
+    }
   }
   // F-57: env.ProgramW6432 is '<drive>:\Program Files' (64-bit PF for a 32-bit
   // process), so its first segment is 'program files', never 'programw6432'.
@@ -1333,7 +1349,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
           const refusal = new Error(
             `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
           );
-          if (!genericExe?.candidates?.length) refusal.allowLegacyBarePathFallback = true;
+          // F-14 (review): bare generic .exe keeps the legacy PATH
+          // direct-spawn contract at the runCommand layer even when
+          // where.exe found only non-canonical native .exe candidates
+          // (custom Tools/devtools installs) — no shell interpretation.
+          refusal.allowLegacyBarePathFallback = true;
           throw refusal;
         }
         return directExe(trustedExe);
@@ -1435,12 +1455,15 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // .exe spawn involves no shell interpretation. Only .cmd/.bat
     // candidates (shell code) still fail closed here.
     if (!trustedGenericHit) {
-      // F-14 (review): where found candidates but none trusted — fail closed
-      // even for .exe candidates (previously returned the bare spelling for
-      // PATH spawn, executing a planted earlier-PATH binary unchecked).
-      throw new Error(
+      // F-14 (review): where found candidates but none trusted — fail
+      // closed for .cmd/.bat (shell code), but a native .exe candidate
+      // restores the legacy bare-PATH direct contract at the runCommand
+      // layer (flagged below), as before this gate for bare git/node.
+      const refusal = new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
+      if (genericCandidates.some((c) => /\.exe$/i.test(c))) refusal.allowLegacyBarePathFallback = true;
+      throw refusal;
     }
     effective = trustedGenericHit;
   } else if (

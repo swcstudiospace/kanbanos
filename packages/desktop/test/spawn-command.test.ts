@@ -1512,6 +1512,25 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     );
     expect(isTrustedWindowsCscCandidate(csc64, envC, null as never)).toBeNull();
     expect(isTrustedWindowsCscCandidate(42 as never, envC, id)).toBeNull();
+    // F-15 (review): identity-resolver fake canonical paths are trusted
+    // deterministically on every host (incl. win32 runners without the
+    // .NET csc.exe installed) — asserted above via id; generic-tool
+    // layouts that previously spawned via PATH (F-14) stay trusted:
+    const genericEnv = { USERPROFILE: "C:\\Users\\dev", SystemRoot: "C:\\Windows", SystemDrive: "C:" };
+    expect(
+      isTrustedWindowsPnpmPath(
+        "C:\\Users\\dev\\scoop\\apps\\git\\current\\cmd\\git.exe",
+        genericEnv,
+        "C:\\Program Files\\nodejs\\node.exe",
+        id,
+        ["git.exe"],
+      ),
+    ).toBe(true);
+    expect(
+      isTrustedWindowsPnpmPath("C:\\Tools\\node.exe", genericEnv, "C:\\Program Files\\nodejs\\node.exe", id, [
+        "node.exe",
+      ]),
+    ).toBe(true);
   });
 
   it("F-11/F-12/F-21: legitimate percents pass, direct %VAR% command refuses, broad Program Files trees untrusted", () => {

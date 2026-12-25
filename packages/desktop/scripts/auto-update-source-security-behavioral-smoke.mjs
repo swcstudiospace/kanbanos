@@ -31,21 +31,15 @@ import { _electron } from "playwright-core";
 // AppImage on Linux, NSIS on win32.
 // Other platforms have no AppImage/NSIS packaging and fail loud (exit 1,
 // no platform evidence); standalone --appimage/--nsis stay fail-loud.
-if (process.argv.includes("--platform-leg-if-supported")) {
-  // F-11: headline leg — platform evidence on Linux/win32, loud SKIP+exit 0 elsewhere (never evidence); standalone --platform-leg below stays fail-loud.
-  if (process.platform === "linux") process.argv.push("--appimage");
-  else if (process.platform === "win32") process.argv.push("--nsis");
-  else { console.log(`SKIP auto-update-source-security-behavioral-smoke (platform-leg-if-supported): no AppImage/NSIS leg on ${process.platform} — headline generic legs only, no platform evidence; run --platform-leg/:appimage/:nsis on linux/win32 runner`); process.exit(0); }
-}
 if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
   else {
-    // F-14: standalone --platform-leg fails loud (exit 1) off-platform;
-    // the headline chains --platform-leg-if-supported instead (SKIP+exit 0
-    // off-platform, no platform evidence claimed). Platform evidence comes only from
-    // a Linux/win32 --platform-leg run or the standalone fail-loud
-    // :appimage/:nsis scripts on their runners.
+    // F-14: --platform-leg (standalone and chained in the headline
+    // test:auto-update-source-security-smoke command) fails loud (exit 1)
+    // off-platform, so the headline never passes on macOS — use :generic
+    // there. Platform evidence comes only from a Linux/win32 --platform-leg
+    // run or the standalone fail-loud :appimage/:nsis scripts on their runners.
     console.error(
       `FAIL auto-update-source-security-behavioral-smoke (platform-leg): no AppImage/NSIS leg on ${process.platform} — no platform evidence on this host; run on a linux or win32 runner for AppImage/NSIS evidence`,
     );

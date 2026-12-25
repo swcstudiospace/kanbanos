@@ -221,7 +221,8 @@ async function clickInstall() {
     // cannot detect GitHub-provider-specific header injection for the
     // packaged feed and must not be cited as its real-wire gate; a configured
     // resolver returning a secret must simply never reach this generic wire.
-    resolveKanbanOSJwtToken: async () => { globalThis.__smokeTokenCalls = (globalThis.__smokeTokenCalls || 0) + 1; return 'tok-secret-wire-rollback'; },
+    resolveKanbanOSJwtToken: async () => { globalThis.__smokeTokenCalls = (globalThis.__smokeTokenCalls || 0) + 1; // F-17 (review): after admission result-B.json is already written — patch its tokenCalls synchronously on any late call so B.tokenCalls===0 cannot pass vacuously for a resolver call between admission and exit.
+      if (globalThis.__smokeAdmitted) { try { const p = resolve(root, 'result-B.json'); const cur = JSON.parse(readFileSync(p, 'utf8')); cur.tokenCalls = globalThis.__smokeTokenCalls; writeFileSync(p, JSON.stringify(cur, null, 2)); } catch {} } return 'tok-secret-wire-rollback'; },
     resolveEndpointOrigin: () => feed.url,
   });
   let result = {};
@@ -261,6 +262,7 @@ async function clickInstall() {
     });
     persistResult = () => {
       installAdmitted = true;
+      globalThis.__smokeAdmitted = true;
       const admitted = snapshot('installing', getAutoUpdaterState().version);
       admitted.tokenCalls = globalThis.__smokeTokenCalls || 0;
       writeFileSync(resolve(root, 'result-B.json'), JSON.stringify(admitted, null, 2));

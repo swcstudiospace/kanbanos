@@ -143,6 +143,21 @@ assert.match(switchBody, /if \(arg === "--"\) break;/, '"--" deep-link delimiter
 
 // No resolver call point exists outside the (unused on the GitHub path)
 // options declaration: the credential resolver is never invoked.
+// F-16 (review): literal call matching alone misses a renamed destructured
+// alias (`const {resolveKanbanOSJwtToken: r} = options; r()`) or a bracket/
+// computed-key access. The name must therefore occur exactly once in the
+// whole file (its type declaration at the options interface) — any alias,
+// bracket spelling, or string-key use is a second occurrence and fails
+// here; the behavioral smoke's executed packaged init (packagedTokenCalls)
+// independently catches an actual alias call at runtime.
+const resolverNameOccurrences = source.split("resolveKanbanOSJwtToken").length - 1;
+assert.equal(
+  resolverNameOccurrences,
+  1,
+  `resolveKanbanOSJwtToken must occur only in its type declaration (occurrences=${resolverNameOccurrences}); renamed-alias/bracket/computed-key use would add an occurrence`,
+);
+assert.doesNotMatch(source, /resolveKanbanOSJwtToken\s*:/, "resolver must not be destructured under an alias");
+assert.doesNotMatch(source, /\[\s*["']resolveKanbanOSJwtToken["']\s*\]/, "resolver must not be accessed via a bracket/string key");
 const resolverCalls = [...source.matchAll(/resolveKanbanOSJwtToken\?\.\(|resolveKanbanOSJwtToken\(/g)];
 assert.equal(resolverCalls.length, 0, "resolveKanbanOSJwtToken must never be called");
 

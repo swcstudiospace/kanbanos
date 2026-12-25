@@ -1336,12 +1336,12 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
   // Symbol.iterator/hasInstance/toPrimitive/etc.). Only truly unknown
   // string members record, on get/`in`.
   const knownOptionalMembers = new Set([...optionalMemberList, ...providedOptionalList]);
-  // F-18 (this round): one CACHED recording stub per member (stable
-  // identity across gets, so a stored reference called later records at
-  // call time under the same name). Unknown string members return it too
-  // instead of undefined — storing app.someUnknownMethod and calling it
-  // later must record that call, not throw a masking TypeError. Known
-  // optional members absent from the dummy report `"x" in app === false`
+  // F-18 (this round): one CACHED recording stub per known mutating
+  // optional member (stable identity across gets, so a stored reference
+  // called later records at call time under the same name). Unknown
+  // string members are NOT stubs: they read as undefined, recorded once
+  // on get below (a later direct call throws TypeError; `?.()` no-ops).
+  // Known optional members absent from the dummy report `"x" in app === false`
   // (like the real app lacking them), so `in` capability checks cannot
   // pass on a stub's mere existence; a direct `app.setModel?.()` still
   // reaches the cached stub and records on call.
@@ -1540,8 +1540,8 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   assert.equal(Object.keys(app).includes("totallyUnknownMember"), false);
   app.getMode?.();
   assert.deepEqual(unexpected, []);
-  // Unknown members: recording stub on get, recorded `in` probe, and a
-  // later call through a stored reference records at call time too.
+  // Unknown members: undefined recorded once on get; `in` probe records
+  // nothing (see F-20 below).
   // F-14: unknown members read as undefined (recorded once on get), so an
   // optional-chaining probe `app?.unknown?.()` no-ops without a spurious
   // call record — pass/fail no longer depends on probe style.
