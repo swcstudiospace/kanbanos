@@ -732,12 +732,14 @@ function createConfigView(
       let substrateOpts: { tokenValues: string[]; envVarValues: Record<string, string | undefined> };
       try {
         substrateOpts = {
-          // F-2: `env` is already the authoritative channel (supplied host
-          // env, else process.env) — never union process.env into it.
-          tokenValues: [env["SUBSTRATE_TOKEN"]].filter(
+          // Revocation-by-value must match the scrub's union in
+          // resolveEffectiveMcpConfiguration: a literal process.env token
+          // under a renamed header is still the long-lived secret even
+          // when the host env rotated to a different token.
+          tokenValues: [...new Set([env["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter(
             (v): v is string => typeof v === "string" && v !== "",
-          ),
-          envVarValues: env,
+          ))],
+          envVarValues: { ...process.env, ...env },
         };
       } catch { substrateOpts = { tokenValues: [], envVarValues: {} }; }
       // F-3: strip EVERY built-in-shaped entry (any name), not only 'substrate'.

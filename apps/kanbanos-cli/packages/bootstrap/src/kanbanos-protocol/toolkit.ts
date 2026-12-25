@@ -122,6 +122,10 @@ function substrateLiveTokenOpts(hostEnv?: SubstrateLiveEnv): { tokenValues: stri
 }
 
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown, hostEnv?: SubstrateLiveEnv): boolean {
+  if (typeof entry === "string") {
+    const s = entry.replace(/\u0000/g, "");
+    return urlTargetsLoopback7410(s) || isSubstrateBearerEntry(s, substrateLiveTokenOpts(hostEnv));
+  }
   if (isProvablyLiveSubstrateMcpEntry(entry, substrateLiveTokenOpts(hostEnv))) return true;
   if (entry === null || typeof entry !== "object") return false;
   const rec = entry as Record<string, unknown>;
@@ -164,7 +168,7 @@ function has7410OrSubstrateBearer(entry: unknown, hostEnv?: SubstrateLiveEnv, se
   if (isSubstrateBearerEntry(entry, substrateLiveTokenOpts(hostEnv))) return true;
   if (typeof entry === "string") {
     const s = entry.replace(/\u0000/g, "");
-    void s; // F-11: string case handled by canonical check above
+    return urlTargetsLoopback7410(s) || isSubstrateBearerEntry(s, substrateLiveTokenOpts(hostEnv));
   }
   // Limited to canonical fields: URL fields (top-level + connection.*)
   // targeting loopback 7410, credential-subtree substrate_token, and

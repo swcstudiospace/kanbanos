@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
 import {
   REALM_ENV_KEY,
@@ -1807,7 +1808,10 @@ export async function runKanbanOSProtocolAgent(
             kind: entry.timeline.kind,
             requestId: entry.timeline.requestId,
             fromAgentId: entry.timeline.fromAgentId,
-            message: entry.timeline.message,
+            // Untrusted sender content: never log verbatim (newline/attribute
+            // injection, sensitive content) — length + digest only.
+            messageLength: entry.timeline.message.length,
+            messageSha256: createHash("sha256").update(entry.timeline.message).digest("hex"),
           });
         } catch {
           // Logging must not lose already-drained steering.

@@ -385,7 +385,7 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       } else {
         // F-7: keep every absolute entry (incl. user-local bin dirs such as
         // /home/user/.local/bin); drop relative/world-writable-temp entries.
-        const normPosix = (p: string): string => { const abs = p.startsWith("/"); const out: string[] = []; for (const seg of p.split("/")) { if (seg === "" || seg === ".") continue; if (seg === "..") { out.pop(); continue; } out.push(seg); } return (abs ? "/" : "") + out.join("/") || "/"; };
+        const normPosix = (p: string): string => { const abs = p.startsWith("/"); const out: string[] = []; for (const seg of p.split("/")) { if (seg === "" || seg === ".") continue; if (seg === "..") { out.pop(); continue; } out.push(seg); } return abs && out.length > 0 ? "/" + out.join("/") : ""; };
         const safe = value.split(":").map((e) => normPosix(e.trim())).filter((e) => e.startsWith("/") && !/^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(e));
         if (safe.length > 0) env[key] = safe.join(":");
       }

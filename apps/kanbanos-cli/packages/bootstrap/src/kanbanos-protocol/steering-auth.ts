@@ -71,9 +71,13 @@ export function verifyProductionSteeringSender(
     // single synchronous snapshot pass; the optional second pass below only
     // re-validates that same atomic verdict (generations + verified flags).
     let trustedToken = snap.steeringToken;
+    // Fail closed when generations are absent: a snapshot impl omitting
+    // them would otherwise skip the re-check and authenticate on a single
+    // pass that can race session reuse.
+    if (snap.senderGeneration === undefined || snap.targetGeneration === undefined) return false;
     // F-17: incarnation re-check — a second snapshot must name the same
     // sender/target generations and still verify, or the session was reused.
-    if (snap.senderGeneration !== undefined || snap.targetGeneration !== undefined) {
+    {
       const again = registry.steeringSenderSnapshot(request.fromAgentId, request.targetSessionId);
       if (again.senderGeneration !== snap.senderGeneration || again.targetGeneration !== snap.targetGeneration || again.senderSessionId !== snap.senderSessionId || !tokenMatches(again.steeringToken, snap.steeringToken) || again.targetAgentId !== snap.targetAgentId) return false;
       if (!again.targetFound || !again.targetAttached || again.targetPaused || again.ambiguousSender || !again.targetVerified || !again.senderVerified) return false;

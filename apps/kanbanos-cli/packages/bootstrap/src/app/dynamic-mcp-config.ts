@@ -357,10 +357,14 @@ export async function createAppMcpConfigurationSource(input: {
       // in-place mutation under the same references still invalidates, F-5).
       // Caller-owned mutable inputs (explicit/builtInMcpServers) keep full
       // content keys (F-5).
-      const serversKey = identityMemoKey(serversInput, servers) ?? (serversSnap.nonPlain ? null : safeKey(serversInput));
-      const pluginServersKey = identityMemoKey(pluginServersInput, pluginServers) ?? (pluginServersSnap.nonPlain ? null : safeKey(pluginServersInput));
-      const explicitKey = safeKey(explicitInput);
-      const builtInKey = safeKey(builtInInput);
+      // Non-plain nodes survived snapshotCallerInput by reference: any
+      // further fingerprint/key walk would re-read their getters and could
+      // describe a different snapshot than resolveEffective reads below.
+      // Bypass the memo (keys null) without re-reading fields after snapshot.
+      const serversKey = hasNonPlainInput ? null : identityMemoKey(serversInput, servers) ?? safeKey(serversInput);
+      const pluginServersKey = hasNonPlainInput ? null : identityMemoKey(pluginServersInput, pluginServers) ?? safeKey(pluginServersInput);
+      const explicitKey = hasNonPlainInput ? null : safeKey(explicitInput);
+      const builtInKey = hasNonPlainInput ? null : safeKey(builtInInput);
       const memoBypass = hasNonPlainInput || serversKey === null || pluginServersKey === null || explicitKey === null || builtInKey === null;
       const cache = prepareCache;
       let effective: ReturnType<typeof resolveEffectiveMcpConfiguration>;
