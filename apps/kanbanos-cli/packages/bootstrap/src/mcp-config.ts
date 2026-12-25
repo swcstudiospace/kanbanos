@@ -635,21 +635,10 @@ export function resolveEffectiveMcpConfiguration(input: {
         // yielding getter on the source is never invoked by the client);
         // a throwing getter still drops fail-closed in the read below.
         if (desc !== undefined && !("value" in desc)) {
-          // F-4: materialize a plain-object accessor ONCE into the scrubbed
-          // copy (a data property — later client reads never re-invoke the
-          // getter, so there is no clean-now/token-later TOCTOU). A throwing
-          // getter, or a materialized value referencing the token, drops
-          // fail-closed; a benign getter-backed field (headers/url/type from
-          // descriptor-based config) survives as data instead of being
-          // silently stripped to a broken entry.
-          let raw: unknown;
-          try { raw = (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
-          const r = scrubValue(raw, seen, inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|connection|^headers$|^env$)/i.test(key)));
-          if (!r.keep) { changed = true; lost = true; continue; }
-          Object.defineProperty(out, key, { value: r.value, writable: true, enumerable: desc.enumerable ?? true, configurable: true });
-          changed = true;
-          lost ||= r.lost;
-          continue;
+          // Fail closed without invoking: snapshotCallerInput preserves the
+          // live accessor on the source object, so a clean-now read here can
+          // mask a token-later getter on every other reference/re-scrub.
+          changed = true; lost = true; continue;
         }
         let val: unknown;
         try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }

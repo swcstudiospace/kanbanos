@@ -619,19 +619,13 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
         ? body.agentId
         : undefined;
     if (agentId === undefined) throw new SubstrateUnverifiedResponderError();
-    // F-9/F-23: the POST was sent only after preSend attestation on the
-    // pinned socket (substrateHttpRoundTrip refuses a swapped socket before
-    // writing headers/body), and its response arrived on that same socket —
-    // keep the same-socket check, but the spec permits the server to close
-    // after answering this bearer-bearing request, so `Connection: close` /
-    // a destroyed socket must not reject an otherwise-attested response.
-    // Re-attest post-POST only when the socket is still reusable.
-    // F-23: a destroyed socket / Connection: close after this response does
-    // not reject it — the POST was sent only after preSend attestation on
-    // the pinned socket and the spec permits closing after answering that
-    // bearer-bearing request. Re-attest post-POST only when still reusable.
+    // Same-connection binding: agentId is trusted only if post-POST
+    // re-attestation runs on the response's own socket. A destroyed /
+    // Connection: close socket fails closed below — a fresh dial could be a
+    // racing squatter swap, binding this agentId to a different responder.
     if (response.socket === undefined || !isSameSocketConnection(response.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
-    if (!response.socket.destroyed && !forbidsReuse(response.headers)) { const post = await verifyResponder(response.socket); if (!isSameSocketConnection(post.socket, response.socket)) throw new SubstrateUnverifiedResponderError(); } else { const post = await verifyResponder(); if (post.socket === undefined) throw new SubstrateUnverifiedResponderError(); } // F-1/F-6: post-POST re-attestation must bind the same socket when reusable; on a destroyed/Connection:close socket, a FRESH attestation proves the responder still owns the key at response time — never accept agentId on preSend attestation alone in that branch
+    if (response.socket.destroyed || forbidsReuse(response.headers)) throw new SubstrateUnverifiedResponderError(); // destroyed/close: a fresh dial would bind agentId from this socket to identity proof from a different connection (racing squatter swap accepted)
+    { const post = await verifyResponder(response.socket); if (!isSameSocketConnection(post.socket, response.socket)) throw new SubstrateUnverifiedResponderError(); }
     return { agentId };
   } finally {
     agent.destroy();

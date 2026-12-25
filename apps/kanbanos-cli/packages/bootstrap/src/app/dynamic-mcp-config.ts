@@ -91,13 +91,16 @@ function identityMemoKey(value: unknown, cacheIdentity?: object): string | null 
   // first completed under one ancestor chain must never serve a fingerprint
   // computed under a different chain (back-edge/truncation context differs).
   const completed = new Map<string, string>();
+  let fpBudget = 8192; // bound total fingerprint work per call — adversarial shared DAGs must bypass memo, not re-walk exponentially on the hot path
   const completedKey = (v: object, seen: Set<object>): string =>
     `${[...seen].map((a) => memoRefId(a)).join(".")}|${memoRefId(v)}`;
   const ownDataEntries = (o: object): Array<[string, unknown]> => Reflect.ownKeys(o).filter((k): k is string => typeof k === "string" && (Object.getOwnPropertyDescriptor(o, k)?.enumerable ?? false)).map((k) => { const d = Object.getOwnPropertyDescriptor(o, k); return [k, d !== undefined && "value" in d ? d.value : `#acc${d?.get ? memoRefId(d.get) : 0}`] as [string, unknown]; }); // F-5: never invoke getters during fingerprinting — accessor identity only, so one read describes one snapshot
   const fingerprint = (v: unknown, seen: Set<object>): string => {
+    if ((fpBudget -= 1) < 0) throw new Error("fingerprint budget exceeded"); // bypass memo (caller returns null) instead of unbounded re-walks
     if (typeof v === "function") {
       if (seen.has(v as object)) throw new Error("cyclic fingerprint"); // F-6: bypass memo instead of caching a truncated fp
-      const hitFn = completed.get(completedKey(v as object, seen));
+      const fnKey = completedKey(v as object, seen);
+      const hitFn = completed.get(fnKey);
       if (hitFn !== undefined) return hitFn;
       seen.add(v as object);
       try {
@@ -106,7 +109,7 @@ function identityMemoKey(value: unknown, cacheIdentity?: object): string | null 
           .map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`)
           .join(",");
         const fp = `#fn${memoRefId(v as object)}{${props}}`;
-        // F-5: functions are not completed-cached; their ancestor-path key at completion differs from lookup, and recomputation is fail-safe.
+        completed.set(fnKey, fp); // same ancestor-path keying as objects: shared functions fingerprint once per path within this call
         return fp;
       } finally { seen.delete(v as object); }
     }
@@ -453,7 +456,9 @@ export async function createAppMcpConfigurationSource(input: {
       // part of the revision returned below.
       const hostEnv = options.env ?? process.env;
       const aliasNames = tokenValues.length === 0 ? [] : [...new Set([...Object.entries(hostEnv), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && tokenValues.includes(v)).map(([k]) => k))].toSorted(); // F-1: scrub-union alias names (authoritative channel + process.env)
+      let nonPlainFpBudget = 8192; // bound revision fingerprinting per prepareRevision call (shared-function DAGs must not re-walk exponentially)
       const nonPlainFp = (val: unknown, seen = new Set<object>()): string => {
+        if ((nonPlainFpBudget -= 1) < 0) return "#budget"; // prune: exhausted subtrees contribute a constant, parents stop expanding them
         if (typeof val === "function") {
           if (seen.has(val as object)) return `#fn${memoRefId(val as object)}`;
           seen.add(val as object);

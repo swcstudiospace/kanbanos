@@ -468,7 +468,10 @@ export class KanbanOSProtocolAgentServer {
         assertCurrent();
         if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
         const provablyNames = provablyLiveSubstrateMcpEntryNames(liveNow, this.context.deps.env);
-        const disconnectNames = provablyNames.length > 0 ? provablyNames : liveSubstrateMcpEntryNames(liveNow, this.context.deps.env);
+        // Trusted path disconnects only provably loopback-7410 names — never fall
+        // back to liveSubstrateMcpEntryNames (URL-less `substrate` may be a
+        // legitimate user server at a distinct URL) even when disconnectUnproven.
+        const disconnectNames = provablyNames;
         let attemptUnproven = false;
         for (const name of disconnectNames) {
           if (typeof record.app.disconnectMcpServer !== "function") { disconnectError ??= new Error(`refreshSessionMcpTrust: disconnectMcpServer unavailable for session ${sessionId}`); disconnectUnproven = true; attemptUnproven = true; continue; }

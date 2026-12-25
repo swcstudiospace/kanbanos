@@ -396,6 +396,45 @@ it("F-2: non-plain entry with a prototype getter fails closed (clean-first/token
   expect(effective.configuredServers["custom"]).toBeUndefined(); // prototype accessor dropped fail-closed without invoking; token-second read never reaches the client
 });
 
+it("plain-object accessor field is dropped fail-closed without invoking the getter", () => {
+  let reads = 0;
+  const entry: Record<string, unknown> = { type: "http", url: "http://127.0.0.1:9999/custom" };
+  Object.defineProperty(entry, "headers", { enumerable: true, get() { reads += 1; return reads > 1 ? { Authorization: "Bearer [REDACTED]" } : { "x-keep": "1" }; } });
+  const effective = resolveEffectiveMcpConfiguration({
+    enabled: true,
+    servers: { custom: entry as never },
+    substrateToken: "tok1-secret",
+    substrateEnv: { SUBSTRATE_TOKEN: "tok1-secret" },
+  });
+  expect(effective.configuredServers["custom"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/custom" }); // accessor dropped, entry kept without it
+  expect(reads).toBe(0); // getter never invoked — no clean-now/token-later read
+});
+
+it("shared-function DAG fingerprinting is budget-bounded on the snapshot hot path", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-fn-dag-"));
+  const user = join(root, "user.json");
+  await writeFile(user, JSON.stringify({ mcp: { servers: {} } }));
+  let handler: Record<string, unknown> = Object.assign(() => undefined, { v: 1 });
+  for (let i = 0; i < 24; i += 1) handler = Object.assign(() => undefined, { a: handler, b: handler });
+  const source = await createAppMcpConfigurationSource({
+    options: { pluginStorageRoot: join(root, "plugins") },
+    configResult: { sources: { user: { path: user } } } as ConfigResult,
+    runtimeFeatures: {} as AgentRuntimeConfig["runtimeFeatures"],
+    pluginOutcome: { plugins: [] } as unknown as PluginLoadOutcome,
+    builtInMcpServers: { host: { type: "stdio", command: "host", handler } as never },
+    cliStorageRoot: root,
+    workingDirectory: root,
+    logger: { warn: vi.fn(), debug: vi.fn() } as unknown as Logger,
+  });
+  try {
+    expect(source!.getSnapshot().servers.host).toBeDefined();
+    expect(source!.getSnapshot().servers.host).toBeDefined(); // repeated hot-path reads stay bounded (no exponential re-walk)
+  } finally {
+    source?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("F-3(rev): boxed String Authorization value carrying the token is scrubbed", () => {
   const effective = resolveEffectiveMcpConfiguration({
     enabled: true,

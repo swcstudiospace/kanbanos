@@ -228,9 +228,11 @@ export function liveSubstrateMcpEntryNames(live: unknown, hostEnv?: SubstrateLiv
  * `substrate` (a legitimate user-defined `substrate` server at a distinct
  * URL has exactly that projection and must not fail trusted verification
  * or be disconnected as built-in). */
-function isProvablyLiveSubstrateEntry(entry: unknown, hostEnv?: SubstrateLiveEnv, _name?: string): boolean {
-  // F-2(rev): trusted path counts only provable 7410/bearer evidence — a URL-less connected projection under `substrate` is exactly what a legitimate user-defined substrate server at a distinct URL produces, so counting it would disconnect the user's server on every trusted refresh and then throw provablyLive forever. The fail-closed URL-less clause belongs only to revocation (liveSubstrateMcpEntryNames).
-  if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
+function isProvablyLiveSubstrateEntry(entry: unknown, _hostEnv?: SubstrateLiveEnv, _name?: string): boolean {
+  // Trusted path requires only absence of loopback-7410 entries: a distinct-URL
+  // entry bearing the literal substrate token (scrub missed it, e.g. added after
+  // prepare) is a legitimate user server and must not be disconnected here.
+  // Bearer/URL-less clauses belong only to revocation (liveSubstrateMcpEntryNames).
   try {
     // Trusted path counts only loopback-7410, matching the canonical
     // revocation predicates — a non-loopback :7410 user entry is a distinct
@@ -262,24 +264,9 @@ export function hasLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveE
  * URL-less clause applies only on the revocation path. */
 export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveEnv): boolean {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return false;
-  // F-2: delegate to the same per-entry predicate as provablyLiveSubstrateMcpEntryNames so the has/names verdicts agree by construction for every shape (incl. URL-less projections, which both exclude).
-  return Object.entries(live as Record<string, unknown>).some(([name, entry]) => {
-    if (isProvablyLiveSubstrateEntry(entry, hostEnv, name)) return true; // F-2(rev): provable evidence only — URL-less projections prove no target under any key
-    if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
-    // F-3: no `substrate`-key URL-less clause on the trusted path — a legitimate user-defined `substrate` server at a distinct URL has exactly that URL-less projection, so counting it would retry trusted refresh forever or disconnect the user's server. Only provable 7410/bearer evidence counts here (revocation via liveSubstrateMcpEntryNames keeps the substrate-key clause).
-    // Trusted path counts only loopback-7410 (canonical revocation
-    // predicates); a non-loopback :7410 user entry is a distinct target.
-    // Terminal statuses prove unreachable, as in
-    // isProvablyLiveSubstrateMcpEntry.
-    try {
-      if (typeof entry === "string") return urlTargetsLoopback7410(entry.replace(/\u0000/g, ""));
-      if (entry === null || typeof entry !== "object") return false;
-      const rec = entry as Record<string, unknown>;
-      const status = typeof rec["status"] === "string" ? rec["status"].trim().toLowerCase() : undefined;
-      if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-      return entryUrls(rec).some(urlTargetsLoopback7410);
-    } catch { return true; } // F-39: unreadable entry fail-closes to still-live
-  });
+  // Delegate to the same predicate as provablyLiveSubstrateMcpEntryNames by
+  // construction: loopback-7410 only (no bearer, no URL-less clause).
+  return Object.entries(live as Record<string, unknown>).some(([name, entry]) => isProvablyLiveSubstrateEntry(entry, hostEnv, name));
 }
 
 export async function toggleToolkitTool(
