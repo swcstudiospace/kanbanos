@@ -984,6 +984,7 @@ it("F-1 (round3): restored class-instance handler with #private state still work
     mode = "pristine";
     constructor(mode: string) { ctorCalls += 1; this.#mode = mode; }
     reveal() { return this.#mode; }
+    getMode() { return this.mode; }
   }
   const handler = new Handler("secret-pristine");
   const memoized = { enabled: true, servers: { node_repl: { type: "stdio", command: "node", handler } as never } };
@@ -1003,7 +1004,8 @@ it("F-1 (round3): restored class-instance handler with #private state still work
     expect(restored.servers.node_repl!.handler).toBeInstanceOf(Handler);
     expect(restored.servers.node_repl!.handler).not.toBe(handler); // F-13: detached shallow clone (Object.create(proto)+own public fields), never by-reference
     expect(restored.servers.node_repl!.handler.mode).toBe("pristine"); // F-13: caller mutation of the handed-out instance cannot poison the pristine restore point
-    expect(() => restored.servers.node_repl!.handler.reveal()).toThrow(TypeError); // F-13 tradeoff: the #private brand cannot be cloned from own keys, so #private methods throw on the detached copy
+    expect(restored.servers.node_repl!.handler.reveal()).toBe("secret-pristine"); // F-17: facade methods run on the original, so #private access works on the detached restore
+    expect(restored.servers.node_repl!.handler.getMode()).toBe("pristine"); // F-17: public fields are synced from the facade copy, not the mutated original
     expect(ctorCalls).toBe(1); // constructor side effects must not re-run per restore (no Reflect.construct)
     expect(restored.servers.extra).toBeUndefined();
   } finally {

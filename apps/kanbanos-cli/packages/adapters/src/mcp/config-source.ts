@@ -290,10 +290,58 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       for (const k of Reflect.ownKeys(value)) { const d = Object.getOwnPropertyDescriptor(value, k); try { if (d !== undefined && !("value" in d)) Object.defineProperty(detachedBuiltin, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true }); else Object.defineProperty(detachedBuiltin, k, { value: cloneSnapshotWithFallback(d?.value, seen), writable: true, enumerable: d?.enumerable ?? true, configurable: true }); } catch { /* keep shape */ } }
       return detachedBuiltin;
     }
-    // F-40: Object.create(proto) copies lose #private fields and internal
-    // slots, so instances whose prototype carries accessors/methods (or a
-    // native/internal-slot builtin) would throw on incompatible receivers.
-    // Keep such nodes by reference, like the dynamic-config snapshot path.
+    // F-40: Object.create(proto) copies lose internal slots, so native/
+    // internal-slot builtins would throw on incompatible receivers — keep
+    // such nodes by reference below. #private USER-class instances take
+    // the facade-detach path (F-17, hasPrivateBrand/callOnOriginal below).
+    // F-17: #private state (fields/methods/accessors and `#x in obj` brand
+    // checks) lives in internal slots an Object.create copy cannot carry —
+    // a detached copy without them throws TypeError on any private access.
+    // Detect it from constructor/prototype/own function sources (conservative:
+    // a `#` inside a string/comment also counts, which is safe).
+    const hasPrivateBrand = ((): boolean => {
+      try {
+        const srcHasPrivate = (f: unknown): boolean => typeof f === "function" && /#\s*[A-Za-z_$]/.test(Function.prototype.toString.call(f));
+        const ctor = (proto as { constructor?: unknown } | null)?.constructor;
+        if (srcHasPrivate(ctor)) return true;
+        for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+          for (const k of Reflect.ownKeys(p)) {
+            const d = Object.getOwnPropertyDescriptor(p, k);
+            if (d === undefined) continue;
+            if ("value" in d && srcHasPrivate(d.value)) return true;
+            if (d.get !== undefined && srcHasPrivate(d.get)) return true;
+            if (d.set !== undefined && srcHasPrivate(d.set)) return true;
+          }
+        }
+        for (const k of Reflect.ownKeys(value)) {
+          const d = Object.getOwnPropertyDescriptor(value, k);
+          if (d !== undefined && "value" in d && srcHasPrivate(d.value)) return true;
+        }
+        return false;
+      } catch { return false; }
+    })();
+    // F-17: run a #private-bearing instance's methods/accessors on the
+    // ORIGINAL instance (the only object carrying the private brand), with
+    // the facade copy's own public fields synced onto it beforehand and
+    // copied back afterwards (original public fields restored) — so
+    // #private methods keep working on restored copies while public-field
+    // mutation of a handed-out copy cannot poison the pristine point.
+    const callOnOriginal = (recv: unknown, call: () => unknown): unknown => {
+      if (recv === null || (typeof recv !== "object" && typeof recv !== "function") || recv === value) return call();
+      const recvObj = recv as Record<PropertyKey, unknown>;
+      const origOwn = new Map<PropertyKey, PropertyDescriptor | undefined>();
+      for (const k of Reflect.ownKeys(value)) origOwn.set(k, Object.getOwnPropertyDescriptor(value, k));
+      const recvOwn = new Map<PropertyKey, unknown>();
+      for (const k of Reflect.ownKeys(recvObj)) { const d = Object.getOwnPropertyDescriptor(recvObj, k); if (d !== undefined && "value" in d) recvOwn.set(k, d.value); }
+      try {
+        for (const [k, v] of recvOwn) { try { Object.defineProperty(value, k, { value: v, writable: true, enumerable: origOwn.get(k)?.enumerable ?? true, configurable: true }); } catch { /* keep original field */ } }
+        return call();
+      } finally {
+        for (const k of Reflect.ownKeys(value)) { const d = Object.getOwnPropertyDescriptor(value, k); if (d !== undefined && "value" in d) { try { Object.defineProperty(recvObj, k, { value: d.value, writable: true, enumerable: d.enumerable, configurable: true }); } catch { /* keep facade field */ } } }
+        for (const k of Reflect.ownKeys(value)) if (!origOwn.has(k)) { try { delete (value as Record<PropertyKey, unknown>)[k]; } catch { /* keep added field */ } }
+        for (const [k, d] of origOwn) { try { if (d !== undefined) Object.defineProperty(value, k, d); } catch { /* keep synced field */ } }
+      }
+    };
     const unsafeToDetach = ((): boolean => {
       try {
         for (const c of [globalThis.Promise, globalThis.WeakMap, globalThis.WeakSet, globalThis.URL, globalThis.URLSearchParams]) {
@@ -308,20 +356,14 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // function sources keeps the instance by reference, like the
         // native/internal-slot types above (conservative: a `#` inside a
         // string/comment also keeps by reference, which is safe).
-        // F-13: #private user-class instances are NOT kept by reference
-        // either — they detach via the Object.create(proto)+own-key copy
-        // below (constructor never re-run), cloning own PUBLIC fields so
-        // caller mutation of a handed-out instance cannot poison the
-        // pristine restore point. Tradeoff: #private-brand methods throw
-        // TypeError on the detached copy (the brand cannot be cloned from
-        // own keys) — accepted over aliasing mutated public state as the
-        // trusted baseline. Only native/internal-slot types above stay
-        // by reference.
-        // User class instances without #private state: detach via the
-        // cloned-prototype copy below so caller mutation of handed-out
-        // fields cannot leak into the pristine restore point (only the
-        // native/internal-slot and #private types matched above stay
-        // by reference / cloned there).
+        // F-13/F-17: user class instances (with or without #private state)
+        // detach via the cloned-prototype copy below (constructor never
+        // re-run) so caller mutation of handed-out public fields cannot
+        // leak into the pristine restore point. #private-bearing instances
+        // additionally get facade methods/accessors that run on the
+        // original via callOnOriginal — the brand itself cannot be cloned,
+        // but public fields stay pristine and private methods work. Only
+        // native/internal-slot types above stay by reference.
         return false;
       } catch { return true; }
     })();
@@ -345,13 +387,14 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         if (value instanceof URL) { const out = new URL(value.href); seen.set(value, out); return copyOwnUrl(out); }
         if (value instanceof URLSearchParams) { const out = new URLSearchParams(value); seen.set(value, out); return copyOwnUrl(out); }
       } catch { /* fall through to by-reference original below */ }
-      // Internal-slot/#private instances cannot be soundly detached: an
-      // Object.create(proto) copy loses internal slots and #private brands
-      // and throws TypeError on normal method/private access. Keep the
-      // original by reference so restored values behave like the original.
-      // F-1/F-3/F-5/F-6: cannot faithfully detach (internal slots/#private
-      // live on the original identity) — keep by reference so instanceof,
-      // constructor and #private/native methods keep working on restored
+      // Internal-slot instances cannot be soundly detached: an
+      // Object.create(proto) copy loses internal slots and throws TypeError
+      // on normal method access. Keep the original by reference so restored
+      // values behave like the original. (#private user instances take the
+      // facade-detach path below instead.)
+      // F-1/F-3/F-5/F-6: cannot faithfully detach (internal slots live on
+      // the original identity) — keep by reference so instanceof,
+      // constructor and native methods keep working on restored
       // snapshots. Never Reflect.construct a fresh instance: #private state
       // set from constructor arguments cannot be restored from own keys (it
       // would clone as undefined/wrong while public fields are overwritten),
@@ -377,6 +420,29 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
     }
     try { Object.setPrototypeOf(clonedProto, proto); } catch { /* keep cloned-proto shape */ } // F-1: parent on the real prototype so instanceof/constructor hold; clone-time chain props are shadowed above
     try { Object.defineProperty(clonedProto, "constructor", { value: (proto as { constructor?: unknown }).constructor, writable: true, enumerable: false, configurable: true }); } catch { /* keep */ }
+    if (hasPrivateBrand) {
+      // F-17: replace cloned-prototype method/accessor shadows with facade
+      // versions running on the original (closest chain level wins, as above).
+      const boundKeys = new Set<PropertyKey>();
+      for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+        for (const k of Reflect.ownKeys(p)) {
+          if (k === "constructor") continue;
+          const alreadyBound = boundKeys.has(k); boundKeys.add(k);
+          if (alreadyBound) continue;
+          const d = Object.getOwnPropertyDescriptor(p, k);
+          if (d === undefined) continue;
+          try {
+            if (!("value" in d)) {
+              const origGet = d.get; const origSet = d.set;
+              Object.defineProperty(clonedProto, k, { enumerable: d.enumerable, configurable: true, get: origGet !== undefined ? function (this: unknown) { return callOnOriginal(this, () => origGet.call(value)); } as unknown as () => unknown : undefined, set: origSet !== undefined ? function (this: unknown, v: unknown) { callOnOriginal(this, () => origSet.call(value, v)); } as unknown as (v: unknown) => void : undefined });
+            } else if (typeof d.value === "function") {
+              const origFn = d.value as (this: unknown, ...args: unknown[]) => unknown;
+              Object.defineProperty(clonedProto, k, { value: function (this: unknown, ...args: unknown[]) { return callOnOriginal(this, () => origFn.apply(value, args)); } as unknown as (...a: unknown[]) => unknown, writable: true, enumerable: d.enumerable, configurable: true });
+            }
+          } catch { /* keep cloned shadow for this key */ }
+        }
+      }
+    }
     const detached: Record<string, unknown> = Object.create(clonedProto) as Record<string, unknown>;
     seen.set(value, detached);
     for (const k of Reflect.ownKeys(value)) {
@@ -385,7 +451,10 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       try {
         if (desc !== undefined && !("value" in desc)) { Object.defineProperty(detached, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
         const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
-        Object.defineProperty(detached, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+        const clonedRaw = cloneSnapshotWithFallback(raw, seen);
+        // F-17: own function props of a #private instance also run on the original (regular fns referencing this.#x); arrows ignore receiver either way.
+        const finalRaw = hasPrivateBrand && typeof raw === "function" ? function (this: unknown, ...args: unknown[]) { return callOnOriginal(this, () => (raw as (this: unknown, ...a: unknown[]) => unknown).apply(value, args)); } as unknown as (...a: unknown[]) => unknown : clonedRaw;
+        Object.defineProperty(detached, k, { value: finalRaw, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
       } catch { /* keep prototype behavior for non-configurable fields */ }
     }
     return detached;
