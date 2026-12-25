@@ -478,6 +478,9 @@ for (const scenario of scenarios) {
         `${scenario.name}: phase ${phaseName} token-calls audit must be absent/0 (audit=${audit})`,
       );
     }
+    // F-26: admitted-path result-B.json patch can race app.exit — cross-check B.tokenCalls against the synchronously-written audit file; a lost patch (stale 0 vs audit>0) fails loud, never vacuous-pass.
+    const auditB = await readFile(resolve(root, "token-calls-B.txt"), "utf8").catch(() => null);
+    assert.equal(B.tokenCalls, auditB === null ? 0 : Number(auditB.trim()), `${scenario.name}: phase B tokenCalls must match audit file (patch race)`);
     assert.equal(
       B.tokenCalls,
       0,

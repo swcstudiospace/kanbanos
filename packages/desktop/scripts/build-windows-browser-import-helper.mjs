@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { arch, platform } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -111,8 +111,9 @@ const envNamedCsc = isTrustedCscCandidate(process.env.KANBANOS_CSC_PATH);
 // though the env-named candidate passed vetting. x64 keeps well-known-first.
 const cscPath =
   (targetArch === "arm64" ? envNamedCsc : undefined) ??
-  cscCandidates.find((candidate) => existsSync(candidate));
-if (envNamedCsc && cscPath && cscPath !== envNamedCsc) console.warn(`[browser-import-helper] KANBANOS_CSC_PATH=${envNamedCsc} differs from selected csc ${cscPath}; using well-known candidate (set arch/arm64 env to require the env-named csc)`);
+  // F-20: candidates are already realpath-vetted by isTrustedCscCandidate (existence proven there); no existsSync re-check that could follow a swapped junction — first vetted wins.
+  cscCandidates[0];
+if (envNamedCsc && cscPath && cscPath !== envNamedCsc) console.warn(`[browser-import-helper] KANBANOS_CSC_PATH=${envNamedCsc} differs from selected csc ${cscPath}; using selected vetted candidate (arm64 requires the env-named csc)`);
 if (targetArch === "arm64" && (!envNamedCsc || !cscPath || cscPath !== envNamedCsc)) {
   throw new Error(
     "Windows arm64 browser import helper requires KANBANOS_CSC_PATH pointing to a trusted arm64-capable Roslyn csc.exe",

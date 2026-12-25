@@ -352,9 +352,10 @@ describe("process provider registry runtime", () => {
         let diskRevision: string;
         try {
           const rawDisk = await readFile(filePath, "utf8");
-          const m = /"revision"\s*:\s*(\d+)/.exec(rawDisk);
-          if (!m) throw new Error("disk revision field missing/non-integer");
-          diskRevision = m[1];
+          // F-23: read the TOP-LEVEL revision via JSON.parse — a raw regex picks the first "revision" anywhere (nested fields first would compare the wrong field); require a safe integer so String() is exact.
+          const parsedDisk = JSON.parse(rawDisk) as { revision?: unknown };
+          if (!parsedDisk || typeof parsedDisk.revision !== "number" || !Number.isSafeInteger(parsedDisk.revision)) throw new Error("disk top-level revision missing/non-safe-integer");
+          diskRevision = String(parsedDisk.revision);
         } catch (readError) {
           // F-19: keep the last successfully-read disk revision for the
           // diagnostic (do not blank it); a parse error here is a torn

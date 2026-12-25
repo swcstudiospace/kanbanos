@@ -20,7 +20,9 @@ import { resolve } from "node:path";
 // --platform-leg/--*-if-*) and any other/unknown flag loudly, so a stale
 // chained invocation exits 1 instead of PASSing on text assertions alone
 // and being mistaken for platform evidence.
-const legacyPlatformFlags = ["--appimage", "--nsis", "--platform-leg", "--platform-leg-if-capable", "--appimage-if-linux", "--nsis-if-windows"];
+// F-17: --text-only runs ONLY the source-text assertions (chained last in package.json after explicit behavioral legs — no delegation, no double generic run, no platform claim).
+const textOnly = process.argv.slice(2).includes("--text-only");
+const legacyPlatformFlags = ["--appimage", "--nsis", "--platform-leg", "--platform-leg-if-capable", "--appimage-if-linux", "--nsis-if-windows", "--text-only"];
 const unsupportedArgs = process.argv.slice(2).filter((a) => !legacyPlatformFlags.includes(a));
 if (unsupportedArgs.length > 0) {
   console.error(`FAIL auto-update-source-security-smoke: unsupported flag(s) ${unsupportedArgs.join(" ")}`);
@@ -30,8 +32,8 @@ if (unsupportedArgs.length > 0) {
 // platform-flagged (its exit code governs) and default (direct
 // `node auto-update-source-security-smoke.mjs` must not vacuous-PASS on
 // text alone); only then fall through to the source-text assertions.
-const delegated = process.argv.slice(2);
-{
+const delegated = textOnly ? [] : process.argv.slice(2);
+if (!textOnly) {
   // F-13 (review): 0 args is the documented default (`node
   // auto-update-source-security-smoke.mjs` and the package.json
   // headline/:generic commands invoke it with no args after the
@@ -45,8 +47,7 @@ const delegated = process.argv.slice(2);
   // F-16 (this round): early platform guard for standalone legs — fail
   // loud here with the platform cause instead of delegating and failing
   // indirectly off-platform (e.g. missing AppImageUpdater construction).
-  if (delegated.includes("--appimage") && process.platform !== "linux") { console.error(`FAIL auto-update-source-security-smoke (--appimage): requires linux host, got ${process.platform} — no AppImage evidence`); process.exit(1); }
-  if (delegated.includes("--nsis") && process.platform !== "win32") { console.error(`FAIL auto-update-source-security-smoke (--nsis): requires win32 host, got ${process.platform} — no NSIS evidence`); process.exit(1); }
+  // F-17: no duplicated platform guards here (drift source) — behavioral smoke owns --appimage/--nsis platform evidence and fails loud off-platform; delegation propagates its exit.
   const r = spawnSync(process.execPath, [resolve(import.meta.dirname, "auto-update-source-security-behavioral-smoke.mjs"), ...delegated], { stdio: "inherit" });
   if (r.error) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation failed to start: ${r.error.message}`); process.exit(1); }
   if (r.signal) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation terminated by signal ${r.signal}`); process.exit(1); }
@@ -86,6 +87,7 @@ const bodyOf = (name) => {
   let braceDepth = 0;
   let bodyStart = -1;
   const interpDepths = [];
+  const braceKinds = []; // F-18: block vs object brace — prevSignificant after } is operand ('x') for object (division may follow) or '}' for block (regex may follow)
   for (let i = start; i < source.length; i += 1) {
     const ch = source[i];
     const next = source[i + 1] ?? "";
@@ -159,11 +161,11 @@ const bodyOf = (name) => {
     if (bodyStart < 0) {
       if (ch === "(") parenDepth += 1;
       else if (ch === ")" && --parenDepth === 0) prevSignificant = ch;
-      else if (ch === "{" && parenDepth === 0) { bodyStart = i; braceDepth = 1; prevSignificant = ch; }
+      else if (ch === "{" && parenDepth === 0) { bodyStart = i; braceDepth = 1; braceKinds.push("block"); prevSignificant = ch; }
       else if (!/\s/.test(ch)) prevSignificant = ch;
       continue;
     }
-    if (ch === "{") { braceDepth += 1; prevSignificant = ch; continue; }
+    if (ch === "{") { braceDepth += 1; braceKinds.push(/[=([,:!&|?+\-*/%]/.test(prevSignificant) || REGEX_KEYWORDS.has(wordBefore) ? "object" : "block"); prevSignificant = ch; continue; }
     if (ch === "}") {
       braceDepth -= 1;
       if (interpDepths.length && braceDepth === interpDepths[interpDepths.length - 1]) {
@@ -171,8 +173,9 @@ const bodyOf = (name) => {
         mode = "template";
         continue;
       }
-      if (braceDepth === 0) return source.slice(start, i + 1);
-      prevSignificant = ch;
+      // F-18: return only in code mode at the matching close — a truncated body (regex/string still open) fails loud instead of vacuous-pass.
+      if (braceDepth === 0) { assert.equal(mode, "code", `${name} body truncated inside regex/string/comment`); return source.slice(start, i + 1); }
+      prevSignificant = braceKinds.pop() === "object" ? "x" : "}";
       continue;
     }
     if (!/\s/.test(ch)) prevSignificant = ch;

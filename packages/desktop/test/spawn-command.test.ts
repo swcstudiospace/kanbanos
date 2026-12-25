@@ -99,8 +99,9 @@ describe("Windows shell command quoting", () => {
     // F-15 (review): lone %20 URL percent-encodings pass (digit followed
     // by a digit is not a batch positional); %1-style positionals below
     // still throw.
+    // F-14: any %<digit> rejects (cmd.expands %2 from %20 on .cmd shim path) — lone %20 no longer passes.
     for (const ok of ["%20", "https://x/%20y"]) {
-      expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
+      expect(() => quoteArgsForWindowsShell([ok])).toThrow();
     }
     // A %20 opener paired with a non-encoding closer still rejects, as
     // does the all-digit %200%.
@@ -117,8 +118,8 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     // F-11 (review): multi-digit positional paired forms reject like %1foo%/%12%.
     expect(() => quoteArgsForWindowsShell(["%12foo%"])).toThrow();
-    // F-15: lone %12foo is %-encoding + literal, not a %1 positional.
-    expect(quoteArgsForWindowsShell(["%12foo"])).toEqual(["%12foo"]);
+    // F-14: lone %12foo expands %1 on .cmd shim path — rejects like any %<digit>.
+    expect(() => quoteArgsForWindowsShell(["%12foo"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%34abc%"])).toThrow();
     expect(() => quoteWindowsShellCommand("C:\\%12foo%\\pnpm.cmd")).toThrow();
     expect(() => quoteArgsForWindowsShell(["%12%"])).toThrow();
@@ -139,7 +140,8 @@ describe("Windows shell command quoting", () => {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     expect(() => quoteWindowsShellCommand("C:\\Tools!PATH!\\pnpm.cmd")).toThrow();
-    expect(quoteArgsForWindowsShell(["C:\\dir\\"])).toEqual(["C:\\dir\\"]);
+    // F-21: trailing-backslash args reject even unquoted (would escape a following quoted arg on joined cmd line).
+    expect(() => quoteArgsForWindowsShell(["C:\\dir\\"])).toThrow();
     for (const bad of [
       "C:\\Tools%PATH%\\x",
       "%TEMP%\\x",
@@ -196,7 +198,7 @@ describe("Windows shell command quoting", () => {
     // F-12: benign digit/space-start pairs pass per-arg AND joined (one
     // contract): "100%" alone or + "50%" passes; letter-start pairs throw.
     expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
-    expect(quoteArgsForWindowsShell(["100%", "%20x"])).toEqual(["100%", "%20x"]);
+    expect(() => quoteArgsForWindowsShell(["100%", "%20x"])).toThrow(); // F-14: %2 expands on .cmd shim path
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "%PATH%"])).toThrow();
     // F-21: digit-preceded literal % in a path + a later solitary % must not pair spuriously (per-arg == joined contract).
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "test"])).not.toThrow();
@@ -205,8 +207,8 @@ describe("Windows shell command quoting", () => {
     // SystemRoot) does not corroborate a system root — fail closed.
     expect(trustedWindowsComSpecPath({ windir: "C:\\Windows" }, (p: string) => p)).toBeNull();
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
-    // F-15: %20 URL escapes pass per-arg and on the joined line.
-    expect(quoteArgsForWindowsShell(["https://x/%20a"])).toEqual(["https://x/%20a"]);
+    // F-14: %20 rejects (any %<digit>) per-arg and joined.
+    expect(() => quoteArgsForWindowsShell(["https://x/%20a"])).toThrow();
     // F-15 (this round): two %20 escapes pair on the joined line and
     // reject (%2 expands on .cmd shim path); each alone passes above.
     expect(() => quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toThrow();
@@ -1574,14 +1576,9 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // restore the legacy direct/PATH contract — failure is the spawn
     // (ENOENT), never a trust refusal. Shell-code .cmd/.bat spellings
     // stay refused.
-    for (const cmd of ["C:\\Tools\\node.exe", "kanbanos-missing-probe-xyz"]) {
-      let msg = "";
-      try {
-        runCommand(cmd, [], { env: {} } as never);
-      } catch (e) {
-        msg = String((e as Error)?.message ?? e);
-      }
-      expect(msg, cmd).not.toMatch(/refusing untrusted/);
+    // F-13: resolver refusals are NOT resurrected — absolute .exe outside trusted roots and bare names with no corroborated root throw refusing (never spawn unchecked).
+    for (const cmd of ["C:\\Tools\\node.exe", "C:\\Tools\\evil.exe", "kanbanos-missing-probe-xyz"]) {
+      expect(() => runCommand(cmd, [], { env: {} } as never), cmd).toThrow(/refusing/);
     }
     for (const cmd of ["C:\\Tools\\evil.cmd", ".\\tools\\run.cmd"]) {
       expect(() => runCommand(cmd, [], { env: {} } as never), cmd).toThrow(/refusing/);

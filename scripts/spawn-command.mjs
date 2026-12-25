@@ -117,7 +117,8 @@ const hasWindowsShellExpansion = (value) => {
   // F-24 (review): batch %<digit> consumes ONE digit (%2 in %20), so any
   // %<digit> rejects — no %HH URL-escape carve-out (it misclassified
   // joined lines like ['%2','0%']). Solitary % not followed by a digit passes.
-  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|(?<!%)%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
+  // F-14: any %<digit> rejects — on the .cmd batch-shim path cmd.exe expands %2 from %20/%12 (digit followed by digit is positional+literal, not a harmless %HH escape); no (?![0-9]) carve-out.
+  if (/(?<!%)%(?:[0-9]|\*)|(?<!%)%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -225,6 +226,12 @@ export function quoteArgsForWindowsShell(args, options = {}) {
     ) {
       throw new Error(
         `refusing to quote argument containing a double quote, backtick, control character (other than tab), or paired %VAR% cmd expansion for cmd.exe: ${JSON.stringify(arg)}`,
+      );
+    }
+    // F-21: trailing backslash rejects for ALL args, not only quoted ones — an unquoted trailing-backslash arg joined before a following quoted arg can escape its quote under cmd CRT parsing.
+    if (/\\$/.test(arg)) {
+      throw new Error(
+        `refusing argument ending with a backslash for cmd.exe: ${JSON.stringify(arg)}`,
       );
     }
     if (arg === "") return '""';
@@ -505,6 +512,8 @@ export function isTrustedWindowsCscCandidate(
     let realExists = false;
     try { realExists = typeof realpathSync(candidate) === "string"; } catch { realExists = false; }
     if (realExists) return null;
+    // F-16: a non-identity resolver naming a path the real fs cannot resolve is not a fake-path test double — fail closed instead of skipping the junction check (only identity resolvers, whose resolved==candidate, may swallow fake-path ENOENT off-win32).
+    if (resolved !== canonNormalized) return null;
     if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) return null;
   }
   return resolved;
@@ -1128,11 +1137,11 @@ export function resolveTrustedWindowsPnpmPath(
         // "windows defender", "github cli") — multi-installer writable
         // subtrees there are not provenance for a generic tool. Tighten
         // to the same known-layout children the depth rule documents.
-        : ["nodejs", "pnpm", "git", "microsoft", "dotnet", "powershell", "7-zip", "github cli", "python"];
-      // F-14: versioned Python installs (Program Files\Python312\python.exe)
-      // are admin-installed generic tools, like the allowlisted children.
-      if (!allowedChildren.includes(child) && (isPnpmNpmTool || !/^python\d*$/.test(child)))
-        return false;
+        : ["nodejs", "pnpm", "git", "powershell", "7-zip"];
+      // F-22: Python/Microsoft/dotnet/github-cli broad trees dropped (user-writable subdirs under PF\PythonXXX etc. are not provenance at depth<=4). Sole Python exception: exactly PF\Python<ver>\python.exe|pythonw.exe (depth 2).
+      if (!isPnpmNpmTool && /^python\d*$/.test(child)) {
+        if (depth !== 2 || !["python.exe", "pythonw.exe"].includes(basename)) return false;
+      } else if (!allowedChildren.includes(child)) return false;
     }
     return true;
   });
@@ -1243,7 +1252,7 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // or where.exe. Only a legacy {command} fallthrough (no shell/direct)
     // must still string-equal the normalized spelling to pass.
     const resolvedTarget =
-      typeof resolved.command === "string" ? resolved.command.replace(/^"(.*)"$/, "$1") : "";
+      typeof resolved.command === "string" ? resolved.command.replace(/^"([^"]*)"$/, "$1") : "";
     const matchesNormalized =
       resolvedTarget.replace(/\//g, "\\").toLowerCase() ===
       normalizedCommand.replace(/\//g, "\\").toLowerCase();
@@ -1275,7 +1284,8 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       } catch { gatedExecIdentity = false; }
     }
     const gated = gatedFlag && !!(gatedTrustedRoot || gatedExecIdentity);
-    if (!gated && !matchesNormalized)
+    // F-15: no matchesNormalized acceptance — a legacy {command} fallthrough from the recursive call (incl. forged direct flags) must never pass by string equality; only a gated trusted-root/exec-identity resolution may pass.
+    if (!gated)
       throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
@@ -1987,17 +1997,7 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     // stripped CI envs); with corroboration, where-found-untrusted
     // stays fail-closed above. Tool basenames, paired-%/trailing-dot
     // spellings, .cmd/.bat shell code and relative paths stay closed.
-    if (clean && !isTool) {
-      const segs = typeof command === "string" ? command.split(/[\\/]/).map((s) => s.toLowerCase()) : [];
-      const inTemp = segs.includes("temp") || segs.includes("tmp");
-      if (absolute && /\.exe$/i.test(command) && !inTemp) return { shell: undefined, command, direct: true };
-      const bareGeneric =
-        typeof command === "string" &&
-        !/[\\/]/.test(command) &&
-        !/\.(cmd|bat)$/i.test(command) &&
-        /^[a-z0-9_+][a-z0-9._+-]*$/i.test(command);
-      if (bareGeneric && !resolveTrustedWindowsSystemRoot(env)) return { shell: undefined, command, direct: true };
-    }
+    // F-13: no resurrection — absolute .exe outside trusted roots and bare generic names with no corroborated root must NOT direct/PATH-spawn here (planted C:\Tools\evil.exe / PATH tool); resolver refusal propagates. Only the vetted-.cmd ComSpec rescue above applies.
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32
