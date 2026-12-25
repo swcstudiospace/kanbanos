@@ -1709,15 +1709,18 @@ describe("per-session Realm plugin env/options binding (F-4/F-5)", () => {
     expect("realmPlugin" in reused).toBe(false);
     const second = withPerSessionRealmPlugin(reused, undefined);
     expect("realmPlugin" in second).toBe(false);
-    // F-15: passing `undefined` preserves any caller/host-supplied plugin
-    // (only CLEAR_PER_SESSION_REALM_PLUGIN clears it); caller's object is
-    // never mutated.
-    const preserved = withPerSessionRealmPlugin(first, undefined);
-    expect(preserved.realmPlugin).toBe(plugin);
+    // F-2: passing `undefined` CLEARS (original contract) — a reused options
+    // object must never leak a previous session's plugin into a later
+    // no-plugin session. Preserving a host-supplied plugin requires passing
+    // it explicitly; CLEAR_PER_SESSION_REALM_PLUGIN is the explicit spelling.
+    const cleared = withPerSessionRealmPlugin(first, undefined);
+    expect("realmPlugin" in cleared).toBe(false);
     expect(first.realmPlugin).toBe(plugin);
     const hostPlugin = { recordDisableAttempt: () => undefined } as never;
     const hostOptions: { realmPlugin?: unknown } = { realmPlugin: hostPlugin };
-    expect(withPerSessionRealmPlugin(hostOptions, undefined).realmPlugin).toBe(hostPlugin);
+    expect(withPerSessionRealmPlugin(hostOptions, undefined).realmPlugin).toBeUndefined();
+    expect("realmPlugin" in withPerSessionRealmPlugin(hostOptions, undefined)).toBe(false);
+    expect(withPerSessionRealmPlugin(hostOptions, hostPlugin).realmPlugin).toBe(hostPlugin);
     expect(withPerSessionRealmPlugin(hostOptions, plugin).realmPlugin).toBe(plugin);
     expect(hostOptions.realmPlugin).toBe(hostPlugin);
   });

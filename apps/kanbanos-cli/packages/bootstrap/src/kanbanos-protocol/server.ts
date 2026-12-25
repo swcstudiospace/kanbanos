@@ -456,30 +456,47 @@ export class KanbanOSProtocolAgentServer {
       // a legitimate user-defined server at a distinct URL (same shape), so
       // it must neither be disconnected here nor fail trusted verification.
       let stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(liveNow, this.context.deps.env);
-      if (stillBuiltIn) {
-        // F-8 (round2): a URL-less connected projection may merely be disconnect-lag from the previous untrusted state, not a surviving entry — actively disconnect the live names and re-list once before failing trusted verification (avoids retry/evict loops on reconciling projections).
-        try {
-          const provablyNames = provablyLiveSubstrateMcpEntryNames(liveNow, this.context.deps.env);
-          // F-2: if the has/names predicates ever disagree (stillBuiltIn with no provable names), fall back to the revocation names so the entry can actually be disconnected/re-listed instead of retrying forever.
-          const disconnectNames = provablyNames.length > 0 ? provablyNames : liveSubstrateMcpEntryNames(liveNow, this.context.deps.env);
-          for (const name of disconnectNames) { // F-3: disconnect only provably built-in entries — never a URL-less user `substrate` server (left disconnected with no reload following here)
-            if (typeof record.app.disconnectMcpServer !== "function") { disconnectError ??= new Error(`refreshSessionMcpTrust: disconnectMcpServer unavailable for session ${sessionId}`); disconnectUnproven = true; continue; } // F-1: absent disconnect can never prove revocation (F-57) — the re-list below must not clear it
-            try { await boundedApp(() => record.app.disconnectMcpServer!(name), "disconnectMcpServer"); } catch (error) { disconnectError ??= error; disconnectUnproven = true; } // F-1: a throwing trusted-path disconnect is never discarded on the re-list projection alone (F-57)
-          }
-          assertCurrent();
-          if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
-          const relisted = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
-          assertCurrent();
-          if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
-          stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(relisted, this.context.deps.env);
-        } catch (retryError) {
-          // Transient disconnect/re-list failure: rethrow untagged (transient
-          // retry) — never fall through to the provablyLive throw below on
-          // the first listing alone.
-          throw retryError;
+      // F-3: a correct trusted reload leaves NO entry (resolveEffective removes
+      // built-in 7410 even when enabled), so a still-reported entry here is
+      // disconnect-lag in the pooled projection until proven otherwise —
+      // retry disconnect+relist a bounded number of times (even when no
+      // provably-live names are reported, and even after a transient
+      // disconnect/relist failure) instead of failing trusted verification
+      // on the first lagging projection.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (!stillBuiltIn && !disconnectUnproven) break;
+        assertCurrent();
+        if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+        const provablyNames = provablyLiveSubstrateMcpEntryNames(liveNow, this.context.deps.env);
+        const disconnectNames = provablyNames.length > 0 ? provablyNames : liveSubstrateMcpEntryNames(liveNow, this.context.deps.env);
+        let attemptUnproven = false;
+        for (const name of disconnectNames) {
+          if (typeof record.app.disconnectMcpServer !== "function") { disconnectError ??= new Error(`refreshSessionMcpTrust: disconnectMcpServer unavailable for session ${sessionId}`); disconnectUnproven = true; attemptUnproven = true; continue; }
+          try { await boundedApp(() => record.app.disconnectMcpServer!(name), "disconnectMcpServer"); } catch (error) { disconnectError ??= error; disconnectUnproven = true; attemptUnproven = true; }
         }
+        assertCurrent();
+        if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+        let relisted: typeof liveNow;
+        try {
+          relisted = await boundedApp(() => record.app.listMcpServers!(), "listMcpServers");
+        } catch (error) {
+          // Transient relist failure: retry the disconnect+relist cycle
+          // (bounded by the loop) instead of failing verification outright.
+          disconnectError ??= error; disconnectUnproven = true; attemptUnproven = true;
+          continue;
+        }
+        assertCurrent();
+        if (!isTrustedNow()) throw new Error(`refreshSessionMcpTrust: verified attach expired for session ${sessionId}; retry`);
+        liveNow = relisted;
+        stillBuiltIn = hasProvablyLiveSubstrateMcpEntry(relisted, this.context.deps.env);
+        if (!stillBuiltIn && !attemptUnproven) { disconnectUnproven = false; disconnectError = undefined; }
       }
-      if (stillBuiltIn) throw Object.assign(new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`), { provablyLive: true as const });
+      // F-3: untagged transient retry — never `provablyLive` on the trusted
+      // path, so a lagging projection cannot drive eviction of a legitimately
+      // verified-attached session (the entrypoint only evicts on the
+      // untrusted path, and a trust flip during the awaits above must not be
+      // misread as failed revocation).
+      if (stillBuiltIn) throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`);
       assertDisconnectProved();
     };
     if (substrate !== undefined && !trustedAtEntry) {

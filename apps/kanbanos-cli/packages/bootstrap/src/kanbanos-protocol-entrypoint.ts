@@ -1335,21 +1335,23 @@ export function collectMergedPerSessionDisableAttempts(
   return collectConnectorDisableAttempts({ env: merged as NodeJS.ProcessEnv });
 }
 
-/** F-15: distinct clear sentinel — `undefined` preserves a host-supplied
- *  plugin (pre-regression contract); only this sentinel clears it. */
+/** F-15/F-2: explicit clear sentinel. `undefined` ALSO clears (the original
+ *  contract: no plugin for this session) so a reused options object can never
+ *  leak a previous session's per-session plugin into a later no-plugin
+ *  session; callers wanting to preserve a host-supplied plugin must pass it
+ *  explicitly. The sentinel remains as the self-documenting spelling. */
 export const CLEAR_PER_SESSION_REALM_PLUGIN: unique symbol = Symbol("kanbanos.clearPerSessionRealmPlugin");
-/** F-5: returns a new options object carrying `plugin`; `undefined` preserves
- *  the caller's plugin, CLEAR_PER_SESSION_REALM_PLUGIN deletes it. Never mutates caller. */
+/** F-5/F-2: returns a new options object carrying `plugin`; `undefined` or
+ *  CLEAR_PER_SESSION_REALM_PLUGIN deletes any existing plugin. Never mutates caller. */
 export function withPerSessionRealmPlugin<T extends object>(
   options: T,
   plugin: KanbanOSAppOptions["realmPlugin"] | typeof CLEAR_PER_SESSION_REALM_PLUGIN,
 ): T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] } {
-  if (plugin === CLEAR_PER_SESSION_REALM_PLUGIN) {
+  if (plugin === CLEAR_PER_SESSION_REALM_PLUGIN || plugin === undefined) {
     const copy = { ...options } as Record<string, unknown>;
     delete copy["realmPlugin"];
     return copy as T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] };
   }
-  if (plugin === undefined) return { ...options } as T & { realmPlugin?: KanbanOSAppOptions["realmPlugin"] };
   return { ...options, realmPlugin: plugin };
 }
 
@@ -2360,7 +2362,7 @@ export async function runKanbanOSProtocolAgent(
         let perSessionRealmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
         let sessionEnv: Record<string, string | undefined> = { ...sessionEnvRaw };
         let appOptionsWithPerSessionRealmPlugin: typeof appOptions =
-          realmPlugin !== undefined ? withPerSessionRealmPlugin(appOptions, realmPlugin) : withPerSessionRealmPlugin(appOptions, undefined); // no startup plugin: preserve any host-supplied plugin; per-session provisioning below overwrites when needed
+          realmPlugin !== undefined ? withPerSessionRealmPlugin(appOptions, realmPlugin) : withPerSessionRealmPlugin(appOptions, appOptions.realmPlugin); // F-2: no startup plugin — pass the host-supplied plugin explicitly to preserve it (`undefined` would now clear, correctly, for a no-plugin session); per-session provisioning below overwrites when needed
         // F-4: record disable attempts BEFORE per-session provisioning, so a
         // provisioning failure (assertCleared/createRealmPlugin) cannot lose
         // the audit trail. The later block is skipped when this succeeds.

@@ -8,11 +8,16 @@ import {
 // F-12: href and nested connection.url/type are entry URL/transport sources,
 // unified across the canonical predicate and the provably-live check.
 describe("F-12 substrate MCP entry URL sources", () => {
-  it("F-1: isLoopbackHost accepts exact 127.0.0.1 and rejects other 127.* aliases", () => {
+  it("F-1/F-7: isLoopbackHost accepts the whole 127/8 loopback block in any spelling", () => {
     expect(isLoopbackHost("127.0.0.1")).toBe(true);
-    expect(isLoopbackHost("127.0.0.2")).toBe(false);
+    expect(isLoopbackHost("127.0.0.2")).toBe(true);
+    expect(isLoopbackHost("127.5.6.7")).toBe(true);
+    expect(isLoopbackHost("127.1")).toBe(true);
+    expect(isLoopbackHost("2130706433")).toBe(true);
+    expect(isLoopbackHost("128.0.0.1")).toBe(false);
     expect(isLoopbackHost("::ffff:127.0.0.1")).toBe(true);
-    expect(isLoopbackHost("::ffff:127.0.0.2")).toBe(false);
+    expect(isLoopbackHost("::ffff:127.0.0.2")).toBe(true);
+    expect(isLoopbackHost("::ffff:128.0.0.1")).toBe(false);
   });
   it("connection-only 7410 http entry is built-in", () => {
     expect(

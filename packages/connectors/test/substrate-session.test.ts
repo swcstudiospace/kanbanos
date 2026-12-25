@@ -455,14 +455,14 @@ describe("steering consumer", () => {
 });
 
 describe("merged Substrate MCP entry (scenario 16)", () => {
-  it("F-1: no direct-7410 default is merged (spec §7 non-conforming); explicit entry wins", () => {
-    expect(mergeSubstrateMcpEntry({})).toEqual({}); // F-4: no default entry and no crash for legacy callers
+  it("F-5: default and explicit entries merge (restored contract); prepared-session removal still evicts built-ins", () => {
+    expect(mergeSubstrateMcpEntry({})).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL } }); // no entry argument installs the previous default
     const explicit = mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL });
-    expect(explicit).toEqual({}); // F-12: bearer-less direct-7410 explicit entry is not installed via merge
-    expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual({});
-    expect(Object.keys(explicit)).toEqual([]); // F-3: refused above, so no `substrate` key is installed
-    // F-5 (§7): a bearer-bearing direct-7410 entry is the same non-conforming shape and is refused too.
-    expect(mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL, bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toEqual({});
+    expect(explicit).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL } }); // explicit buildSubstrateMcpEntry-shaped entry is installed as given
+    expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL } });
+    expect(Object.keys(explicit)).toEqual(["substrate"]);
+    // A bearer-bearing explicit entry is the caller's explicit intent (resolveEffective scrubs/removes it in prepared sessions).
+    expect(mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL, bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL, bearerTokenEnvVar: "SUBSTRATE_TOKEN" } });
     // A distinct non-7410 explicit entry is preserved.
     expect(mergeSubstrateMcpEntry({}, { type: "http", url: "http://127.0.0.1:9999/custom" })).toEqual({ substrate: { type: "http", url: "http://127.0.0.1:9999/custom" } });
   });
@@ -480,7 +480,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
   });
 
   it("F-51: null server maps do not throw on merge or removal", () => {
-    expect(mergeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({}); // F-4
+    expect(mergeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({ substrate: { type: "http", url: SUBSTRATE_DEFAULT_URL } }); // F-5: null maps do not throw and get the default entry
     expect(removeSubstrateMcpEntry(null as unknown as Record<string, never>)).toEqual({});
   });
 

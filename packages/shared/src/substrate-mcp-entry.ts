@@ -400,14 +400,23 @@ export function isLoopbackHost(rawHost: string): boolean {
   if (h.startsWith("[")) h = h.slice(1, h.endsWith("]") ? -1 : undefined);
   h = h.replace(/\.+$/, "");
   if (h === "localhost" || h.endsWith(".localhost")) return true;
-  if (h === "127.0.0.1" || h === "127.1" || h === "2130706433" || h === "0x7f000001")
-    return true;
+  // F-7: the whole 127/8 block is loopback — any dotted 127.x.y.z (and the
+  // integer/hex/127.1 spellings of a 127/8 address) dials loopback.
+  const oct = (s: string): boolean => /^\d{1,3}$/.test(s) && Number(s) <= 255;
+  const dotted = h.split(".");
+  if (dotted.length === 4 && dotted[0] === "127" && dotted.slice(1).every(oct)) return true;
+  if (dotted.length === 2 && dotted[0] === "127" && oct(dotted[1])) return true;
+  if (/^\d+$/.test(h)) { const n = Number(h); if (n <= 0xffffffff && (n >>> 24) === 127) return true; }
+  if (/^0x[0-9a-f]+$/.test(h)) { const n = parseInt(h, 16); if (n <= 0xffffffff && (n >>> 24) === 127) return true; }
   if (h === "::1" || h === "0:0:0:0:0:0:0:1") return true;
   if (
-    /^(?:0*:){5}ffff:(?:127\.0\.0\.1|7f00:0*1)$/.test(h) ||
-    /^::ffff:(?:127\.0\.0\.1|7f00:0*1)$/.test(h)
-  )
-    return true;
+    /^(?:0*:){5}ffff:(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|7f[0-9a-f]{2}:0*1)$/.test(h) ||
+    /^::ffff:(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|7f[0-9a-f]{2}:0*1)$/.test(h)
+  ) {
+    const m = /127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+    if (m === null) return true; // hex mapped form (7fxx:0001) with first byte 7f
+    if ([m[1], m[2], m[3]].every((s) => s !== undefined && oct(s))) return true;
+  }
   return false;
 }
 /** Provably-live 7410: only a loopback host proves the built-in target; a

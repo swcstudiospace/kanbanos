@@ -446,6 +446,12 @@ const fpRefId = (o: object): number => {
 };
 function deepFingerprint(value: unknown): string | null {
   const seen = new Set<object>();
+  // F-8: bound the walk — a huge/churning snapshot (or a Proxy whose traps
+  // keep yielding fresh objects) must not burn unbounded CPU on the
+  // getSnapshot hot path. Exhaustion throws into the catch below and yields
+  // the "#unfingerprintable" sentinel (callers treat it as never-proven,
+  // i.e. full refresh — fail-closed, never a false "unchanged").
+  let fpBudget = 4096;
   const keyName = (k: string | symbol): string => (typeof k === "symbol" ? `#sym:${k.description ?? ""}` : k);
   const ownParts = (v: object): string[] =>
     Reflect.ownKeys(v).map((k) => {
@@ -456,6 +462,7 @@ function deepFingerprint(value: unknown): string | null {
       return `${keyName(k)}=${fp(raw)}`;
     });
   const fp = (v: unknown): string => {
+    if (--fpBudget < 0) throw new Error("deepFingerprint budget exceeded"); // F-8
     if (typeof v === "function") {
       if (seen.has(v)) return `#fnref${fpRefId(v)}`;
       seen.add(v);
@@ -608,7 +615,7 @@ function createConfigView(
   // F-20: baseline fingerprint of the trusted `current` (covers non-plain
   // fields mcpConfigKey drops); synced wherever `current` is adopted or
   // restored so drift of the handed-out object is detectable.
-  let currentFingerprint: string | null = deepFingerprint(current);
+  let currentFingerprint: string | null = null; // F-8: synced by refreshPristineClone() below — computing it here too doubled the deep walk on every view creation
   const syncFingerprint = () => { currentFingerprint = deepFingerprint(current); };
   const refreshPristineClone = () => { try { pristineClone = stableSnapshotClone(current); } catch { pristineClone = undefined; } syncFingerprint(); };
   refreshPristineClone();

@@ -12,6 +12,7 @@ import { createCipheriv, createHash, createHmac, createPublicKey, randomBytes, t
 import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import {
+  buildSubstrateMcpEntry,
   decideSubstrateAttachState,
   type SubstrateAttachState,
   type SubstrateMcpEntry,
@@ -631,7 +632,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // the pinned socket and the spec permits closing after answering that
     // bearer-bearing request. Re-attest post-POST only when still reusable.
     if (response.socket === undefined || !isSameSocketConnection(response.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
-    if (!response.socket.destroyed && !forbidsReuse(response.headers)) { const post = await verifyResponder(response.socket); if (!isSameSocketConnection(post.socket, response.socket)) throw new SubstrateUnverifiedResponderError(); } // F-1: post-POST re-attestation must bind the same socket, not merely not-throw
+    if (!response.socket.destroyed && !forbidsReuse(response.headers)) { const post = await verifyResponder(response.socket); if (!isSameSocketConnection(post.socket, response.socket)) throw new SubstrateUnverifiedResponderError(); } else { const post = await verifyResponder(); if (post.socket === undefined) throw new SubstrateUnverifiedResponderError(); } // F-1/F-6: post-POST re-attestation must bind the same socket when reusable; on a destroyed/Connection:close socket, a FRESH attestation proves the responder still owns the key at response time — never accept agentId on preSend attestation alone in that branch
     return { agentId };
   } finally {
     agent.destroy();
@@ -1554,24 +1555,20 @@ export class SubstrateSessionRegistry {
  */
 export function mergeSubstrateMcpEntry<T extends { readonly type: string }>(
   servers: Record<string, T>,
-  // F-1 (spec §7): a direct {type:'http',url:'http://127.0.0.1:7410/'} entry
-  // is NON-CONFORMING (no Main proxy/FD/peer-cred/per-call attestation), so
-  // there is NO default entry: callers must pass an explicit entry (the
-  // future local-socket proxy entry). An existing same-name server wins.
   entry?: SubstrateMcpEntry,
 ): Record<string, T | SubstrateMcpEntry> {
   const safeServers =
     servers !== null && typeof servers === "object" && !Array.isArray(servers) ? servers : ({} as Record<string, T>);
   if (Object.prototype.hasOwnProperty.call(safeServers, SUBSTRATE_MCP_SERVER_NAME)) return { ...safeServers };
-  if (entry === undefined) return { ...safeServers };
-  // F-5 (§7): refuse to install ANY direct-7410 explicit entry, bearer-bearing
-  // or not — that is the non-conforming direct-send shape; such an entry must
-  // go through resolveEffective removal, not bypass it via this merge helper.
-  try {
-    // F-4: refuse every canonical built-in shape, not only a parseable 7410 URL — a blank/absent URL under an explicit remote transport ({type:'http',url:''}) reaches the client-defaulted 7410 target, and a bearer-bearing entry sends SUBSTRATE_TOKEN directly; the canonical predicate covers both (any URL field, nested connection, bearer, throwing accessor fail-closed).
-    if (canonicalIsBuiltInSubstrateMcpEntry(entry)) return { ...safeServers };
-  } catch { return { ...safeServers }; }
-  return { [SUBSTRATE_MCP_SERVER_NAME]: entry, ...safeServers };
+  // F-5 (restored contract): no entry argument installs the previous default
+  // direct-7410 entry, and an explicit entry (including one minted by
+  // buildSubstrateMcpEntry) is installed as given — existing callers relying
+  // on either silently lost their substrate server when both were refused.
+  // Prepared-session policy is unchanged: resolveEffectiveMcpConfiguration
+  // still removes/scrubs built-in 7410 entries before anything reaches a
+  // client, so this helper must not second-guess explicit caller intent.
+  const toInstall = entry ?? buildSubstrateMcpEntry(SUBSTRATE_DEFAULT_URL);
+  return { [SUBSTRATE_MCP_SERVER_NAME]: toInstall, ...safeServers };
 }
 
 /**
