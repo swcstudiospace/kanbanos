@@ -1079,21 +1079,14 @@ async function readBoundedStsCallerIdentityText(response: Response): Promise<str
   return new TextDecoder().decode(out);
 }
 
-/** F-41: short-TTL cache of successful STS checks (keyed by credential
- * fingerprint + pin) so throttling/latency of a per-request STS call does
- * not fail every Converse request; failures are never cached. */
-const stsIdentityCache = new Map<string, number>();
-const STS_IDENTITY_TTL_MS = 5 * 60 * 1000;
+/** Fresh on every request, never cached: later requests must re-verify
+ * key account ownership instead of signing on a stale successful check. */
 function verifyBedrockCallerIdentity(
   underlying: typeof fetch,
   credentials: BedrockCredentials,
   now: () => Date,
   pin: { region: string; accountId: string },
 ): Promise<boolean> {
-  const cacheKey = sha256Hex(`${credentials.accessKeyId}\0${credentials.secretAccessKey}\0${credentials.sessionToken ?? ""}\0${pin.region}\0${pin.accountId}`);
-  const cachedUntil = stsIdentityCache.get(cacheKey);
-  if (cachedUntil !== undefined && cachedUntil > now().getTime()) return Promise.resolve(true);
-  if (cachedUntil !== undefined) stsIdentityCache.delete(cacheKey);
   const promise = (async (): Promise<boolean> => {
     try {
       const partitionSuffix = pin.region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
@@ -1134,7 +1127,6 @@ function verifyBedrockCallerIdentity(
       if (accounts.length !== 1 || arns.length !== 1) return false;
       const arnAccount = /^arn:[^:<]+:[^:<]+:[^:<]*:(\d{12}):[^<]+$/.exec(arns[0]![1]!)?.[1];
       const ok = accounts[0]![1] === pin.accountId && arnAccount === pin.accountId;
-      if (ok) { if (stsIdentityCache.size > 32) stsIdentityCache.clear(); stsIdentityCache.set(cacheKey, now().getTime() + STS_IDENTITY_TTL_MS); }
       return ok;
     } catch {
       return false;

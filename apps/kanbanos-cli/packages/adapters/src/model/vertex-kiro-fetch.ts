@@ -527,7 +527,7 @@ function resolveVertexProjectLocation(
       "Google Vertex location is required: set KANBANOS_VERTEX_LOCATION; refusing to send the request without a destination location",
     );
   }
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(project) || project.includes("..")) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9.-]*(:[A-Za-z0-9][A-Za-z0-9.-]*)?$/.test(project) || project.includes("..")) {
     throw new Error("Google Vertex project is invalid; set a valid KANBANOS_VERTEX_PROJECT environment pin (a credential project, if present, must additionally match it)");
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(location)) {
@@ -1703,6 +1703,9 @@ const MAX_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
  * metadataEvent validates): the per-frame cap alone let a misbehaving endpoint
  * stream unbounded frames and grow that buffer without limit. */
 const MAX_EVENT_STREAM_TOTAL_BYTES = 64 * 1024 * 1024;
+/** Bound chunk count too (same as Bedrock): 1-byte chunks would otherwise
+ * grow the chunks array to tens of millions of entries before the byte cap. */
+const MAX_EVENT_STREAM_CHUNKS = 1_000_000;
 
 async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<KiroFrame> {
   const reader = body.getReader();
@@ -1781,6 +1784,7 @@ async function* iterateKiroFrames(body: ReadableStream<Uint8Array>): AsyncGenera
         if (totalStreamBytes > MAX_EVENT_STREAM_TOTAL_BYTES) {
           throw new Error(`Kiro event-stream exceeds the ${MAX_EVENT_STREAM_TOTAL_BYTES}-byte aggregate limit; refusing to buffer unbounded response text`);
         }
+        if (chunks.length - head > MAX_EVENT_STREAM_CHUNKS) throw new Error(`Kiro event-stream exceeds the ${MAX_EVENT_STREAM_CHUNKS}-chunk limit; refusing to buffer unbounded chunk count`);
         chunks.push(value);
         bufferedLength += value.length;
       }
