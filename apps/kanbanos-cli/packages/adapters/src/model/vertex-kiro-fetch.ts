@@ -527,7 +527,15 @@ function resolveVertexProjectLocation(
       "Google Vertex location is required: set KANBANOS_VERTEX_LOCATION; refusing to send the request without a destination location",
     );
   }
-  if (!/^[A-Za-z0-9][A-Za-z0-9.-]*(:[A-Za-z0-9][A-Za-z0-9.-]*)?$/.test(project) || project.includes("..")) {
+  // F-35: every dot/colon-separated label must start and end alphanumeric —
+  // a trailing dot/hyphen ('proj.'/'proj-') or empty label is invalid, so a
+  // login-accepted loose form cannot mismatch the env pin by exact-string
+  // comparison nor leak an unescaped trailing dot into the publisher path.
+  const projectPattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:[.:][A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
+  if (credential?.project !== undefined && !projectPattern.test(credential.project)) {
+    throw new Error("Google Vertex credential project is invalid; refusing to send the request (a credential project, if present, must be a valid project id and match the local KANBANOS_VERTEX_PROJECT environment pin)");
+  }
+  if (!projectPattern.test(project) || project.includes("..")) {
     throw new Error("Google Vertex project is invalid; set a valid KANBANOS_VERTEX_PROJECT environment pin (a credential project, if present, must additionally match it)");
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(location)) {
@@ -998,15 +1006,16 @@ export function createGoogleVertexFetch(
       throw new Error(`Google Vertex action :${match[2]} is not allowed; only generateContent/streamGenerateContent are sent with the ADC bearer`);
     }
     assertNoVertexDotSegment(match[1]!);
-    // F-36: read/refuse the body before resolving the ADC credential or
-    // minting a token, so an invalid body type cannot trigger a token
-    // exchange (network call with the ADC secret) or ADC file read.
+    // F-36: read/refuse the body BEFORE resolving the ADC credential,
+    // destination project/location, or minting a token, so a malformed
+    // body cannot trigger credential parsing, destination resolution, an
+    // ADC file read, or a token exchange (network call with the ADC secret).
+    const rawBodyText = await readVertexRequestText(input, init);
     const adcCredential = resolveAdcCredential(options.apiKey);
     if (options.tokenFetch === undefined) {
       throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
     }
     const { project, location } = resolveVertexProjectLocation(adcCredential);
-    const rawBodyText = await readVertexRequestText(input, init);
     const strippedBody = rawBodyText !== undefined ? stripVertexAssistantTextForToolsEnabled(rawBodyText) : undefined;
     const requestStreamBody =
       init?.body == null && input instanceof Request && input.body instanceof ReadableStream;

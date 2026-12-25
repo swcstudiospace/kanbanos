@@ -1369,7 +1369,12 @@ export function createAssistantTextStripFetch(
       // sent (replayed/replaced, or an unchanged bodied passthrough whose
       // length fetch recomputes); GET/no-body requests keep their headers.
       if (forwardedBody !== undefined || mayHaveBody) headers.delete("content-length");
-      if (typeof Blob !== "undefined" && init?.body instanceof Blob && init.body.type !== "" && !headers.has("content-type")) headers.set("content-type", init.body.type);
+      // F-33: a Blob body forwarded unchanged (or replayed as decoded text
+      // in the rebuild below) carries its JSON type only via blob.type when
+      // no explicit header was supplied; a stale content-type merged from
+      // the original Request (e.g. text/plain derived at its construction)
+      // must not shadow it, or the replayed JSON is sent mis-typed.
+      if (typeof Blob !== "undefined" && init?.body instanceof Blob && init.body.type !== "") headers.set("content-type", init.body.type);
       if (forwardedBody === undefined) { const next0: RequestInit & { duplex?: string } = { ...init, headers, redirect: "error" }; if (!(next0.body instanceof ReadableStream)) delete (next0 as Record<string, unknown>)["duplex"]; return next0; }
       const next: RequestInit & { duplex?: string } = { ...init, headers, body: forwardedBody, redirect: "error" };
       delete (next as Record<string, unknown>)["duplex"];
@@ -1548,7 +1553,13 @@ function wrapOllamaLoopbackSse(response: Response): Response {
       // F-33: JSON-shaped pending is exempt from the 8MiB per-frame cap but
       // bounded by the 64MiB aggregate during accumulation, fail-closed.
       if (isJsonPending && pending.length > OLLAMA_LOOPBACK_MAX_JSON_BYTES) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_MAX_JSON_ERROR)); return; }
-      if (pending.length > 8 * 1024 * 1024 && !isJsonPending) { failed = true; controller.error(new Error("Ollama loopback SSE frame exceeds the 8MiB size limit; refusing to buffer an unbounded frame from the unauthenticated loopback origin")); return; }
+      // F-34: pending that is still all-whitespace (sniff exhausted undecided
+      // past 8MiB, or whitespace landed in earlier chunks) is not yet a
+      // decided SSE frame — bound it by the 64MiB JSON cap instead of the
+      // 8MiB frame cap, so a legitimate JSON completion with >8MiB leading
+      // whitespace is judged by the JSON path once its shape decides.
+      if (pendingFirstNonWs === undefined && pending.length > OLLAMA_LOOPBACK_MAX_JSON_BYTES) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_MAX_JSON_ERROR)); return; }
+      if (pending.length > 8 * 1024 * 1024 && !isJsonPending && pendingFirstNonWs !== undefined) { failed = true; controller.error(new Error("Ollama loopback SSE frame exceeds the 8MiB size limit; refusing to buffer an unbounded frame from the unauthenticated loopback origin")); return; }
       for (;;) {
         const m = SSE_FRAME_SEPARATOR_PATTERN.exec(pending);
         if (!m) break;

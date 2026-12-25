@@ -168,8 +168,34 @@ export function createGitLabDuoFetch(
       // compat(strippedFetch) reads this Request via clone() and replays
       // the stripped text, so the body reaches the proxy stripped.
       const streamBody = input.body !== null;
-      const base = new Request(rewritten, streamBody ? { method: input.method, headers, body: input.body, signal: input.signal, duplex: "half" } : input);
-      const request = new Request(base, streamBody ? { headers, duplex: "half" } : { headers });
+      // F-32: preserve the original Request's (init-overridable) mode/
+      // credentials/cache/referrer/referrerPolicy/integrity/keepalive/signal
+      // on every reconstruction branch, and force redirect:"error" like the
+      // other credentialed shims — inheriting a follow redirect would resend
+      // the rewritten body (and duo headers) to the redirect target.
+      const preserved = {
+        method: init?.method ?? input.method,
+        mode: init?.mode ?? input.mode,
+        credentials: init?.credentials ?? input.credentials,
+        cache: init?.cache ?? input.cache,
+        referrer: init?.referrer ?? input.referrer,
+        referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy,
+        integrity: init?.integrity ?? input.integrity,
+        keepalive: init?.keepalive ?? input.keepalive,
+        signal: init?.signal ?? input.signal,
+      };
+      const initBody = init?.body;
+      let request: Request;
+      if (initBody != null) {
+        const isStream = initBody instanceof ReadableStream;
+        request = new Request(rewritten, { ...preserved, headers, body: initBody, redirect: "error", ...(isStream ? { duplex: "half" } : {}) } as RequestInit & { duplex?: string });
+      } else if (streamBody) {
+        const base = new Request(rewritten, { ...preserved, headers, body: input.body, redirect: "error", duplex: "half" } as RequestInit & { duplex?: string });
+        request = new Request(base, { headers, redirect: "error", duplex: "half" } as RequestInit & { duplex?: string });
+      } else {
+        const base = new Request(rewritten, input);
+        request = new Request(base, { headers, redirect: "error" });
+      }
       // 不透传 init：init 会覆盖已清理的 Request 头（PAT 可能被重新带上）。
       return underlying(request);
     }
