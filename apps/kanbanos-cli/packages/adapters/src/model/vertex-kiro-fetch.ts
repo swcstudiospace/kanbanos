@@ -285,6 +285,10 @@ async function postForToken(
     redirect: "error",
   });
   if (!response.ok) {
+    // F-33: cancel the error body before throwing so the stream/socket is
+    // not left unconsumed (mirrors the Bedrock STS error path); repeated
+    // token-exchange failures would otherwise leak pooled connections.
+    try { await response.body?.cancel(); } catch { /* drain best-effort */ }
     // Never echo the raw response body: a token endpoint (or MITM/proxy on
     // that path) could reflect the submitted form/secret back in its error
     // body, landing client_secret/private-key material in logs and errors.

@@ -1546,6 +1546,14 @@ function wrapOllamaLoopbackSse(response: Response): Response {
   // growing memory without limit while held.
   const heldFrames: Uint8Array[] = [];
   let heldBytes = 0;
+  // F-32: cap chunk and held-frame counts (same 1,000,000 as the sniff/JSON
+  // paths) and resume the separator scan near the tail instead of rescanning
+  // all of pending on every chunk, so 1-byte drips cannot force quadratic
+  // rescanning or unbounded heldFrames growth before the byte caps fire.
+  // The longest separator is 4 chars, so only the last 3 need rescanning.
+  let chunkCount = 0;
+  let scanFrom = 0;
+  const separatorPattern = /\r\n\r\n|\n\n|\r\r/g;
   let prevFrameTail = "";
   const check = (frame: string): boolean => {
     const joined = prevFrameTail + frame;
@@ -1569,6 +1577,8 @@ function wrapOllamaLoopbackSse(response: Response): Response {
   const stream = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       if (failed) return;
+      chunkCount += 1;
+      if (chunkCount > OLLAMA_LOOPBACK_MAX_CHUNKS) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_MAX_CHUNKS_ERROR)); return; }
       const chunkText = decoder.decode(chunk, { stream: true });
       pending += chunkText;
       if (pendingFirstNonWs === undefined) {
@@ -1592,17 +1602,20 @@ function wrapOllamaLoopbackSse(response: Response): Response {
       if (pendingFirstNonWs === undefined && pending.length > OLLAMA_LOOPBACK_MAX_JSON_BYTES) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_MAX_JSON_ERROR)); return; }
       if (pending.length > 8 * 1024 * 1024 && !isJsonPending && pendingFirstNonWs !== undefined) { failed = true; controller.error(new Error("Ollama loopback SSE frame exceeds the 8MiB size limit; refusing to buffer an unbounded frame from the unauthenticated loopback origin")); return; }
       for (;;) {
-        const m = SSE_FRAME_SEPARATOR_PATTERN.exec(pending);
-        if (!m) break;
+        separatorPattern.lastIndex = scanFrom;
+        const m = separatorPattern.exec(pending);
+        if (!m) { scanFrom = Math.max(0, pending.length - 3); break; }
         const frame = pending.slice(0, m.index);
         const sep = m[0] ?? "";
         pending = pending.slice(m.index + sep.length);
+        scanFrom = 0;
         if (!check(frame)) { failed = true; controller.error(new Error(OLLAMA_LOOPBACK_TOOL_CALL_ERROR)); return; }
         // Hold checked frames until flush succeeds so a later forged frame
         // cannot leak earlier clean frames already delivered to the SDK.
         const held = encoder.encode(`${frame}${sep}`);
         heldBytes += held.byteLength;
         if (heldBytes > 64 * 1024 * 1024) { failed = true; controller.error(new Error("Ollama loopback SSE response exceeds the 64MiB size limit; refusing to buffer an unbounded stream from the unauthenticated loopback origin")); return; }
+        if (heldFrames.length >= OLLAMA_LOOPBACK_MAX_CHUNKS) { failed = true; controller.error(new Error("Ollama loopback SSE response exceeds the 1000000-frame limit; refusing to buffer an unbounded frame count from the unauthenticated loopback origin")); return; }
         heldFrames.push(held);
       }
     },
