@@ -197,9 +197,96 @@ function materializeTokenValues(opts?: SubstrateTokenMatchOptions): string[] | u
   }
   return [...tv];
 }
+// F-4: encoded forms of a token count as references, mirroring the deep
+// scrub in bootstrap mcp-config.ts (base64/base64url/hex/url-encoded/reversed
+// and separator-split forms) so canonical predicate, removal, and revocation
+// scans cannot drift. Pure-JS encode/decode (no Node Buffer) for renderer use.
+const B64_STD = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
+function b64EncodeBytes(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!, b = bytes[i + 1], c = bytes[i + 2];
+    out += B64_STD[a >> 2];
+    out += B64_STD[((a & 3) << 4) | ((b ?? 0) >> 4)];
+    out += b === undefined ? "=" : B64_STD[(((b & 15) << 2) | ((c ?? 0) >> 6)) & 63];
+    out += c === undefined ? "=" : B64_STD[c & 63];
+  }
+  return out;
+}
+function b64DecodeToString(s: string): string | null {
+  const clean = s.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
+  if (clean.length % 4 === 1) return null;
+  const bytes: number[] = [];
+  for (let i = 0; i < clean.length; i += 4) {
+    const chunk = clean.slice(i, i + 4);
+    const vals = [...chunk].map((ch) => B64_STD.indexOf(ch));
+    if (vals.some((v) => v < 0)) return null;
+    const pad = chunk.length < 4 ? 4 - chunk.length : 0;
+    const n = ((vals[0] ?? 0) << 18) | ((vals[1] ?? 0) << 12) | ((vals[2] ?? 0) << 6) | (vals[3] ?? 0);
+    bytes.push((n >> 16) & 255);
+    if (pad < 2) bytes.push((n >> 8) & 255);
+    if (pad < 1) bytes.push(n & 255);
+  }
+  try { return utf8Decoder.decode(new Uint8Array(bytes)); } catch { return null; }
+}
+const compactAlnumShared = (v: string): string => v.replace(/[^A-Za-z0-9]/g, "");
+interface TokenForms { forms: string[]; compactForms: string[]; reversed: string }
+const tokenFormsCache = new Map<string, TokenForms>();
+function tokenFormsFor(t: string): TokenForms {
+  const hit = tokenFormsCache.get(t);
+  if (hit) return hit;
+  const bytes = utf8Encoder.encode(t);
+  const std = b64EncodeBytes(bytes);
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  let uri = "";
+  try { uri = encodeURIComponent(t); } catch { uri = ""; }
+  const reversed = Array.from(t).reverse().join("");
+  const forms = [std, std.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""), hex, uri].filter((f) => f !== "");
+  const computed: TokenForms = { forms, compactForms: [...new Set([compactAlnumShared(t), ...forms.map(compactAlnumShared)])].filter((f) => f !== ""), reversed };
+  if (tokenFormsCache.size > 128) tokenFormsCache.clear();
+  tokenFormsCache.set(t, computed);
+  return computed;
+}
+function decodedContainsToken(decoded: string, tokenValues: string[]): boolean {
+  return tokenValues.some((t) => t !== "" && (decoded.includes(t) || decoded.includes(tokenFormsFor(t).reversed) || tokenFormsFor(t).forms.some((f) => decoded.includes(f))));
+}
+function tokenScalarMatches(value: string, tokenValues: string[]): boolean {
+  for (const t of tokenValues) {
+    if (!t) continue;
+    const tf = tokenFormsFor(t);
+    if (value.includes(t) || value.includes(tf.reversed) || tf.forms.some((f) => value.includes(f))) return true;
+    const nfkc = value.normalize("NFKC");
+    if (nfkc !== value && (nfkc.includes(t) || nfkc.includes(tf.reversed) || tf.forms.some((f) => nfkc.includes(f)))) return true;
+    const compact = compactAlnumShared(value);
+    if (compact !== "" && tf.compactForms.some((f) => compact.includes(f))) return true;
+    const compactNfkc = compactAlnumShared(nfkc);
+    if (compactNfkc !== "" && tf.compactForms.some((f) => compactNfkc.includes(f))) return true;
+    const reversedCompact = Array.from(compactNfkc).reverse().join("");
+    if (reversedCompact !== "" && tf.compactForms.some((f) => reversedCompact.includes(f))) return true;
+    try { const dec = decodeURIComponent(value); if (dec !== value && decodedContainsToken(dec, tokenValues)) return true; } catch { /* not url-encoded */ }
+    for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) {
+      const cand = match[0];
+      for (let off = 0; off < Math.min(4, cand.length); off += 1) {
+        const slice = cand.slice(off).slice(0, Math.floor(cand.slice(off).length / 4) * 4);
+        if (slice.length < 8) continue;
+        const dec = b64DecodeToString(slice);
+        if (dec !== null && decodedContainsToken(dec, tokenValues)) return true;
+      }
+    }
+    for (const match of nfkc.matchAll(/[0-9a-fA-F]{16,}/g)) {
+      const cand = match[0].length % 2 === 0 ? match[0] : match[0].slice(1);
+      let text = "";
+      for (let i = 0; i + 1 < cand.length; i += 2) text += String.fromCharCode(parseInt(cand.slice(i, i + 2), 16));
+      try { if (decodedContainsToken(utf8Decoder.decode(Uint8Array.from(text, (c) => c.charCodeAt(0))), tokenValues)) return true; } catch { /* ignore */ }
+    }
+  }
+  return false;
+}
 function tokenValueMatches(value: string, opts?: SubstrateTokenMatchOptions): boolean {
   const tokenValues = materializeTokenValues(opts); // F-5: materialize a one-shot Iterable once (cached) — re-iterating/spreading per env entry exhausted generators (alias matches silently failed) and was quadratic
-  if (tokenValues) for (const t of tokenValues) if (t && value.includes(t)) return true;
+  if (tokenValues && tokenValues.length > 0 && tokenScalarMatches(value, tokenValues)) return true;
   if (opts?.envVarValues) {
     const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const tokenSet = tokenValues ? new Set(tokenValues) : undefined;

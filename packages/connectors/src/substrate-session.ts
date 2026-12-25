@@ -299,10 +299,14 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
     const prefix = /^(raw|spki|sha256):/i.exec(fp)?.[1]?.toLowerCase();
     if (prefix === "sha256") return null; // hash-only pin: handled via presented key in verifyAttestation
     if (prefix === undefined) {
-      // Bare 64-hex is the SHA-256 fingerprint (hash pin) of the key —
-      // handled via the presented key in verifyAttestation — never the
-      // raw key itself; any other bare form fails closed.
-      return null;
+      // F-3: bare pin (raw-hex/base64url public key, or SPKI) is key
+      // material — parse it directly so a spec-conforming responder that
+      // presents only signature+actual-endpoint (no public-key header)
+      // still verifies. Bare pins are ALSO tried as a SHA-256 hash pin
+      // against a presented key in verifyAttestation (both bindings are
+      // pin-bound: signature must verify under the raw key, or under a
+      // presented key whose digest equals the pin).
+      return presentedKeyFromHeader(fp);
     }
     const body = fp.slice(fp.indexOf(":") + 1);
     if (prefix === "raw") {
@@ -664,13 +668,16 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
         ? body.agentId
         : undefined;
     if (agentId === undefined) throw new SubstrateUnverifiedResponderError();
-    // Same-connection binding: agentId is trusted only if post-POST
-    // re-attestation runs on the response's own socket. A destroyed /
-    // Connection: close socket fails closed below — a fresh dial could be a
-    // racing squatter swap, binding this agentId to a different responder.
+    // Same-connection binding: the POST round-trip was pinned to preSend.socket
+    // (substrateHttpRoundTrip expectedSocket), so agentId arrived on the
+    // attested socket. F-2: spec (§7 keep-open) permits the server to close
+    // only AFTER answering the bearer-bearing request — Connection: close /
+    // destroyed socket on the POST response is therefore conforming, not a
+    // failure. Skip the post-POST re-challenge in that case (a fresh dial
+    // would be a different connection); when the socket is still reusable,
+    // re-attest on it as before.
     if (response.socket === undefined || !isSameSocketConnection(response.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
-    if (response.socket.destroyed || forbidsReuse(response.headers)) throw new SubstrateUnverifiedResponderError(); // destroyed/close: a fresh dial would bind agentId from this socket to identity proof from a different connection (racing squatter swap accepted)
-    { const post = await verifyResponder(response.socket); if (!isSameSocketConnection(post.socket, response.socket)) throw new SubstrateUnverifiedResponderError(); }
+    if (!response.socket.destroyed && !forbidsReuse(response.headers)) { const post = await verifyResponder(response.socket); if (!isSameSocketConnection(post.socket, response.socket)) throw new SubstrateUnverifiedResponderError(); }
     return { agentId };
   } finally {
     agent.destroy();

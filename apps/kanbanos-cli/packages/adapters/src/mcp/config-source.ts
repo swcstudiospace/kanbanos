@@ -358,13 +358,41 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // at snapshot time is the state restored; never construct a fresh one.
       // F-1: a by-reference return aliases the handed-out instance, so caller
       // mutation (e.g. handler.mode = "mutated") leaks into every restored
-      // snapshot and syncFingerprint then legitimizes it. For user classes
-      // (#private state, non-native ctor) construct a fresh instance instead:
-      // its #private brands/slots are constructor-initialized, and cloned
-      // snapshot-time own fields below overwrite public state with the
-      // pristine values. Native/internal-slot types (Promise/WeakMap/…)
-      // cannot be soundly reconstructed and keep the by-reference fallback.
-      // F-5: never Reflect.construct a fresh instance — #private state set from constructor arguments cannot be copied via own keys, so the clone would restore constructor-default private state, and every adoption/restore would re-run constructor side effects. Keep the original by reference (preserves actual private state and identity).
+      // snapshot. For user classes with #private state (non-native ctor, no
+      // native internal slots) construct a fresh instance instead: its
+      // #private brands/slots are constructor-initialized, and cloned
+      // snapshot-time own fields below overwrite public state with pristine
+      // values — restored handler is a distinct copy, not the handed-out
+      // instance. Tradeoff: #private state mutated after construction (not
+      // via own fields) restores to constructor-initial values, and the
+      // constructor re-runs once per pristine clone; if construction fails
+      // (required ctor args), fall back to by-reference. Native/internal-slot
+      // types (Promise/WeakMap/WeakSet/native ctor) cannot be soundly
+      // reconstructed and keep the by-reference fallback.
+      {
+        const ctor = (proto as { constructor?: unknown } | null)?.constructor;
+        const isInternalSlotType = [globalThis.Promise, globalThis.WeakMap, globalThis.WeakSet].some(
+          (c) => typeof c === "function" && value instanceof (c as abstract new (...a: never[]) => object),
+        );
+        const isNativeCtor = typeof ctor === "function" && /\[native code\]/.test(Function.prototype.toString.call(ctor));
+        if (typeof ctor === "function" && !isNativeCtor && !isInternalSlotType) {
+          try {
+            const fresh = Reflect.construct(ctor as abstract new (...a: never[]) => object, []) as Record<PropertyKey, unknown>;
+            if (fresh !== null && typeof fresh === "object" && Object.getPrototypeOf(fresh) !== null) {
+              seen.set(value, fresh);
+              for (const k of Reflect.ownKeys(value)) {
+                const desc = Object.getOwnPropertyDescriptor(value, k);
+                try {
+                  if (desc !== undefined && !("value" in desc)) { Object.defineProperty(fresh, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
+                  const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
+                  Object.defineProperty(fresh, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+                } catch { /* keep constructor-initialized shape for this key */ }
+              }
+              return fresh;
+            }
+          } catch { /* required ctor args / throwing ctor: fall through to by-reference */ }
+        }
+      }
       seen.set(value, value);
       return value;
     }

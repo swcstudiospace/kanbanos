@@ -1046,7 +1046,7 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     }
   });
 
-  it("register POST answered with Connection: close fails closed (fresh dial would break same-connection binding for agentId)", async () => {
+  it("F-2: register POST answered with Connection: close attaches (close after answering bearer-bearing request is conforming; agentId arrived on pinned attested socket)", async () => {
     let port = 0;
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
@@ -1084,9 +1084,57 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
         substrateUrl: () => `http://127.0.0.1:${port}/`,
       });
       await attachSession(registry, scheduler);
-      expect(registry.getStatus("s1")?.state).not.toBe("attached");
+      expect(registry.getStatus("s1")?.state).toBe("attached"); // F-2
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("F-3: bare raw-hex pin and sha256: hash pin (presented key) attach; bare pin needs no public-key header", async () => {
+    for (const mode of ["bare", "sha256"] as const) {
+      let port = 0;
+      const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+      const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
+      const rawHex = spki.subarray(-32).toString("hex");
+      const fingerprint = mode === "bare" ? rawHex : `sha256:${createHash("sha256").update(spki).digest("hex")}`;
+      const server = createServer((req, res) => {
+        const nonce = req.headers["x-kanbanos-substrate-challenge"];
+        if (typeof nonce === "string") {
+          const expected = `127.0.0.1:${port}`;
+          const payload = ["kanbanos-substrate-attestation/v1", nonce, expected, expected].map((f) => `${Buffer.byteLength(f, "utf8")}:${f}`).join("");
+          const proof = sign(null, Buffer.from(payload, "utf8"), privateKey).toString("base64url");
+          const headers: Record<string, string> = {
+            "x-kanbanos-substrate": "kanbanos-substrate",
+            "x-kanbanos-substrate-proof": proof,
+            "x-kanbanos-substrate-actual-endpoint": expected,
+            "content-type": "application/json",
+          };
+          if (mode === "sha256") headers["x-kanbanos-substrate-public-key"] = spki.toString("base64url"); // hash pin binds presented key; bare raw pin verifies directly without it
+          res.writeHead(200, headers);
+          res.end("{}");
+          return;
+        }
+        req.resume();
+        req.on("end", () => {
+          res.writeHead(200, { "x-kanbanos-substrate": "kanbanos-substrate", "content-type": "application/json" });
+          res.end(JSON.stringify({ agentId: "agent:s1" }));
+        });
+      });
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      try {
+        const address = server.address();
+        port = typeof address === "object" && address !== null ? address.port : 0;
+        const { registry, scheduler } = setup({
+          probe: async () => true,
+          register: undefined,
+          serverKeyFingerprint: () => fingerprint,
+          substrateUrl: () => `http://127.0.0.1:${port}/`,
+        });
+        await attachSession(registry, scheduler);
+        expect(registry.getStatus("s1")?.state).toBe("attached");
+      } finally {
+        await new Promise<void>((r) => server.close(() => r()));
+      }
     }
   });
 
