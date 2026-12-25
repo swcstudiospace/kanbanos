@@ -113,12 +113,17 @@ export async function receiveSubstrateSteering(
  */
 type SubstrateLiveEnv = Record<string, string | undefined>;
 
-/** F-2: a supplied host env is authoritative (matching removal/scrub);
- * only an absent host env falls back to process.env — never a union. */
+/** F-2/F-35: live-check is fail-closed revocation proof — union hostEnv
+ * and process.env token values/aliases so a renamed entry bearing only
+ * the process.env token (hostEnv supplied rotated/absent) still counts. */
 function substrateLiveTokenOpts(hostEnv?: SubstrateLiveEnv): { tokenValues: string[]; envVarValues: Record<string, string | undefined> } {
-  const authoritative = hostEnv ?? process.env;
-  const tokenValues = [...new Set([authoritative["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
-  return { tokenValues, envVarValues: authoritative };
+  const merged: Record<string, string | undefined> = { ...process.env, ...(hostEnv ?? {}) };
+  const tokenValues = [...new Set([hostEnv?.["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
+  // Alias names must resolve from BOTH channels: envVarValues checks alias
+  // value ∈ tokenValues, so expose the union map (host wins on key clash,
+  // but a process-only alias holding the process token stays visible).
+  for (const [k, v] of Object.entries(process.env)) if (!(k in merged) || merged[k] === undefined) merged[k] = v;
+  return { tokenValues, envVarValues: merged };
 }
 
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown, hostEnv?: SubstrateLiveEnv): boolean {

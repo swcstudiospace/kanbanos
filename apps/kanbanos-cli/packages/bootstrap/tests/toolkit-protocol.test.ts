@@ -335,7 +335,7 @@ describe("refreshSessionMcpTrust trusted reload (F-1)", () => {
   });
 
   it("F-3/F-30: URL-less connected projection under `substrate` (indistinguishable from a legitimate distinct-port user server) does not fail the trusted reload; a callable 7410 entry still retries; a renamed URL-less unrelated server does not fail", async () => {
-    await expect(trustedServer({ substrate: { status: "connected", transport: "http", toolCount: 3 } }).refreshSessionMcpTrust("s1")).resolves.toBeUndefined();
+    await expect(trustedServer({ substrate: { status: "connected", transport: "http", toolCount: 3 } }).refreshSessionMcpTrust("s1")).rejects.toThrow(/still live after trusted reload/); // F-8: URL-less connected under substrate must prove absent
     await expect(trustedServer({ renamed: { status: "connected", transport: "http", toolCount: 3 } }).refreshSessionMcpTrust("s1")).resolves.toBeUndefined();
     const callable = Object.assign(() => undefined, { type: "http", url: "http://127.0.0.1:7410/" });
     await expect(trustedServer({ renamed: callable }).refreshSessionMcpTrust("s1")).rejects.toThrow(/still live after trusted reload/);

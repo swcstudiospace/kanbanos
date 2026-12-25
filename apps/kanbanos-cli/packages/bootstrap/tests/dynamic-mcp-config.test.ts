@@ -422,7 +422,7 @@ it("F-55/F-56/F-57: endpoint-only entry wins, substrate Authorization header is 
     enabled: true,
     servers: { custom: { type: "http" as const, headers: { "x-keep": "1" } } as never },
   });
-  expect(customUrlless.configuredServers["custom"]).toEqual({ type: "http", headers: { "x-keep": "1" } });
+  expect(customUrlless.configuredServers["custom"]).toBeUndefined(); // F-3: renamed URL-less http defaults to 7410 — evicted for every name
   // F-45: spurious `command` must not exempt an explicit-remote entry whose
   // bearer was scrubbed on the substrateEnabled-undefined path.
   const urllessCommand = resolveEffectiveMcpConfiguration({
@@ -512,7 +512,7 @@ it("F-97: renamed 7410 entry is evicted on toggle-off and url-less token-bearing
     servers: { renamed: { type: "http" as const, url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } as never },
     substrateEnabled: false,
   });
-  expect(distinctOff.configuredServers["renamed"]).toBeUndefined(); // F-4: bearer-bearing distinct entry evicted on toggle-off
+  expect(distinctOff.configuredServers["renamed"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/" }); // F-4: distinct entry kept, bearer scrubbed
 });
 
 it("F-8: non-enumerable token-bearing property is scrubbed, not handed out by reference", () => {

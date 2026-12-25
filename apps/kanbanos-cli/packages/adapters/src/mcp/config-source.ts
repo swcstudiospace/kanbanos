@@ -89,6 +89,10 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           }
         }
         try { Object.defineProperty(wrapper["prototype"] as object, "constructor", { value: wrapper, writable: true, enumerable: false, configurable: true }); } catch { /* keep */ }
+        // F-9: detach from Base.prototype — every clone-time prop is already
+        // shadowed above, so post-clone additions to Base.prototype must not
+        // leak into the pristine restore.
+        try { Object.setPrototypeOf(wrapper["prototype"] as object, Object.prototype); } catch { /* keep Base chain */ }
       } catch { /* wrapper keeps Base prototype */ }
     } else {
       wrapper = function (this: unknown, ...args: unknown[]) { if (new.target) return Reflect.construct(src as unknown as new (...a: unknown[]) => object, args, new.target as unknown as new (...a: unknown[]) => object); return src.apply(this, args); } as unknown as Record<string, unknown>;
@@ -103,7 +107,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // so instances stay `instanceof` the original constructor (the cloned
         // own fields shadow, detaching caller mutation of those fields).
         const clonedProtoObj = cloneSnapshotWithFallback(protoDesc.value, seen);
-        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, protoDesc.value); } catch { /* keep cloned shape */ }
+        try { if (clonedProtoObj !== null && typeof clonedProtoObj === "object") Object.setPrototypeOf(clonedProtoObj, Object.prototype); } catch { /* keep cloned shape */ } // F-9: detached; ancestor shadows below isolate post-clone mutation
         // F-3: shadow ancestor-prototype own props (closest wins) so later
         // grandparent mutation cannot leak through the original-prototype parent.
         try {
@@ -180,7 +184,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
               } catch { /* keep cloned-proto shape for this key */ }
             }
           }
-          Object.setPrototypeOf(clonedProto, proto);
+          Object.setPrototypeOf(clonedProto, Object.prototype); // F-9: detached; all clone-time chain props shadowed above
           Object.setPrototypeOf(out, clonedProto);
         } catch { try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } }
         return out;

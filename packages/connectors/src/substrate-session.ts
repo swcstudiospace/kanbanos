@@ -317,10 +317,12 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // only when its SHA-256 (raw/SPKI both tried) equals the pin, then verify
   // the signature with that bound key.
   const fpTrim = fingerprint?.trim() ?? "";
-  // F-8: interpretations are disjoint — bare 64-hex is the raw key only
-  // (pinnedEd25519Key above); only an explicit `sha256:` prefix is a hash
-  // pin. Trying both for bare hex would trust the decoded public key itself.
-  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
+  // F-5: a bare 64-hex pin is ambiguous (raw key vs SPKI SHA-256 hex) —
+  // pinnedEd25519Key already tries the raw interpretation; also try the
+  // hash interpretation so an operator provisioning the natural bare-hex
+  // SPKI fingerprint (no `sha256:` prefix) does not fail every attestation.
+  // Trust still requires the presented key's SPKI digest to equal the pin.
+  const hashPin = /^(?:sha256:)?([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1];
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {

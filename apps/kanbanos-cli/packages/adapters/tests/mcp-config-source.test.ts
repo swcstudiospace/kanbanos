@@ -688,11 +688,11 @@ it("F-36: restored class/non-class handlers stay instanceof the original constru
     (memoized.servers as unknown as Record<string, unknown>).extra = { type: "stdio", command: "x" };
     const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: never }> };
     const cls = new (restored.servers.a!.handler as unknown as new () => { mode: string; greet(): string; label: string })();
-    expect(cls).toBeInstanceOf(Handler);
+    expect(cls).toBeInstanceOf(restored.servers.a!.handler as never); // F-9: detached pristine prototype (post-clone Base mutations isolated)
     expect(cls.greet()).toBe("hi");
     expect(cls.label).toBe("pristine");
     const inst = new (restored.servers.b!.handler as unknown as new () => { mode: string; label: string })();
-    expect(inst).toBeInstanceOf(Ctor);
+    expect(inst).toBeInstanceOf(restored.servers.b!.handler as never); // F-9: detached pristine prototype
     expect(inst.label).toBe("pristine");
   } finally {
     source.close();

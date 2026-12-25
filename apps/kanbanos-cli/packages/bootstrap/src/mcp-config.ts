@@ -598,10 +598,10 @@ export function resolveEffectiveMcpConfiguration(input: {
     // F-3: evict for EVERY name (canonical fail-closed policy), not only
     // `substrate`/token-bearing survivors — a renamed URL-less remote entry
     // with no token reaches the client-defaulted 7410 target.
-    // F-1: scope survivor eviction to the substrate entry / token-stripped
-    // survivors — a legitimate custom URL-less {type:'http',headers:{...}}
-    // user server (no substrate bearer stripped, different name) is kept.
-    if (stripped !== undefined && strippedUrl === undefined && remote && (name === "substrate" || tokenStrippedNames.has(name))) {
+    // F-3: evict EVERY URL-less explicit-remote survivor regardless of
+    // name/token-stripping — a renamed {type:'http'} with no bearer at all
+    // still defaults to port 7410 in the client (7410 squatter risk).
+    if (stripped !== undefined && strippedUrl === undefined && remote) {
       delete configured[name];
     }
     } catch { delete configured[name]; } // F-7 fail-closed on throwing getters

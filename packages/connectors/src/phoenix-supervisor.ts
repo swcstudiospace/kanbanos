@@ -465,7 +465,16 @@ export class PhoenixSupervisor {
     }
     this.#binaryPath = options.binaryPath;
     // F-5: copy (and freeze) so external mutation after construction cannot bypass construction-time screening.
-    this.#binaryArgs = Object.freeze([...(options.binaryArgs ?? [])]);
+    // F-7: materialize by indexed single reads into a frozen string copy —
+    // a caller retaining/mutating the original array (or getter elements)
+    // after construction cannot change what launch screens/spawns.
+    const copiedArgs: string[] = [];
+    for (let i = 0; i < (options.binaryArgs?.length ?? 0); i += 1) {
+      const a: unknown = options.binaryArgs![i];
+      if (typeof a !== "string") throw new Error("phoenix binaryArgs must be strings; the bearer travels by env only");
+      copiedArgs.push(a);
+    }
+    this.#binaryArgs = Object.freeze(copiedArgs);
     assertBinaryArgsClean(this.#binaryArgs);
     this.#preferredPort = preferredPort;
     this.#readyTimeoutMs = options.readyTimeoutMs ?? PHOENIX_READY_TIMEOUT_MS;
@@ -845,7 +854,8 @@ export class PhoenixSupervisor {
 
   async #launchOnce(port: number, bearer: BearerHandle): Promise<LaunchOutcome> {
     const header = bearer.authorizationHeader();
-    assertBinaryArgsClean(this.#binaryArgs, header?.slice("Bearer ".length)); // F-10: re-check against the live bearer
+    assertBinaryArgsClean(this.#binaryArgs, header?.slice("Bearer ".length));
+    assertBinaryArgsClean([this.#binaryPath], header?.slice("Bearer ".length)); // F-7: full flag/fragment re-screen at launch, incl. binaryPath // F-10: re-check against the live bearer
     const generation = this.#lifecycleGeneration;
     const child = spawn(this.#binaryPath, [...this.#binaryArgs], {
       env: {

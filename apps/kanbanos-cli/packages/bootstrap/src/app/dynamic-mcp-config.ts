@@ -450,36 +450,23 @@ export async function createAppMcpConfigurationSource(input: {
         } catch { return `#id${memoRefId(val)}`; } finally { seen.delete(val); }
       };
       const revOf = (v: unknown, cacheIdentity?: object): string => {
-        // F-58/F-5: cache by the long-lived loader/caller identity passed
-        // explicitly (never a per-call snapshot copy), reusing prepare's
-        // memo entry instead of recomputing a fresh fingerprint key.
-        const memo = identityMemoKey(v, cacheIdentity);
-        if (memo !== null) {
-          // identityMemoKey returns only a hash of mcpConfigKey JSON, which
-          // drops functions/non-plain nodes: replacing a handler with a
-          // different function under the same JSON fields must change the
-          // revision, or the config-source fast path serves the stale
-          // snapshot indefinitely (defeating prepare's hasNonPlain bypass).
-          if (containsNonPlain(v)) return createHash("sha256").update(`${memo}|${nonPlainFp(v)}`).digest("hex");
-          return memo;
+        // F-6: single-read snapshot FIRST (same snapshot prepare uses) —
+        // never fingerprint/key the original caller maps: a throwing
+        // fingerprint falling through to mcpConfigKey(v)/containsNonPlain(v)
+        // would re-walk getters a second time (TOCTOU) and could report a
+        // revision not matching the snapshot prepare computed.
+        let snap: { value: unknown; nonPlain: boolean };
+        try { snap = snapshotCallerInput(v); } catch {
+          if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}`).digest("hex");
+          return createHash("sha256").update(`unkeyable|${String(v)}`).digest("hex");
         }
-        // F-3: stable per-identity revision for unkeyable objects — a fresh
-        // random hash per call can never take the fast path and re-runs full
-        // prepare on every read. Identity-keyed: replacing the map changes
-        // the revision; prepare's own memo bypass handles non-plain content.
+        if (snap.nonPlain) return createHash("sha256").update(`nonplain|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${nonPlainFp(snap.value)}`).digest("hex");
+        const memo = identityMemoKey(snap.value, cacheIdentity ?? (v !== null && typeof v === "object" ? v : undefined));
+        if (memo !== null) return memo;
         if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}`).digest("hex");
         let key = "";
-        try { key = mcpConfigKey(v); } catch { return createHash("sha256").update(`unkeyable|${String(v)}`).digest("hex"); }
-        let ids = "";
-        if (v !== null && typeof v === "object") {
-          const rec = v as Record<string, unknown>;
-          const servers = (rec["servers"] as Record<string, unknown> | undefined) ?? rec;
-          if (servers !== null && typeof servers === "object") ids = Object.entries(servers).map(([n, e]) => `${n}#${e !== null && typeof e === "object" ? memoRefId(e as object) : String(e)}`).join(",");
-        }
-        const deep = containsNonPlain(v) ? `nonplain|${ids}` : "";
-        // F-3: hash before retaining in the long-lived revision string —
-        // mcpConfigKey/fingerprint/ids may embed a literal bearer value.
-        return createHash("sha256").update(`${key}|${ids}|${deep}`).digest("hex");
+        try { key = mcpConfigKey(snap.value); } catch { return createHash("sha256").update(`unkeyable|${String(snap.value)}`).digest("hex"); }
+        return createHash("sha256").update(key).digest("hex");
       };
       return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), envParts.toSorted(), revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers), enabled ?? null, revOf(servers, servers), revOf(pluginServers, pluginServers)]); // F-7: hashed token values only; F-3/F-5: loader-owned maps by their own identity
     },

@@ -349,10 +349,11 @@ export function isBuiltInSubstrateMcpEntry(
   if (urls.length > 0) {
     if (urls.some(urlTargetsBuiltIn7410)) return true;
     if (transport === "stdio") return false;
-    // F-4: a distinct non-7410 URL bearing the substrate token is still a
-    // token-bearing substrate entry — callers using this predicate alone
-    // (removeSubstrateMcpEntry) must evict it, not hand it to the client.
-    return safeBearer();
+    // F-4: a supplied distinct non-7410 URL proves a distinct target even
+    // when it bears a SUBSTRATE_TOKEN-referencing header — resolveEffective
+    // scrubs the bearer and keeps the entry, so config-level removal must
+    // agree (keep), not delete a legitimate distinct-port user server.
+    return false;
   }
   if (transport === "stdio") return false;
   if (safeBearer()) return true;
