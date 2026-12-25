@@ -42,6 +42,11 @@ const delegated = process.argv.slice(2);
     console.error(`FAIL auto-update-source-security-smoke: duplicate/conflicting delegated platform flag(s) ${delegated.join(" ")}`);
     process.exit(1);
   }
+  // F-16 (this round): early platform guard for standalone legs — fail
+  // loud here with the platform cause instead of delegating and failing
+  // indirectly off-platform (e.g. missing AppImageUpdater construction).
+  if (delegated.includes("--appimage") && process.platform !== "linux") { console.error(`FAIL auto-update-source-security-smoke (--appimage): requires linux host, got ${process.platform} — no AppImage evidence`); process.exit(1); }
+  if (delegated.includes("--nsis") && process.platform !== "win32") { console.error(`FAIL auto-update-source-security-smoke (--nsis): requires win32 host, got ${process.platform} — no NSIS evidence`); process.exit(1); }
   const r = spawnSync(process.execPath, [resolve(import.meta.dirname, "auto-update-source-security-behavioral-smoke.mjs"), ...delegated], { stdio: "inherit" });
   if (r.error) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation failed to start: ${r.error.message}`); process.exit(1); }
   if (r.signal) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation terminated by signal ${r.signal}`); process.exit(1); }

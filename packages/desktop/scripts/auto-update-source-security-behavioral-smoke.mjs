@@ -121,6 +121,11 @@ if (process.argv.includes("--nsis-if-windows") && process.platform !== "win32") 
 // F-14/F-15 (this round): electron-updater exports AppImageUpdater only on
 // Linux, so the chained gate's AppImage leg must SKIP off-Linux instead of
 // crashing before the win32 NSIS leg; standalone --appimage stays fail-loud.
+// F-16 (this round): standalone --appimage/--nsis fail loud early
+// off-platform with the platform cause, instead of failing indirectly
+// later (e.g. missing AppImageUpdater construction in the fixture).
+if (process.argv.includes("--appimage") && process.platform !== "linux") { console.error(`FAIL auto-update-source-security-behavioral-smoke (--appimage): requires linux host, got ${process.platform} — no AppImage evidence`); process.exit(1); }
+if (process.argv.includes("--nsis") && process.platform !== "win32") { console.error(`FAIL auto-update-source-security-behavioral-smoke (--nsis): requires win32 host, got ${process.platform} — no NSIS evidence`); process.exit(1); }
 if (process.argv.includes("--appimage-if-linux") && process.platform !== "linux") {
   // F-13: conditional flag semantics — SKIP loudly (exit 0, no AppImage
   // evidence) off Linux instead of failing a chained headline gate.

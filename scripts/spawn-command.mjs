@@ -170,21 +170,9 @@ const hasWindowsShellExpansion = (value) => {
       // inner (%20a%, %20<space>% from ['%20','%'], a%20b%20c) expands %2
       // on the .cmd-shim batch path, so every digit-start pair rejects
       // per-arg and on the joined line. Lone unpaired %20 still passes.
-      // F-15 (review): two %HH URL escapes pairing across/within args
-      // (https://x/%20a + https://x/%20b, a%20b%20c) are legitimate and
-      // previously worked — pass when BOTH delimiters open a %HH escape
-      // (inner starts with two hex digits and the closer is followed by
-      // a hex digit) and the inner is not an all-digit positional pair.
-      // %20a% (% closer at end), %200% and digit-start pairs whose closer
-      // opens no %HH still reject below.
-      if (
-        inner !== "" &&
-        /^[0-9][0-9A-Fa-f]/.test(inner) &&
-        /[0-9A-Fa-f]/.test(value[close + 1] ?? "") &&
-        !/^[0-9]+$/.test(inner)
-      ) {
-        continue;
-      }
+      // F-15 (review round-4): no %HH carve-out — paired digit-start
+      // forms (%20evil%20, a%20b%20c) expand %2 on the .cmd batch-shim
+      // path, so every digit-start pair rejects. Lone unpaired %20 passes.
       if (inner !== "" && /^[0-9]/.test(inner)) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
@@ -2067,6 +2055,10 @@ export function runCommand(command, args, options = {}) {
     allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
     allowEnvExpansionChars: _allowEnvExpansionChars,
   }, [command, ...(Array.isArray(args) ? args : [])]);
+  // F-14 (this round): a vetted-csc token on POSIX is never validated by
+  // the Windows resolver below — refuse it instead of silently stripping
+  // it and spawning without vetting (forged or genuine alike).
+  if (_vettedCscToken !== undefined && process.platform !== "win32") throw new Error(`refusing vetted csc token on non-Windows platform: ${command}`);
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-5 (round-2): Windows quoting rules (cmd.exe %/! expansion, trailing
   // backslash) must never apply on POSIX, where a shell is not in play and
@@ -2120,10 +2112,13 @@ export function runCommand(command, args, options = {}) {
   delete spawnOptions.__vettedCscToken;
   delete spawnOptions.resolveRealPath;
   delete spawnOptions.__trailingDotNormalized;
+  // F-13 (this round): caller stdio wins (legacy contract — bundle
+  // callers pass explicit stdio); default is only a fallback. Resolved
+  // shell stays authoritative after the spread.
   const result = spawnSync(spawnCommand, spawnArgs, {
+    stdio: "inherit",
     ...spawnOptions,
     ...shellOptions,
-    stdio: "inherit",
   });
 
   // F-12: restore previous contract — a spawn/timeout/maxBuffer error is
@@ -2159,6 +2154,8 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     allowWindowsEnvExpansion: _allowWindowsEnvExpansion,
     allowEnvExpansionChars: _allowEnvExpansionChars,
   }, [command, ...(Array.isArray(args) ? args : [])]);
+  // F-14 (this round): see runCommand — refuse vetted-csc token on POSIX.
+  if (_vettedCscToken2 !== undefined && process.platform !== "win32") throw new Error(`refusing vetted csc token on non-Windows platform: ${command}`);
   const runtimeOptions = resolveSpawnRuntimeOptions(command);
   // F-31: see runCommand — all win32 commands go through the resolver.
   const windowsShell = process.platform === "win32";
@@ -2198,10 +2195,12 @@ export function runCommandAndReadStdout(command, args, options = {}) {
   delete spawnOptions.__vettedCscToken;
   delete spawnOptions.resolveRealPath;
   delete spawnOptions.__trailingDotNormalized;
+  // F-13 (this round): caller encoding wins (legacy contract); default
+  // utf8 is only a fallback. Resolved shell stays authoritative.
   const result = spawnSync(spawnCommand, spawnArgs, {
+    encoding: "utf8",
     ...spawnOptions,
     ...shellOptions,
-    encoding: "utf8",
   });
 
   // F-12: raw spawn error passthrough (see runCommand).

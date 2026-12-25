@@ -105,9 +105,9 @@ describe("Windows shell command quoting", () => {
     // A %20 opener paired with a non-encoding closer still rejects, as
     // does the all-digit %200%.
     expect(() => quoteArgsForWindowsShell(["%20a%"])).toThrow();
-    // F-14 (review): two %HH escapes (%20 + "evil" + %20) pass under the
-    // same carve-out as a%20b%20c below — both delimiters open a %HH escape.
-    expect(quoteArgsForWindowsShell(["%20evil%20"])).toEqual(["%20evil%20"]); // F-19/F-14
+    // F-15 (this round): paired digit-start %HH forms (%20evil%20)
+    // reject — %2 expands on the .cmd batch-shim path; lone %20 passes.
+    expect(() => quoteArgsForWindowsShell(["%20evil%20"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%200%"])).toThrow();
     // F-13 (review): ONE contract — quoteArgsForWindowsShell runs the same
     // joined-line check as assertNoJoinedWindowsShellExpansion, so '%12 %'
@@ -207,12 +207,9 @@ describe("Windows shell command quoting", () => {
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
     // F-15: %20 URL escapes pass per-arg and on the joined line.
     expect(quoteArgsForWindowsShell(["https://x/%20a"])).toEqual(["https://x/%20a"]);
-    // F-15 (review): two %20 URL escapes (per-arg and joined) are
-    // legitimate %HH encodings, not a %VAR% expansion — they pass.
-    expect(quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toEqual([
-      "https://x/%20a",
-      "https://x/%20b",
-    ]);
+    // F-15 (this round): two %20 escapes pair on the joined line and
+    // reject (%2 expands on .cmd shim path); each alone passes above.
+    expect(() => quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toThrow();
     // F-13 (review): %0 batch script-name positional forms reject.
     for (const bad of ["%0", "%0foo%", "%0%"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
@@ -1525,6 +1522,16 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
       "shell-preserved",
     );
   });
+
+  it("F-13/F-14 (this round): caller stdio/encoding win; vetted-csc token refused on POSIX", () => {
+    if (process.platform === "win32") return;
+    const script = "process.stdout.write('hi')";
+    expect(runCommandAndReadStdout(process.execPath, ["-e", script], { encoding: "hex" } as never)).toBe("6869");
+    expect(runCommandAndReadStdout(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] } as never)).toBe("hi");
+    expect(String(runCommand(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "pipe"] } as never).stdout)).toBe("hi");
+    expect(() => runCommand(process.execPath, ["-e", script], { __vettedCscToken: {} } as never)).toThrow(/vetted csc token on non-Windows/);
+    expect(() => runCommandAndReadStdout(process.execPath, ["-e", script], { __vettedCscToken: {} } as never)).toThrow(/vetted csc token on non-Windows/);
+  });
 });
 
 describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", () => {
@@ -1785,9 +1792,9 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
 
   it("F-11/F-12/F-21: legitimate percents pass, direct %VAR% command refuses, broad Program Files trees untrusted", () => {
     expect(quoteArgsForWindowsShell(["100%%5"])).toEqual(["100%%5"]);
-    // F-15 (review): two %HH escapes in one arg (a%20b%20c) pass; a %HH
-    // opener paired with a non-encoding closer (%20a%) still rejects.
-    expect(quoteArgsForWindowsShell(["a%20b%20c"])).toEqual(["a%20b%20c"]);
+    // F-15 (this round): paired %HH escapes in one arg (a%20b%20c)
+    // reject — no %HH carve-out; lone %20 passes below.
+    expect(() => quoteArgsForWindowsShell(["a%20b%20c"])).toThrow();
     // F-21: joined digit-start pairs reject (%2 expands on .cmd-shim batch path); lone %20 passes.
     expect(() => quoteArgsForWindowsShell(["%20", "x%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%2", "0%"])).toThrow();
