@@ -47,6 +47,20 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toContain("function_call_output");
   });
 
+  it("openai-responses: blanks thinking/reasoning parts on tools-enabled turns (F-32)", () => {
+    const raw = JSON.stringify({
+      tools: [{ type: "function", name: "f" }],
+      input: [
+        { role: "assistant", content: [{ type: "thinking", thinking: POISON, text: POISON }, { type: "reasoning", reasoning: POISON, reasoning_content: POISON }] },
+        { type: "function_call_output", call_id: "c1", output: "ok" },
+      ],
+    });
+    const stripped = stripAzureAssistantTextForToolsEnabled(raw);
+    expect(stripped).toBeDefined();
+    expect(stripped).not.toContain(POISON);
+    expect(stripped).toContain("function_call_output");
+  });
+
   it("openai-responses: blanks annotations on assistant parts when blanking text (F-33)", () => {
     const raw = JSON.stringify({
       tools: [{ type: "function", name: "f" }],

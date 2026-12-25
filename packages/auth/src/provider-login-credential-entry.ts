@@ -466,9 +466,10 @@ export async function credentialEntryResultAsync(
  * contract for every provider credentialEntryResultSync handles:
  * non-vertex callers get the result synchronously (the returned Promise
  * additionally carries credential/apiKey fields), so existing
- * non-awaiting callers keep working. Validation failures never throw
- * synchronously — they return a rejected Promise, as the
- * Promise<CredentialEntryResult> signature promises. Only google-vertex
+ * non-awaiting callers keep working. Validation failures throw
+ * synchronously for non-vertex providers (the pre-PR contract): sync
+ * callers expecting a throw must not get a rejected Promise instead.
+ * Only google-vertex
  * (async ADC fs validation) returns a bare Promise with no synchronous
  * fields — hence Partial<...> here; its callers must await
  * (credentialEntryResultAsync). New callers should prefer
@@ -484,14 +485,11 @@ export function credentialEntryResult(
   // fields to the returned Promise, so existing non-awaiting callers that
   // read .credential/.apiKey directly keep working, while awaiting
   // callers still receive the same Promise<CredentialEntryResult>.
-  // F-32: wrap the sync call so validation failures surface as a rejected
-  // Promise instead of throwing synchronously past .catch()/.rejects callers.
-  try {
-    const result = credentialEntryResultSync(flow, nowMs);
-    return Object.assign(Promise.resolve(result), result);
-  } catch (error) {
-    return Promise.reject(error);
-  }
+  // F-35: validation failures throw synchronously (pre-PR contract)
+  // instead of returning a rejected Promise that sync callers never
+  // await (unhandled rejection) and then crash reading .credential.
+  const result = credentialEntryResultSync(flow, nowMs);
+  return Object.assign(Promise.resolve(result), result);
 }
 
 /** Engine session record for a credential-entry login (structural SessionBase fields + flow). */

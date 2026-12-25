@@ -1456,6 +1456,11 @@ export function createBedrockConverseFetch(
                 }
               } else if (frame.eventType === "contentBlockDelta") {
                 const delta = frame.payload["delta"];
+                // F-34: a payload-level toolUse marker must be refused
+                // even on a delta-less frame, before the delta guard skips it.
+                if (hasToolUseMarker(frame.payload) && !toolsDisabled) {
+                  throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
+                }
                 if (typeof delta !== "object" || delta === null) continue;
                 const record = delta as Record<string, unknown>;
                 if ((hasToolUseMarker(record) || hasToolUseMarker(frame.payload)) && !toolsDisabled) {
@@ -1502,6 +1507,11 @@ export function createBedrockConverseFetch(
         }
       } else if (frame.eventType === "contentBlockDelta") {
         const delta = frame.payload["delta"];
+        // F-34: a payload-level toolUse marker must be refused even on a
+        // delta-less frame, before the delta guard skips it.
+        if (hasToolUseMarker(frame.payload) && !toolsDisabled) {
+          throw new Error("Amazon Bedrock toolUse frames are unauthenticated (event-stream CRC32 is unkeyed) and are refused; refusing to translate them into locally executed tool_calls");
+        }
         if (typeof delta !== "object" || delta === null) continue;
         const record = delta as Record<string, unknown>;
         if ((hasToolUseMarker(record) || hasToolUseMarker(frame.payload)) && !toolsDisabled) {

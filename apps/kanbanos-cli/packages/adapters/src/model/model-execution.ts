@@ -872,9 +872,10 @@ function ollamaBodyIsToolsEnabled(text: string): boolean {
 
 async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: RequestInit): Promise<boolean> {
   // Fail closed (like the Bedrock/Kiro readFetchRequestText helpers): an
-  // unreadable or unsupported body shape (FormData, ReadableStream, any read
-  // error) is treated as tools-enabled so the caller refuses to send it to
-  // the unauthenticated loopback origin, never silently allowed through.
+  // unreadable or unsupported body shape (FormData, any read error) is
+  // treated as tools-enabled so the caller refuses to send it to the
+  // unauthenticated loopback origin, never silently allowed through.
+  // ReadableStream bodies are inspected bounded (F-33), not refused unread.
   try {
     const body = init?.body;
     if (body !== undefined && body !== null) {
@@ -885,6 +886,9 @@ async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: Requ
       if (body instanceof ArrayBuffer) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(body));
       if (ArrayBuffer.isView(body)) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)));
       if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) return true; if (typeof body.stream === "function") return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(body.stream() as ReadableStream<Uint8Array>)); const t = await body.text(); return new TextEncoder().encode(t).length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(t); }
+      // F-33: inspect ReadableStream bodies bounded like every other
+      // shape instead of refusing every stream-bodied request unread.
+      if (body instanceof ReadableStream) return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(body));
       return true;
     }
     if (input instanceof Request) {
@@ -1700,7 +1704,20 @@ export function createOllamaChatFetch(
     // Text accepted from a loopback turn is not replayed verbatim into
     // later tools-enabled credentialed turns: cloud/Azure sends strip
     // prior assistant text (see strippedBody below / azure-openai-fetch).
-    if (isKeylessLoopback && (await ollamaRequestIsToolsEnabled(input, init))) {
+    // F-33: a keyless init ReadableStream body is read once (bounded)
+    // and inspected instead of refused unread; captured text is
+    // replayed below so consuming it does not empty the forwarded body.
+    let keylessStreamBodyText: string | undefined;
+    let keylessToolsEnabled = false;
+    if (isKeylessLoopback) {
+      if (init?.body instanceof ReadableStream) {
+        try { keylessStreamBodyText = await readBoundedRequestStreamText(init.body); keylessToolsEnabled = ollamaBodyIsToolsEnabled(keylessStreamBodyText); }
+        catch { keylessToolsEnabled = true; }
+      } else {
+        keylessToolsEnabled = await ollamaRequestIsToolsEnabled(input, init);
+      }
+    }
+    if (keylessToolsEnabled) {
       throw new Error("Ollama keyless loopback origin is unauthenticated (origin-string pin only, no TLS/process peer authentication); refusing to send a tools-enabled request to it — use credentialed https://ollama.com for tool turns");
     }
     let strippedBody: string | undefined;
@@ -1722,6 +1739,7 @@ export function createOllamaChatFetch(
     const ollamaRequestStreamBody =
       init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
     if (strippedBody === undefined && (init?.body instanceof ReadableStream || ollamaRequestStreamBody)) strippedBody = cloudRawBody;
+    if (strippedBody === undefined && keylessStreamBodyText !== undefined) strippedBody = keylessStreamBodyText;
     // redirect:"error" 同 Azure/Bedrock/Kiro/Vertex shim：host 校验挡不住可信端点
     // 返回 307/308（或该路径上的 MITM/代理）时 underlying 跟随重定向并把
     // POST body（prompt+history）重发到重定向目标——fetch 对 Authorization 的
