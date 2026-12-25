@@ -775,6 +775,35 @@ it("F-36: restored class/non-class handlers stay instanceof the original constru
   }
 });
 
+it("F-4: prop added to Base.prototype after cloning is sealed from pristine-restored class instances", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-handler-proto-seal-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  class Handler { mode = "pristine"; greet() { return "hi"; } }
+  const memoized = { enabled: true, servers: { a: { type: "stdio", command: "node", handler: Handler } as never } };
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config], userConfigPath: config, pluginStorageRoot: join(root, "plugins"), pluginRoots: [], workingDirectory: root,
+    prepare: () => memoized as never,
+  });
+  try {
+    source.getSnapshot();
+    (Handler.prototype as unknown as Record<string, string>).addedLater = "leaked";
+    (memoized.servers as unknown as Record<string, unknown>).extra = { type: "stdio", command: "x" };
+    const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: never }> };
+    const cls = new (restored.servers.a!.handler as unknown as new () => { greet(): string; addedLater?: string });
+    expect(cls).toBeInstanceOf(restored.servers.a!.handler as never);
+    expect(cls).toBeInstanceOf(Handler);
+    expect(cls.greet()).toBe("hi");
+    expect(cls.addedLater).toBeUndefined();
+    expect("addedLater" in cls).toBe(false);
+    expect(typeof cls.toString).toBe("function");
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-37: Map/Set custom-prop mutation restores pristine (prepareRevision fast path)", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-mapset-fingerprint-"));
   const config = join(root, "config.json");

@@ -95,16 +95,19 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         // `instanceof Base` holds. Without it, a prop added to Base.prototype
         // after cloning leaks into every pristine-restored instance.
         try {
+          // Class `prototype` is non-writable/non-configurable, so wrapper.prototype cannot be reassigned to the sealed proxy. Instead reparent the shadowed liveProto onto a sealing proxy over the Base chain: lookups falling through liveProto hit the proxy [[Get]], which exposes only clone-time chain keys (plus Object.prototype), while getPrototypeOf still reports baseProto so `instanceof Base` holds.
           const liveProto = wrapper["prototype"] as object;
           const snapshotKeys = new Set<PropertyKey>(Reflect.ownKeys(liveProto));
-          const sealedProto = new Proxy(liveProto, {
-            get(t, k, r) { return snapshotKeys.has(k) ? Reflect.get(t, k, r) : undefined; },
-            has(_t, k) { return snapshotKeys.has(k); },
+          for (let p: object | null = baseProto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Reflect.ownKeys(p)) snapshotKeys.add(k);
+          const objectKeys = new Set<PropertyKey>(Reflect.ownKeys(Object.prototype));
+          const sealedChain = new Proxy(baseProto, {
+            get(t, k, r) { if (snapshotKeys.has(k)) return Reflect.get(t, k, r); if (objectKeys.has(k)) return Reflect.get(Object.prototype, k as string, r); return undefined; },
+            has(_t, k) { return snapshotKeys.has(k) || objectKeys.has(k); },
             ownKeys(t) { return [...snapshotKeys].filter((k) => Reflect.getOwnPropertyDescriptor(t, k) !== undefined); },
-            getOwnPropertyDescriptor(t, k) { return snapshotKeys.has(k) ? Reflect.getOwnPropertyDescriptor(t, k) : undefined; },
+            getOwnPropertyDescriptor(t, k) { if (snapshotKeys.has(k)) return Reflect.getOwnPropertyDescriptor(t, k); if (objectKeys.has(k)) return Reflect.getOwnPropertyDescriptor(Object.prototype, k); return undefined; },
             getPrototypeOf(_t) { return baseProto; },
           });
-          (wrapper as Record<string, unknown>)["prototype"] = sealedProto;
+          Object.setPrototypeOf(liveProto, sealedChain);
         } catch { /* keep Base prototype */ }
         // F-4/F-6: do NOT sever wrapper.prototype to Object.prototype — that
         // broke `instanceof Base` and grandparent prototype methods for
@@ -400,12 +403,19 @@ function stableSnapshotClone<T>(value: T): T {
     seen.add(v);
     try {
       const ownVals: unknown[] = [];
+      const isBuiltinNode = v instanceof Date || v instanceof RegExp || v instanceof Map || v instanceof Set || v instanceof ArrayBuffer || ArrayBuffer.isView(v) || v instanceof URL || v instanceof URLSearchParams;
+      const isView = ArrayBuffer.isView(v);
       for (const k of Reflect.ownKeys(v)) {
         if (typeof k === "symbol") return true; // F-2: structuredClone drops symbol-keyed own props — route to the fallback clone that preserves them
         const d = Object.getOwnPropertyDescriptor(v, k);
         if (d !== undefined && !("value" in d)) return true;
-        if (d !== undefined && !d.enumerable && k !== "length" && !ArrayBuffer.isView(v)) return true; // F-2: structuredClone drops non-enumerable own props (array length/typed-array internals stay faithful)
+        if (d !== undefined && !d.enumerable && k !== "length" && !isView) return true; // F-2: structuredClone drops non-enumerable own props (array length/typed-array internals stay faithful)
         if (Array.isArray(v) && k !== "length" && !/^(0|[1-9]\d*)$/.test(k)) return true; // F-2: extra own props on arrays are dropped by structuredClone
+        // Enumerable expandos on builtins (Map.mode, Date/URL/typed-array props) are dropped by structuredClone — route to fallback which copies own keys.
+        if (isBuiltinNode) {
+          const intrinsic = (v instanceof RegExp && k === "lastIndex") || (isView && k === "length") || (isView && typeof k === "string" && /^(0|[1-9]\d*)$/.test(k) && Number(k) < (v as { length?: number }).length!);
+          if (!intrinsic) return true;
+        }
         if (d !== undefined) ownVals.push(d.value);
       }
       if (v instanceof Map) { for (const [mk, mv] of v) ownVals.push(mk, mv); }

@@ -365,11 +365,12 @@ export function resolveEffectiveMcpConfiguration(input: {
   // in a header is a real long-lived secret even when a host env supplies a
   // different token, so scrubbing unions both token values/aliases (removal
   // above stays authoritative-channel only).
-  // F-1: authoritative channel only — a supplied substrateEnv withdraws any
-  // ambient process.env token/alias (host rotation/omission must retire it);
-  // process.env governs only when no env is supplied (substrateEnvMap then IS it).
-  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
-  const substrateAliasNames = [...new Set(Object.entries(substrateEnvMap).filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k))];
+  // Scrub unions BOTH channels (host env + process.env): a literal process.env
+  // token is a real secret even when a host env supplies a rotated token, so
+  // it must be scrubbed alongside the host token (removal above stays
+  // authoritative-channel only).
+  const substrateTokenValues = [...new Set([input.substrateToken, substrateEnvMap["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
+  const substrateAliasNames = [...new Set([...Object.entries(substrateEnvMap), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && substrateTokenValues.includes(v)).map(([k]) => k))];
   // F-10: encoded forms of the token (base64/base64url/hex/url-encoded) count
   // as references; alias names count only as $NAME/${NAME} expansions or
   // whole-identifier words of reasonable length (never bare substrings, so a
