@@ -354,8 +354,8 @@ export async function createAppMcpConfigurationSource(input: {
       // which unions the authoritative channel with process.env token
       // values and alias names — a process-env alias rotation must not
       // serve the cached snapshot retaining a `${ALIAS}` header.
-      const substrateTokenValues = [...new Set([substrateEnvMap["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
-      const substrateAliasNames = [...new Set([...Object.entries(substrateEnvMap)]
+      const substrateTokenValues = [...new Set([substrateEnvMap["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
+      const substrateAliasNames = [...new Set([...Object.entries(substrateEnvMap), ...Object.entries(process.env)]
         .filter(([, v]) => v !== undefined && substrateTokenValues.includes(v))
         .map(([k]) => k))].toSorted();
       // F-7: hash credential values — the raw key is retained long-lived in
@@ -455,9 +455,9 @@ export async function createAppMcpConfigurationSource(input: {
       // revision or config-source's fast path serves the stale snapshot.
       const hostEnv = options.env ?? process.env;
       const substrateTokenArg = hostEnv["SUBSTRATE_TOKEN"]; // explicit substrateToken passed to resolveEffectiveMcpConfiguration by prepare — mirror its alias derivation even when env token values are otherwise empty
-      const tokenValues = [...new Set([substrateTokenArg, hostEnv["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
+      const tokenValues = [...new Set([substrateTokenArg, hostEnv["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
       const aliasTokenValues = [...new Set([...tokenValues, ...(substrateTokenArg ? [substrateTokenArg] : [])])];
-      const aliasNames = [...new Set([...Object.entries(hostEnv)].filter(([, v]) => v !== undefined && aliasTokenValues.includes(v)).map(([k]) => k))].toSorted();
+      const aliasNames = [...new Set([...Object.entries(hostEnv), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && aliasTokenValues.includes(v)).map(([k]) => k))].toSorted();
       let nonPlainFpBudget = 8192; // bound revision fingerprinting per prepareRevision call (shared-function DAGs must not re-walk exponentially)
       const nonPlainFpBudgetError = new Error("nonPlainFp budget exceeded"); // F-2: thrown (propagated past inner catches) -> fail-closed unique revision, never a constant "#budget" that collides beyond the cutoff
       let nonPlainFpBudgetSerial = 0;

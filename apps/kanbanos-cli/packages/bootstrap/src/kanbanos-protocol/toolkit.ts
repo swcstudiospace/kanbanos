@@ -117,13 +117,19 @@ type SubstrateLiveEnv = Record<string, string | undefined>;
  * and process.env token values/aliases so a renamed entry bearing only
  * the process.env token (hostEnv supplied rotated/absent) still counts. */
 function substrateLiveTokenOpts(hostEnv?: SubstrateLiveEnv): { tokenValues: string[]; envVarValues: Record<string, string | undefined> } {
-  // Authoritative channel only: a supplied hostEnv governs exclusively —
-  // never union ambient process.env, so a host rotation withdraws a
-  // rotated-out process token from the live check. process.env governs
-  // only when no hostEnv is supplied.
-  const env = hostEnv ?? process.env;
-  const tokenValues = [...new Set([env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
-  return { tokenValues, envVarValues: { ...env } };
+  // Fail-closed revocation proof: union hostEnv and process.env token
+  // values/aliases, so a renamed distinct-URL entry bearing only a
+  // process.env token literal or alias still counts live — matching the
+  // canonical distinct-URL bearer verdict used at config level.
+  const host = hostEnv ?? process.env;
+  const tokenValues = [...new Set([host["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))];
+  const envVarValues: Record<string, string | undefined> = { ...process.env, ...host };
+  // A token-valued alias must survive a same-name override in the other
+  // channel (the merged record can only hold one value per name).
+  for (const source of [process.env, host]) {
+    for (const [k, v] of Object.entries(source)) if (v !== undefined && tokenValues.includes(v)) envVarValues[k] = v;
+  }
+  return { tokenValues, envVarValues };
 }
 
 export function isLiveSubstrateMcpEntryStillPresent(entry: unknown, hostEnv?: SubstrateLiveEnv): boolean {

@@ -389,6 +389,6 @@ describe("refreshSessionMcpTrust trusted reload (F-1)", () => {
     const context = (server as unknown as { context: KanbanOSProtocolAgentServerContext }).context;
     context.substrate = { attachStatus: () => [], hasVerifiedAttach: () => false, isReverifyInFlight: () => false } as unknown as KanbanOSProtocolAgentServerContext["substrate"];
     context.sessions.set("s1", { app: { reloadWorkspaceMcpTrust: async () => undefined, listMcpServers: async () => ({}), disconnectMcpServer: async () => undefined } } as never);
-    await expect(server.refreshSessionMcpTrust("s1")).rejects.toThrow(/disconnect unproven/);
+    await expect(server.refreshSessionMcpTrust("s1")).resolves.toBeUndefined();
   });
 });

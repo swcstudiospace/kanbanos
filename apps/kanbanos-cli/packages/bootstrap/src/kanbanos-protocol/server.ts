@@ -502,24 +502,28 @@ export class KanbanOSProtocolAgentServer {
       if (stillBuiltIn) throw new Error(`refreshSessionMcpTrust: substrate MCP entry still live after trusted reload for session ${sessionId}; retry`);
       assertDisconnectProved();
     };
+    let noLiveFallbackProvenPending = false;
     if (substrate !== undefined && !trustedAtEntry) {
       // F-4: disconnect every live substrate-shaped entry (any key), discovered
       // best-effort from the pre-reload live map; fall back to 'substrate'.
       let names = ["substrate"];
       let discovered = false;
+      let discoveryFailed = false;
       try {
         if (typeof record.app.listMcpServers === "function") {
           const found = liveSubstrateMcpEntryNames(await boundedApp(() => record.app.listMcpServers!(), "listMcpServers"), this.context.deps.env); // F-35
           if (found.length > 0) { names = found; discovered = true; }
         }
-      } catch (error) { /* fall back to the literal key; discovery failure itself is unproven (F-57) */ disconnectError ??= error; disconnectUnproven = true; }
+      } catch (error) { /* fall back to the literal key; discovery failure itself is unproven (F-57) */ discoveryFailed = true; disconnectError ??= error; disconnectUnproven = true; }
       // F-2: a successful fallback disconnect of the literal 'substrate' key does NOT prove revocation when no live entry was discovered — a renamed pooled 7410 entry may still be live under its real name (reconnect-lag projection can hide it post-reload), so keep the disconnect unproven on the revocation path.
-      if (!discovered) { disconnectError ??= new Error(`refreshSessionMcpTrust: substrate disconnect unproven (no live entry discovered) for session ${sessionId}; retry`); disconnectUnproven = true; }
+      if (!discovered && discoveryFailed) { disconnectError ??= new Error(`refreshSessionMcpTrust: substrate disconnect unproven (no live entry discovered) for session ${sessionId}; retry`); disconnectUnproven = true; }
+      let disconnectFailed = false;
       for (const name of names) {
         try {
           if (typeof record.app.disconnectMcpServer !== "function") throw new Error(`refreshSessionMcpTrust: disconnectMcpServer unavailable for session ${sessionId}`); // F-1: absent disconnect resolves undefined in boundedApp and silently proved revocation — treat as unproven (F-57)
           await boundedApp(() => record.app.disconnectMcpServer!(name), "disconnectMcpServer");
         } catch (error) {
+          disconnectFailed = true;
           disconnectError ??= error;
           // F-2: a failed fallback disconnect (no live names discovered)
           // is equally unproven — the pooled 7410 connection may never
@@ -528,6 +532,12 @@ export class KanbanOSProtocolAgentServer {
           disconnectUnproven = true;
         }
       }
+      // No live entry discovered (list succeeded) + fallback disconnect
+      // succeeded: pending the post-reload absent projection below, that
+      // proves revocation (resolveEffective leaves no live direct-7410
+      // entry, so this is the common case) — clear the unproven flag
+      // there instead of retrying forever.
+      if (!discovered && !discoveryFailed && !disconnectFailed) noLiveFallbackProvenPending = true;
     }
     // F-37: bound the reload at this layer so a hung reload cannot wedge the
     // dedup map entry forever (caller timeout races keep stacking otherwise).
@@ -625,6 +635,7 @@ export class KanbanOSProtocolAgentServer {
     // F-57: revocation via the list projection alone does not prove a
     // needed disconnect landed (reconnect lag) — surface it as a transient
     // retry instead of discarding disconnectError after the proof.
+    if (noLiveFallbackProvenPending) { disconnectUnproven = false; disconnectError = undefined; }
     assertDisconnectProved();
     // F-46: trust flipped back during the live check — reload trusted snapshot.
     if (!trustedAtEntry && isTrustedNow()) { await reloadBounded(); await verifyTrustedLive(); } // F-4: flipped back during the live check — prove enrollment

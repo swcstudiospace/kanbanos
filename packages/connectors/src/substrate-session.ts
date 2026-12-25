@@ -395,7 +395,14 @@ const defaultProbe: SubstrateProbe = async (url, timeoutMs, token, serverKeyFing
       verifyAttestation(response.headers, nonce, expectedEndpointOf(parsed), serverKeyFingerprint);
     if (!attested) return { reachable: false, unverified: true }; // F-5: a responder answered but attestation failed/absent (no pin, bad/missing signature or endpoint) — §7 server-unverified, not unreachable/offline. Unreachable/refused/timed-out before any response still throws to the catch below (reachable=false, unverified unset).
     return (response.status >= 200 && response.status < 300) || response.status === 401;
-  } catch {
+  } catch (error) {
+    // Absent fingerprint is server-unverified regardless of reachability;
+    // offline is only for refused/timed-out with a fingerprint provisioned.
+    // Other round-trip failures (oversized, socket mismatch) keep the
+    // unverified distinction instead of collapsing to bare offline.
+    const kind = (error as { substrateFailureKind?: unknown } | null)?.substrateFailureKind;
+    if (!serverKeyFingerprint?.trim()) return { reachable: false, unverified: true };
+    if (error instanceof SubstrateUnverifiedResponderError && kind !== "timeout") return { reachable: false, unverified: true };
     return false;
   } finally {
     agent?.destroy();
@@ -453,10 +460,17 @@ function substrateHttpRoundTrip(
     let settled = false;
     let socket: Socket | undefined;
     let sent = false;
-    const fail = (error: unknown) => {
+    const fail = (error: unknown, kind?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      // Tag whether transmission had begun (headers/body written in send())
+      // so callers can apply the spec boundary: pre-transmission failures
+      // are attestation failures, only post-transmission ones are transport.
+      if (error !== null && (typeof error === "object" || typeof error === "function")) {
+        try { Object.defineProperty(error, "substrateTransmissionBegun", { value: sent, configurable: true }); } catch { /* ignore */ }
+        if (kind !== undefined) { try { Object.defineProperty(error, "substrateFailureKind", { value: kind, configurable: true }); } catch { /* ignore */ } }
+      }
       reject(error);
     };
     const succeed = (value: SubstrateHttpResponse) => {
@@ -466,7 +480,7 @@ function substrateHttpRoundTrip(
       resolve(value);
     };
     const timer = setTimeout(() => {
-      fail(new SubstrateUnverifiedResponderError());
+      fail(new SubstrateUnverifiedResponderError(), "timeout");
       req.destroy();
     }, timeoutMs);
     // F-12: timer stays ref'd (Phoenix F-31 parity) — an unref'd timer may
@@ -615,6 +629,7 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
       const ciphertext = Buffer.concat([cipher.update(steeringToken, "utf8"), cipher.final()]);
       steeringTokenCiphertext = [iv, cipher.getAuthTag(), ciphertext].map((p) => p.toString("base64url")).join(".");
     }
+    let postFailure: unknown;
     const response = await substrateHttpRoundTrip(
       agent,
       parsed,
@@ -625,8 +640,15 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
       },
       timeoutMs,
       preSend.socket,
-    ).catch(() => undefined);
-    if (response === undefined) throw new SubstrateTransportError(); // F-3: preSend attestation already succeeded on the pinned socket — POST timeout/reset is a transient transport failure, not server-unverified
+    ).catch((error: unknown) => { postFailure = error; return undefined; });
+    if (response === undefined) {
+      // Pre-transmission failure (send()-detected pinned-socket mismatch
+      // before any header/body was written) is an attestation failure;
+      // only post-transmission failures are transient transport failures.
+      const transmissionBegun = (postFailure as { substrateTransmissionBegun?: unknown } | null)?.substrateTransmissionBegun === true;
+      if (!transmissionBegun) throw new SubstrateUnverifiedResponderError();
+      throw new SubstrateTransportError();
+    }
     if (response.status === 401) throw new SubstrateCredentialRejectedError();
     if (response.status < 200 || response.status >= 300) throw new SubstrateTransportError(); // F-3: non-401 non-2xx from the attested responder is transport/status failure (retryable attaching), not attestation failure
     if (headerValue(response.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() !== SUBSTRATE_SERVICE_ID) {

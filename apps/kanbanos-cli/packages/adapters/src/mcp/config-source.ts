@@ -656,23 +656,104 @@ function createConfigView(
     if (pristineClone === undefined) return false;
     const seen = new Map<object, object>();
     let budget = 200_000;
+    // Pristine clones sit on cloned intermediate prototypes parented on the
+    // original prototype (or sealed proxies over it), so accept when either
+    // prototype chain contains the other prototype — identity alone never
+    // holds for a cloned class instance / builtin subclass.
+    const protoCompatible = (a: object, b: object): boolean => {
+      const pa = Object.getPrototypeOf(a) as object | null;
+      const pb = Object.getPrototypeOf(b) as object | null;
+      if (pa === pb) return true;
+      for (let p: object | null = pb; p !== null; p = Object.getPrototypeOf(p)) if (p === pa) return true;
+      for (let p: object | null = pa; p !== null; p = Object.getPrototypeOf(p)) if (p === pb) return true;
+      const plainish = (p: object | null): boolean => p === null || p === Object.prototype;
+      return plainish(pa) && plainish(pb);
+    };
     const eq = (a: unknown, b: unknown): boolean => {
       if (--budget < 0) return false;
       if (Object.is(a, b)) return true;
-      if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-      if (seen.get(a) === b) return true;
-      seen.set(a, b);
-      if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b) && !(Object.getPrototypeOf(a) === Object.prototype && Object.getPrototypeOf(b) === Object.prototype)) {
-        // Cloned intermediates parent on the original proto; accept only
-        // when both protos share the same parent chain root is too loose —
-        // fail closed on any proto identity mismatch for non-plain nodes.
-        const pa = Object.getPrototypeOf(a) as object | null;
-        const pb = Object.getPrototypeOf(b) as object | null;
-        const plainish = (p: object | null): boolean => p === null || p === Object.prototype;
-        if (!(plainish(pa) && plainish(pb))) return false;
+      // pristineClone wraps handlers in new delegating functions / class
+      // subclasses, so a function pair never matches by identity — compare
+      // own fields structurally instead of failing every handler snapshot.
+      if (typeof a === "function" && typeof b === "function") {
+        const prevFn = seen.get(a as object);
+        if (prevFn !== undefined) return prevFn === b;
+        seen.set(a as object, b as object);
+        if (!protoCompatible(a as object, b as object)) return false;
+        const skip = (k: PropertyKey): boolean => k === "prototype" || k === "arguments" || k === "caller";
+        const ka = Reflect.ownKeys(a).filter((k) => !skip(k));
+        const kb = Reflect.ownKeys(b).filter((k) => !skip(k));
+        if (ka.length !== kb.length) return false;
+        for (const k of ka) {
+          const da = Object.getOwnPropertyDescriptor(a, k);
+          const db = Object.getOwnPropertyDescriptor(b, k);
+          if (db === undefined) return false;
+          const aAcc = da !== undefined && !("value" in da);
+          if (aAcc !== !("value" in db)) return false;
+          if (aAcc) { if (!eq(da!.get, db.get) || !eq(da!.set, db.set)) return false; continue; }
+          if (!eq((da as PropertyDescriptor).value, (db as PropertyDescriptor).value)) return false;
+        }
+        // Prototype object: compare only the original side's own fields —
+        // wrapper prototypes are sealed proxies / subclass prototypes
+        // carrying extra snapshot keys, so key-set equality never holds.
+        const pa = Object.getOwnPropertyDescriptor(a, "prototype");
+        const pb = Object.getOwnPropertyDescriptor(b, "prototype");
+        if (pa !== undefined && "value" in pa && pa.value !== null && typeof pa.value === "object") {
+          if (pb === undefined || !("value" in pb) || pb.value === null || typeof pb.value !== "object") return false;
+          const protoA = pa.value as object;
+          const protoB = pb.value as object;
+          if (seen.get(protoA) === protoB) return true;
+          seen.set(protoA, protoB);
+          for (const k of Reflect.ownKeys(protoA)) {
+            if (k === "constructor") continue;
+            const da = Object.getOwnPropertyDescriptor(protoA, k);
+            const dbv = Object.getOwnPropertyDescriptor(protoB, k);
+            if (dbv === undefined) return false;
+            if (da !== undefined && !("value" in da)) { if ("value" in dbv) return false; continue; }
+            if (!("value" in dbv)) return false;
+            if (!eq((da as PropertyDescriptor).value, (dbv as PropertyDescriptor).value)) return false;
+          }
+        }
+        return true;
       }
-      if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
-      if (a instanceof RegExp || b instanceof RegExp) return a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags && a.lastIndex === b.lastIndex;
+      if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+      const prev = seen.get(a);
+      if (prev !== undefined) return prev === b;
+      seen.set(a, b);
+      if (!protoCompatible(a, b)) return false;
+      if (a instanceof Date || b instanceof Date) {
+        if (!(a instanceof Date && b instanceof Date) || a.getTime() !== b.getTime()) return false;
+      } else if (a instanceof RegExp || b instanceof RegExp) {
+        if (!(a instanceof RegExp && b instanceof RegExp) || a.source !== b.source || a.flags !== b.flags) return false;
+      } else if (a instanceof Map || b instanceof Map) {
+        if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false;
+        // Cloned entries are keyed by cloned objects — b.has(k) by identity
+        // never hits; match entries structurally (with seen rollback).
+        const unmatched = [...b.entries()];
+        for (const [k, v] of a) {
+          const hit = unmatched.findIndex(([bk, bv]) => {
+            const backup = new Map(seen);
+            const ok = eq(k, bk) && eq(v, bv);
+            if (!ok) { seen.clear(); for (const [sk, sv] of backup) seen.set(sk, sv); }
+            return ok;
+          });
+          if (hit < 0) return false;
+          unmatched.splice(hit, 1);
+        }
+      } else if (a instanceof Set || b instanceof Set) {
+        if (!(a instanceof Set && b instanceof Set) || a.size !== b.size) return false;
+        const unmatched = [...b.values()];
+        for (const v of a) {
+          const hit = unmatched.findIndex((bv) => {
+            const backup = new Map(seen);
+            const ok = eq(v, bv);
+            if (!ok) { seen.clear(); for (const [sk, sv] of backup) seen.set(sk, sv); }
+            return ok;
+          });
+          if (hit < 0) return false;
+          unmatched.splice(hit, 1);
+        }
+      }
       const ka = Reflect.ownKeys(a);
       const kb = Reflect.ownKeys(b);
       if (ka.length !== kb.length) return false;
@@ -683,16 +764,8 @@ function createConfigView(
         const aAcc = da !== undefined && !("value" in da);
         const bAcc = !("value" in db);
         if (aAcc !== bAcc) return false;
-        if (aAcc) { if (da!.get !== db.get || da!.set !== db.set) return false; continue; }
+        if (aAcc) { if (!eq(da!.get, db.get) || !eq(da!.set, db.set)) return false; continue; }
         if (!eq((da as PropertyDescriptor).value, (db as PropertyDescriptor).value)) return false;
-      }
-      if (a instanceof Map || b instanceof Map) {
-        if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false;
-        for (const [k, v] of a) if (!b.has(k) || !eq(v, b.get(k))) return false;
-      }
-      if (a instanceof Set || b instanceof Set) {
-        if (!(a instanceof Set && b instanceof Set) || a.size !== b.size) return false;
-        for (const v of a) if (!b.has(v)) return false;
       }
       return true;
     };
