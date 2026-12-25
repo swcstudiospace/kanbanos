@@ -156,7 +156,7 @@ function has7410OrSubstrateBearer(entry: unknown, seen = new Set<object>()): boo
     for (const cand of [s, `http://${s}`]) { try { if (new URL(cand).port === "7410") return true; } catch { /* try next */ } }
     return /[:\]]7410(?![0-9])/.test(s) || /(?:^|[/\s])7410(?![0-9])/.test(s);
   }
-  if (entry === null || typeof entry !== "object" || seen.has(entry)) return false;
+  if (entry === null || (typeof entry !== "object" && typeof entry !== "function") || seen.has(entry as object)) return false;
   seen.add(entry);
   try {
     if (Array.isArray(entry)) return entry.some((v) => has7410OrSubstrateBearer(v, seen));

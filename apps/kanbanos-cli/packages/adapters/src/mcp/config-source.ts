@@ -67,7 +67,11 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       try { Object.setPrototypeOf(wrapper, Object.getPrototypeOf(value)); } catch { /* keep Function.prototype */ }
       const protoDesc = Object.getOwnPropertyDescriptor(value, "prototype");
       if (protoDesc !== undefined && "value" in protoDesc && protoDesc.value !== null && typeof protoDesc.value === "object") {
-        try { Object.defineProperty(wrapper, "prototype", { value: protoDesc.value, writable: true, enumerable: false, configurable: true }); } catch { /* functions without writable prototype */ }
+        // F-5: clone the prototype object (registering the wrapper first so
+        // a `constructor` back-reference resolves to it) — assigning it by
+        // reference let caller mutation leak into the pristine clone.
+        seen.set(value, wrapper);
+        try { Object.defineProperty(wrapper, "prototype", { value: cloneSnapshotWithFallback(protoDesc.value, seen), writable: true, enumerable: false, configurable: true }); } catch { /* functions without writable prototype */ }
       }
     }
     seen.set(value, wrapper);

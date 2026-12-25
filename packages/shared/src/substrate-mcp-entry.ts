@@ -203,9 +203,12 @@ function urlTargets7410(url: string): boolean {
       ? noQuery.slice(noQuery.indexOf("//") + 2)
       : noQuery;
     const authority = afterSlashes.split("/", 1)[0] ?? "";
+    // F-3: the host class must admit ':' so bare mapped-IPv6 spellings
+    // (`::ffff:127.0.0.1:7410`, `0:0:0:0:0:ffff:7f00:1:7410`) match — the
+    // port is the final `:7410` segment, still requiring a delimiter/end.
     return (
-      /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.-]+:7410)(?:$|[\s/?#])/.test(authority) ||
-      /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.-]+:7410)$/.test(authority)
+      /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.:-]+:7410)(?:$|[\s/?#])/.test(authority) ||
+      /^(?:\[[^\]]+\]:7410|[A-Za-z0-9.:-]+:7410)$/.test(authority)
     );
   }
 }
@@ -246,9 +249,11 @@ function urlTargetsLoopback7410(url: string): boolean {
       ? noQuery.slice(noQuery.indexOf("//") + 2)
       : noQuery;
     const authority = (afterSlashes.split("/", 1)[0] ?? "").split("@").pop() ?? "";
+    // F-3: bare IPv6 hosts contain ':' — the host is everything before the
+    // final `:7410` port segment, not before the first ':'.
     const host = authority.startsWith("[")
       ? authority.slice(0, authority.indexOf("]") + 1)
-      : (authority.split(":", 1)[0] ?? "");
+      : (authority.split(/[\s/?#]/, 1)[0] ?? "").replace(/:7410$/, "");
     return isLoopbackHost(host);
   }
 }

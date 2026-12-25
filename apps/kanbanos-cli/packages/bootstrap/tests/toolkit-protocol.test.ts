@@ -320,4 +320,10 @@ describe("refreshSessionMcpTrust trusted reload (F-1)", () => {
     const live = { substrate: { type: "http", url: "http://127.0.0.1:7410/" } };
     await expect(trustedServer(live).refreshSessionMcpTrust("s1")).rejects.toThrow(/still live after trusted reload/);
   });
+
+  it("F-1: retries when the URL-less pooled projection (or a callable 7410 entry) survives the trusted reload", async () => {
+    await expect(trustedServer({ substrate: { status: "connected", transport: "http", toolCount: 3 } }).refreshSessionMcpTrust("s1")).rejects.toThrow(/still live after trusted reload/);
+    const callable = Object.assign(() => undefined, { type: "http", url: "http://127.0.0.1:7410/" });
+    await expect(trustedServer({ renamed: callable }).refreshSessionMcpTrust("s1")).rejects.toThrow(/still live after trusted reload/);
+  });
 });

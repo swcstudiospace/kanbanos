@@ -1690,6 +1690,10 @@ export async function runKanbanOSProtocolAgent(
       if (expectedEpoch !== undefined && substrateMcpEpochBySession.get(id) !== expectedEpoch) return;
       substrateMcpTrustedBySession.delete(id);
       substrateMcpEpochBySession.delete(id);
+      // F-4: a pending-eviction marker must not survive session release —
+      // otherwise it leaks for dead ids and a reused id's first detached
+      // publish hits the pending-eviction bypass for the wrong incarnation.
+      substrateEvictionPendingBySession.delete(id);
       substrateRegistry.endSession(id);
     },
   };

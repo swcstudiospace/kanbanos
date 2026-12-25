@@ -332,7 +332,9 @@ export async function createAppMcpConfigurationSource(input: {
       const serversInput = serversSnap.value as typeof servers;
       const pluginServersInput = pluginServersSnap.value as typeof pluginServers;
       const hasNonPlainInput = serversSnap.nonPlain || pluginServersSnap.nonPlain || explicitSnap.nonPlain || builtInSnap.nonPlain;
-      const safeKey = (v: unknown): string | null => { try { return mcpConfigKey(v); } catch { return null; } };
+      // F-6: hash every memo key retained in the long-lived prepareCache —
+      // raw mcpConfigKey output can embed a literal bearer verbatim.
+      const safeKey = (v: unknown): string | null => { try { return createHash("sha256").update(mcpConfigKey(v)).digest("hex"); } catch { return null; } };
       // F-62/F-81: servers/pluginServers come from the config-source loader,
       // which replaces the parsed maps wholesale on reload, so their content
       // keys are cached by identity + a DEEP content fingerprint (nested
