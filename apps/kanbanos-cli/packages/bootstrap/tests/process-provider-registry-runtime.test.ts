@@ -214,7 +214,7 @@ describe("process provider registry runtime", () => {
         // waitFor retry budget (and the final catch-up window) like any
         // stale revision; only a caught-up account mismatch is fatal here.
         polledFatalKind =
-          parsed === null ? null : polledAccountMismatch && parsed === String(expectedRevision) ? "mismatch" : null;
+          parsed === null ? "shape" : polledAccountMismatch && parsed === String(expectedRevision) ? "mismatch" : null;
         expect(parsed).toBe(String(expectedRevision));
         expect(polledAccountMismatch).toBe(false);
       };

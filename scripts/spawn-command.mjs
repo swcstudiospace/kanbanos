@@ -1508,7 +1508,8 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // inside the resolver (immediately before spawnSync), not only
         // in the caller, narrowing the recheck-to-exec TOCTOU window.
         if (options.__vettedCscHash) {
-          if (isTrustedWindowsCscCandidate(command, env, resolveReal) !== command.toLowerCase().replace(/\//g, "\\")) throw new Error(`refusing csc.exe failing resolver re-vet: ${command}`);
+          const vetEnv = !resolveTrustedWindowsSystemRoot(env) && options.__vettedCscEnv && resolveTrustedWindowsSystemRoot(options.__vettedCscEnv) === "c:\\windows" ? options.__vettedCscEnv : env;
+          if (isTrustedWindowsCscCandidate(command, vetEnv, resolveReal) !== command.toLowerCase().replace(/\//g, "\\")) throw new Error(`refusing csc.exe failing resolver re-vet: ${command}`);
           if (createHash("sha256").update(readFileSync(command)).digest("hex") !== options.__vettedCscHash) throw new Error(`refusing csc.exe content changed since vetting: ${command}`);
         }
         return directExe(command);

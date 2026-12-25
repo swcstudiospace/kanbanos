@@ -69,9 +69,10 @@ const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
 // F-20 (review): the pre-spawn re-vet and the runCommand resolver re-vet
 // must accept the same well-known fallback candidate vetted above, or a
 // stripped-env build finds csc.exe here and then refuses it at spawn.
+const cscVetEnv = trustedWindowsRoot ? process.env : { SystemRoot: "C:\\Windows", SystemDrive: "C:" };
 const isTrustedCscCandidate = (p) =>
-  trustedWindowsRoot || (typeof p === "string" && /^c:\\windows\\microsoft\.net\\framework64?\\v4\.0\.30319\\csc\.exe$/i.test(p.replace(/\//g, "\\")))
-    ? isTrustedWindowsCscCandidate(p, trustedWindowsRoot ? process.env : { SystemRoot: "C:\\Windows", SystemDrive: "C:" }, realpathSync)
+  trustedWindowsRoot || (typeof p === "string" && /^c:\\windows\\microsoft\.net\\framework(64)?\\v4\.0\.30319\\csc\.exe$/i.test(p.replace(/\//g, "\\")))
+    ? isTrustedWindowsCscCandidate(p, cscVetEnv, realpathSync)
     : null;
 // F-16/F-13/F-14: derive the canonical candidates from the corroborated
 // system root/drive instead of hardcoding C:, so a D:\Windows system
@@ -110,14 +111,13 @@ const cscCandidates = trustedWindowsRoot
       "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
       "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe",
     ]
-      .map((candidate) =>
-        isTrustedWindowsCscCandidate(candidate, { SystemRoot: "C:\\Windows", SystemDrive: "C:" }, realpathSync),
-      )
+      .map((candidate) => isTrustedCscCandidate(candidate))
       .filter(Boolean);
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
-if (targetArch === "arm64" && !process.env.KANBANOS_CSC_PATH) {
+const envNamedCsc = isTrustedCscCandidate(process.env.KANBANOS_CSC_PATH);
+if (targetArch === "arm64" && (!envNamedCsc || !cscPath || cscPath !== envNamedCsc)) {
   throw new Error(
-    "Windows arm64 browser import helper requires KANBANOS_CSC_PATH pointing to an arm64-capable Roslyn csc.exe",
+    "Windows arm64 browser import helper requires KANBANOS_CSC_PATH pointing to a trusted arm64-capable Roslyn csc.exe",
   );
 }
 if (!cscPath) {
@@ -193,7 +193,7 @@ try {
       resolve(sourceRoot, "Program.cs"),
       generatedAssemblyInfoPath,
     ],
-    { allowCallerNamedPath: true, __vettedCscHash: cscHash },
+    { allowCallerNamedPath: true, __vettedCscHash: cscHash, __vettedCscEnv: cscVetEnv },
   );
 } catch (error) {
   // F-22: only a trust refusal is a re-check failure; a compiler exit

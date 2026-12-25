@@ -233,8 +233,8 @@ async function clickInstall() {
       // F-15 (review): audit every call to a phase-owned file (never
       // throw-swallowed); after admission also patch result-B.json and
       // record any patch error for the outer gate instead of {}.
-      try { writeFileSync(resolve(root, 'token-calls-' + phase + '.txt'), String(globalThis.__smokeTokenCalls)); } catch (e) { globalThis.__smokeTokenPatchError = String(e?.message ?? e); }
-      if (globalThis.__smokeAdmitted) { try { const p = resolve(root, 'result-B.json'); const cur = JSON.parse(readFileSync(p, 'utf8')); cur.tokenCalls = globalThis.__smokeTokenCalls; writeFileSync(p, JSON.stringify(cur, null, 2)); } catch (e) { globalThis.__smokeTokenPatchError = String(e?.message ?? e); } } return 'tok-secret-wire-rollback'; },
+      try { writeFileSync(resolve(root, 'token-calls-' + phase + '.txt'), String(globalThis.__smokeTokenCalls)); } catch (e) { globalThis.__smokeTokenPatchError = String(e?.message ?? e); try { writeFileSync(resolve(root, 'token-patch-error-' + phase + '.txt'), globalThis.__smokeTokenPatchError); } catch {} }
+      if (globalThis.__smokeAdmitted) { try { const p = resolve(root, 'result-B.json'); const cur = JSON.parse(readFileSync(p, 'utf8')); cur.tokenCalls = globalThis.__smokeTokenCalls; cur.tokenPatchError = globalThis.__smokeTokenPatchError ?? null; writeFileSync(p, JSON.stringify(cur, null, 2)); } catch (e) { globalThis.__smokeTokenPatchError = String(e?.message ?? e); try { writeFileSync(resolve(root, 'token-patch-error-' + phase + '.txt'), globalThis.__smokeTokenPatchError); } catch {} } } return 'tok-secret-wire-rollback'; },
     resolveEndpointOrigin: () => feed.url,
   });
   let result = {};
@@ -270,6 +270,7 @@ async function clickInstall() {
       requests,
       wireHeaders,
       tokenCalls: globalThis.__smokeTokenCalls || 0,
+      tokenPatchError: globalThis.__smokeTokenPatchError ?? null,
       packageDownloads: requests.filter((url) => url.endsWith('/KanbanOS-3.19.1.AppImage')).length,
     });
     persistResult = () => {
@@ -310,6 +311,7 @@ async function clickInstall() {
   // predates the counter), read fresh so a resolver call on this path is
   // recorded rather than dropped and coerced to 0 by the assertion.
   result.tokenCalls = globalThis.__smokeTokenCalls || 0;
+  result.tokenPatchError = globalThis.__smokeTokenPatchError ?? null;
   result.packageDownloads = requests.filter((url) => url.endsWith('/KanbanOS-3.19.1.AppImage')).length;
   await writeFileSync(resolve(root, 'result-' + phase + '.json'), JSON.stringify(result, null, 2));
   console.log('UPDATE_ROLLBACK_RESULT=' + JSON.stringify(result));
@@ -457,6 +459,10 @@ for (const scenario of scenarios) {
       "number",
       `${scenario.name}: phase B result must carry tokenCalls`,
     );
+    const tokenPatchErrorFile = await readFile(resolve(root, "token-patch-error-B.txt"), "utf8").catch(() => null);
+    assert.equal(tokenPatchErrorFile, null, `${scenario.name}: tokenCalls audit patch must not fail (error=${tokenPatchErrorFile})`);
+    assert.equal(B.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (B.tokenPatchError=${B.tokenPatchError})`);
+    assert.equal(A.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (A.tokenPatchError=${A.tokenPatchError})`);
     assert.equal(
       B.tokenCalls,
       0,
