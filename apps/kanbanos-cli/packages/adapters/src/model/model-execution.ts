@@ -849,7 +849,24 @@ function ollamaBodyIsToolsEnabled(text: string): boolean {
     if (!entry) return false;
     if (entry["role"] === "tool") return true;
     const calls = entry["tool_calls"];
-    return Array.isArray(calls) && calls.length > 0;
+    if (Array.isArray(calls) && calls.length > 0) return true;
+    // F-33 (round 2): legacy assistant `function_call` is a tool channel —
+    // ollamaBodyHasToolCalls already treats a record-valued function_call
+    // (message-level or on any content part) as forged-tool provenance, so
+    // a history carrying only function_call must classify tools-enabled
+    // here too: refused on the keyless loopback and stripped on Cloud
+    // replay, not sent unstripped to either.
+    if (asRecord(entry["function_call"]) !== undefined) return true;
+    if (Array.isArray(entry["content"])) {
+      for (const part of entry["content"]) {
+        const piece = asRecord(part);
+        if (!piece) continue;
+        if (asRecord(piece["function_call"]) !== undefined) return true;
+        const partCalls = piece["tool_calls"];
+        if (Array.isArray(partCalls) && partCalls.some((c) => asRecord(c) !== undefined)) return true;
+      }
+    }
+    return false;
   });
 }
 
@@ -1242,7 +1259,17 @@ export function createDestinationPinnedFetch(
           // LiteLLM endpoints admit only via the exact env pin above,
           // since canonical origins are https and an http origin never
           // matches the canonical set.
-          : isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!)));
+          // F-34 (round 2): restore previously-working self-hosted /
+          // non-canonical credentialed providers (LiteLLM/enterprise and
+          // http-loopback setups). With no env pin, the operator's own
+          // configured baseUrl admits its exact origin+path when it is
+          // https, or plain http only for a loopback host. Multi-tenant
+          // gateways never reach this branch (they require the env pin
+          // above), and a request to any other origin/path still fails
+          // closed — the configured baseUrl admits only itself, not an
+          // arbitrary destination.
+          : ((isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!))))
+            || (expectedOrigin !== undefined && parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!) && (parsed.protocol === "https:" || (parsed.protocol === "http:" && isOllamaLoopbackHost(parsed.hostname)))));
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }

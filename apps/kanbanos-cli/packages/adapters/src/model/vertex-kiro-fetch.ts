@@ -1977,22 +1977,25 @@ export function createKiroFetch(
     const hasDotSegment =
       pathHasDotSegment(rawPathForCheck) || pathHasDotSegment(parsedUrl.pathname) ||
       parsedUrl.search !== "" || parsedUrl.hash !== "";
-    // F-32: bind host region to env pin (KANBANOS_KIRO_REGION) or login-bound
-    // credential region; with neither, the host label must be a known AWS
-    // region (rejects runtime.attacker.kiro.dev).
+    // F-32 (round 2): bind host region ONLY to the local-operator env pin
+    // (KANBANOS_KIRO_REGION). credential.region travels in the same imported
+    // bundle as the bearer token, so accepting it as a pin source let an
+    // attacker bundle choose any known-region runtime.{region}.kiro.dev
+    // host by construction — inconsistent with Bedrock/Azure/Vertex, where
+    // credential-borne destination claims are checked for agreement but
+    // never trusted as pins. A present credential region must still match
+    // the env pin exactly.
     const kiroHostRegion = /^runtime\.([a-z0-9-]+)\.kiro\.dev\.?$/.exec(parsedUrl.hostname)?.[1];
     const envKiroRegion = process.env["KANBANOS_KIRO_REGION"]?.trim() || undefined;
     if (envKiroRegion !== undefined && credential.region !== undefined && envKiroRegion !== credential.region) {
       throw new Error("Kiro credential region does not match the local KANBANOS_KIRO_REGION pin; refusing to send the bearer token");
     }
-    const expectedKiroRegion = envKiroRegion ?? credential.region;
-    // F-32: fail closed when neither pin is present. A bare ksk_/SSO token
-    // carries no region, so admitting any known runtime.{region}.kiro.dev
-    // host would let an imported bundle with a stolen token pick the
-    // destination region itself (same env/credential-pin requirement as
-    // Bedrock/Vertex/Azure).
+    const expectedKiroRegion = envKiroRegion;
+    // Fail closed when the env pin is absent/invalid: admitting any known
+    // runtime.{region}.kiro.dev host would let an imported bundle pick the
+    // destination region itself.
     if (expectedKiroRegion === undefined || !KNOWN_AWS_REGIONS.has(expectedKiroRegion)) {
-      throw new Error("Kiro request requires a region pinned by the KANBANOS_KIRO_REGION environment variable or the login credential region; refusing to send the bearer token to an unpinned runtime host");
+      throw new Error("Kiro request requires a region pinned by the local KANBANOS_KIRO_REGION environment variable (the credential region is not a pin source); refusing to send the bearer token to an unpinned runtime host");
     }
     if (parsedUrl.protocol !== "https:" || parsedUrl.port !== "" || parsedUrl.username !== "" || parsedUrl.password !== "" || hasDotSegment || kiroHostRegion === undefined || !KNOWN_AWS_REGIONS.has(kiroHostRegion) || (expectedKiroRegion !== undefined && kiroHostRegion !== expectedKiroRegion)) {
       throw new Error(

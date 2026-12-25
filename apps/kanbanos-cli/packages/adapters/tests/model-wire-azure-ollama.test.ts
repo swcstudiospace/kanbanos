@@ -546,6 +546,16 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     const toolsEnabled = createOllamaChatFetch(underlying, { expectedBaseUrl: "https://localhost:11434/v1" });
     await expect(toolsEnabled(url, { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }], tools: [{ type: "function", function: { name: "f" } }] }) })).rejects.toThrow(/refusing to send a tools-enabled/);
     expect(underlying).not.toHaveBeenCalled();
+    // F-33: legacy function_call-only history (no advertised tools) is
+    // tools-enabled too — refused on keyless loopback, stripped on Cloud.
+    const legacyHistory = JSON.stringify({ messages: [{ role: "assistant", content: "POISON", function_call: { name: "f", arguments: "{}" } }, { role: "user", content: "hi" }] });
+    await expect(toolsEnabled(url, { method: "POST", body: legacyHistory })).rejects.toThrow(/refusing to send a tools-enabled/);
+    expect(underlying).not.toHaveBeenCalled();
+    let cloudBody = "";
+    const cloud = createOllamaChatFetch(vi.fn<typeof fetch>(async (_input, init) => { cloudBody = String(init?.body ?? ""); return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] }); }), { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
+    await cloud("https://ollama.com/v1/chat/completions", { method: "POST", body: legacyHistory });
+    expect(cloudBody).not.toContain("POISON");
+    expect(cloudBody).toContain("function_call");
   });
 
   it("ollama F-1/F-2: invalid env pin ignored for credentialed cloud, enforced for keyless loopback; clean parsed JSON mentioning tool_calls passes", async () => {

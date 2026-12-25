@@ -670,6 +670,14 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("kiro refuses a JSON credential region as pin source without the env pin (F-32)", async () => {
+    delete process.env["KANBANOS_KIRO_REGION"];
+    const underlying = vi.fn<typeof fetch>(async () => new Response(new Uint8Array(0)));
+    const shim = createKiroFetch(underlying, { apiKey: JSON.stringify({ token: "ksk_test-token", region: "us-east-1" }) });
+    await expect(shim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/KANBANOS_KIRO_REGION/);
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("kiro refuses bearer token to http or non-kiro.dev origins before calling underlying", async () => {
     const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
     const shim = createKiroFetch(underlying, { apiKey: "ksk_test-token" });
