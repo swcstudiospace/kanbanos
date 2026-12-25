@@ -232,11 +232,11 @@ function b64DecodeToString(s: string): string | null {
   try { return utf8Decoder.decode(new Uint8Array(bytes)); } catch { return null; }
 }
 const compactAlnumShared = (v: string): string => v.replace(/[^A-Za-z0-9]/g, "");
-interface TokenForms { forms: string[]; compactForms: string[]; reversed: string }
-const tokenFormsCache = new Map<string, TokenForms>();
-function tokenFormsFor(t: string): TokenForms {
-  const hit = tokenFormsCache.get(t);
-  if (hit) return hit;
+interface TokenForms { token: string; forms: string[]; compactForms: string[]; reversed: string }
+// F-7: no module-level cache — reversible encodings of a token must not be
+// retained after revocation/rotation in long-lived renderer memory. Forms
+// are computed per call and dropped with the call frame.
+function computeTokenForms(t: string): TokenForms {
   const bytes = utf8Encoder.encode(t);
   const std = b64EncodeBytes(bytes);
   const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -244,43 +244,48 @@ function tokenFormsFor(t: string): TokenForms {
   try { uri = encodeURIComponent(t); } catch { uri = ""; }
   const reversed = Array.from(t).reverse().join("");
   const forms = [std, std.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""), hex, uri].filter((f) => f !== "");
-  const computed: TokenForms = { forms, compactForms: [...new Set([compactAlnumShared(t), ...forms.map(compactAlnumShared)])].filter((f) => f !== ""), reversed };
-  if (tokenFormsCache.size > 128) tokenFormsCache.clear();
-  tokenFormsCache.set(t, computed);
-  return computed;
+  return { token: t, forms, compactForms: [...new Set([compactAlnumShared(t), ...forms.map(compactAlnumShared)])].filter((f) => f !== ""), reversed };
 }
-function decodedContainsToken(decoded: string, tokenValues: string[]): boolean {
-  return tokenValues.some((t) => t !== "" && (decoded.includes(t) || decoded.includes(tokenFormsFor(t).reversed) || tokenFormsFor(t).forms.some((f) => decoded.includes(f))));
+function decodedContainsToken(decoded: string, entries: TokenForms[]): boolean {
+  return entries.some((tf) => decoded.includes(tf.token) || decoded.includes(tf.reversed) || tf.forms.some((f) => decoded.includes(f)));
 }
 function tokenScalarMatches(value: string, tokenValues: string[]): boolean {
-  for (const t of tokenValues) {
-    if (!t) continue;
-    const tf = tokenFormsFor(t);
-    if (value.includes(t) || value.includes(tf.reversed) || tf.forms.some((f) => value.includes(f))) return true;
-    const nfkc = value.normalize("NFKC");
-    if (nfkc !== value && (nfkc.includes(t) || nfkc.includes(tf.reversed) || tf.forms.some((f) => nfkc.includes(f)))) return true;
-    const compact = compactAlnumShared(value);
-    if (compact !== "" && tf.compactForms.some((f) => compact.includes(f))) return true;
-    const compactNfkc = compactAlnumShared(nfkc);
-    if (compactNfkc !== "" && tf.compactForms.some((f) => compactNfkc.includes(f))) return true;
-    const reversedCompact = Array.from(compactNfkc).reverse().join("");
-    if (reversedCompact !== "" && tf.compactForms.some((f) => reversedCompact.includes(f))) return true;
-    try { const dec = decodeURIComponent(value); if (dec !== value && decodedContainsToken(dec, tokenValues)) return true; } catch { /* not url-encoded */ }
-    for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) {
-      const cand = match[0];
-      for (let off = 0; off < Math.min(4, cand.length); off += 1) {
-        const slice = cand.slice(off).slice(0, Math.floor(cand.slice(off).length / 4) * 4);
-        if (slice.length < 8) continue;
-        const dec = b64DecodeToString(slice);
-        if (dec !== null && decodedContainsToken(dec, tokenValues)) return true;
-      }
+  const entries = tokenValues.filter((t) => t !== "").map(computeTokenForms);
+  if (entries.length === 0) return false;
+  const literalHit = (s: string): boolean =>
+    entries.some((tf) => s.includes(tf.token) || s.includes(tf.reversed) || tf.forms.some((f) => s.includes(f)));
+  if (literalHit(value)) return true;
+  // F-8: normalize/scan once per scalar, not once per token; candidate
+  // decodes are computed once and checked against all tokens (no
+  // token x match x token blowup on large values with many long runs).
+  const nfkc = /[^\x00-\x7f]/.test(value) ? value.normalize("NFKC") : value;
+  if (nfkc !== value && literalHit(nfkc)) return true;
+  const compact = compactAlnumShared(value);
+  const compactNfkc = nfkc !== value ? compactAlnumShared(nfkc) : compact;
+  const reversedCompact = Array.from(compactNfkc).reverse().join("");
+  if (entries.some((tf) => tf.compactForms.some((f) => compact.includes(f) || compactNfkc.includes(f) || reversedCompact.includes(f)))) return true;
+  if (value.includes("%")) {
+    try { const dec = decodeURIComponent(value); if (dec !== value && decodedContainsToken(dec, entries)) return true; } catch { /* not url-encoded */ }
+  }
+  const minTokenLen = Math.min(...entries.map((tf) => tf.token.length));
+  const minB64Len = Math.max(8, Math.ceil(minTokenLen / 3) * 4);
+  for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) {
+    const cand = match[0];
+    if (cand.length < minB64Len) continue;
+    for (let off = 0; off < Math.min(4, cand.length); off += 1) {
+      const rest = cand.slice(off);
+      const slice = rest.slice(0, Math.floor(rest.length / 4) * 4);
+      if (slice.length < minB64Len) continue;
+      const dec = b64DecodeToString(slice);
+      if (dec !== null && dec.length >= minTokenLen && decodedContainsToken(dec, entries)) return true;
     }
-    for (const match of nfkc.matchAll(/[0-9a-fA-F]{16,}/g)) {
-      const cand = match[0].length % 2 === 0 ? match[0] : match[0].slice(1);
-      let text = "";
-      for (let i = 0; i + 1 < cand.length; i += 2) text += String.fromCharCode(parseInt(cand.slice(i, i + 2), 16));
-      try { if (decodedContainsToken(utf8Decoder.decode(Uint8Array.from(text, (c) => c.charCodeAt(0))), tokenValues)) return true; } catch { /* ignore */ }
-    }
+  }
+  for (const match of nfkc.matchAll(/[0-9a-fA-F]{16,}/g)) {
+    if (match[0].length < minTokenLen * 2) continue;
+    const cand = match[0].length % 2 === 0 ? match[0] : match[0].slice(1);
+    let text = "";
+    for (let i = 0; i + 1 < cand.length; i += 2) text += String.fromCharCode(parseInt(cand.slice(i, i + 2), 16));
+    try { const dec = utf8Decoder.decode(Uint8Array.from(text, (c) => c.charCodeAt(0))); if (dec.length >= minTokenLen && decodedContainsToken(dec, entries)) return true; } catch { /* ignore */ }
   }
   return false;
 }

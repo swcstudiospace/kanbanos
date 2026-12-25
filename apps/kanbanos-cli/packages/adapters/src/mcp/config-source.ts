@@ -349,50 +349,16 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // Object.create(proto) copy loses internal slots and #private brands
       // and throws TypeError on normal method/private access. Keep the
       // original by reference so restored values behave like the original.
-      // F-1: cannot faithfully detach (internal slots/#private live on the
-      // original identity) — keep by reference so instanceof, constructor
-      // and #private/native methods keep working on restored snapshots.
-      // F-3: #private state cannot be cloned in JS — Reflect.construct would
-      // reset it to constructor-initial values (and run constructor side
-      // effects). Keep such instances by reference so private state captured
-      // at snapshot time is the state restored; never construct a fresh one.
-      // F-1: a by-reference return aliases the handed-out instance, so caller
-      // mutation (e.g. handler.mode = "mutated") leaks into every restored
-      // snapshot. For user classes with #private state (non-native ctor, no
-      // native internal slots) construct a fresh instance instead: its
-      // #private brands/slots are constructor-initialized, and cloned
-      // snapshot-time own fields below overwrite public state with pristine
-      // values — restored handler is a distinct copy, not the handed-out
-      // instance. Tradeoff: #private state mutated after construction (not
-      // via own fields) restores to constructor-initial values, and the
-      // constructor re-runs once per pristine clone; if construction fails
-      // (required ctor args), fall back to by-reference. Native/internal-slot
-      // types (Promise/WeakMap/WeakSet/native ctor) cannot be soundly
-      // reconstructed and keep the by-reference fallback.
-      {
-        const ctor = (proto as { constructor?: unknown } | null)?.constructor;
-        const isInternalSlotType = [globalThis.Promise, globalThis.WeakMap, globalThis.WeakSet].some(
-          (c) => typeof c === "function" && value instanceof (c as abstract new (...a: never[]) => object),
-        );
-        const isNativeCtor = typeof ctor === "function" && /\[native code\]/.test(Function.prototype.toString.call(ctor));
-        if (typeof ctor === "function" && !isNativeCtor && !isInternalSlotType) {
-          try {
-            const fresh = Reflect.construct(ctor as abstract new (...a: never[]) => object, []) as Record<PropertyKey, unknown>;
-            if (fresh !== null && typeof fresh === "object" && Object.getPrototypeOf(fresh) !== null) {
-              seen.set(value, fresh);
-              for (const k of Reflect.ownKeys(value)) {
-                const desc = Object.getOwnPropertyDescriptor(value, k);
-                try {
-                  if (desc !== undefined && !("value" in desc)) { Object.defineProperty(fresh, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
-                  const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
-                  Object.defineProperty(fresh, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
-                } catch { /* keep constructor-initialized shape for this key */ }
-              }
-              return fresh;
-            }
-          } catch { /* required ctor args / throwing ctor: fall through to by-reference */ }
-        }
-      }
+      // F-1/F-3/F-5/F-6: cannot faithfully detach (internal slots/#private
+      // live on the original identity) — keep by reference so instanceof,
+      // constructor and #private/native methods keep working on restored
+      // snapshots. Never Reflect.construct a fresh instance: #private state
+      // set from constructor arguments cannot be restored from own keys (it
+      // would clone as undefined/wrong while public fields are overwritten),
+      // construction re-runs arbitrary side effects per clone, and internal-
+      // slot subclasses (Map/Set/Date/Error/RegExp/WeakMap/...) would lose
+      // entries/time/message. By-reference aliasing of public fields is the
+      // accepted tradeoff for these types.
       seen.set(value, value);
       return value;
     }

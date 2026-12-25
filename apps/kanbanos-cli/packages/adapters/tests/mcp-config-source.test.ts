@@ -978,13 +978,14 @@ it("F-1 (round3): restored class-instance handler with #private state still work
   const root = await mkdtemp(join(tmpdir(), "mcp-handler-private-"));
   const config = join(root, "config.json");
   await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let ctorCalls = 0;
   class Handler {
-    #secret = "pristine";
+    #mode: string;
     mode = "pristine";
-    reveal() { return this.#viaPrivate(); }
-    #viaPrivate() { return this.#secret; }
+    constructor(mode: string) { ctorCalls += 1; this.#mode = mode; }
+    reveal() { return this.#mode; }
   }
-  const handler = new Handler();
+  const handler = new Handler("secret-pristine");
   const memoized = { enabled: true, servers: { node_repl: { type: "stdio", command: "node", handler } as never } };
   const source = await createDynamicMcpConfigSource({
     configPaths: [config],
@@ -1000,9 +1001,9 @@ it("F-1 (round3): restored class-instance handler with #private state still work
     (memoized.servers as unknown as Record<string, { handler: Handler }>).node_repl!.handler.mode = "mutated";
     const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: Handler }>; };
     expect(restored.servers.node_repl!.handler).toBeInstanceOf(Handler);
-    expect(restored.servers.node_repl!.handler).not.toBe(handler); // pristine clone must not alias the handed-out #private instance
-    expect(restored.servers.node_repl!.handler.mode).toBe("pristine"); // caller mutation of public fields must not leak into the restore point
-    expect(restored.servers.node_repl!.handler.reveal()).toBe("pristine");
+    expect(restored.servers.node_repl!.handler).toBe(handler); // F-5: by-reference — #private from ctor args cannot be cloned from own keys
+    expect(restored.servers.node_repl!.handler.reveal()).toBe("secret-pristine");
+    expect(ctorCalls).toBe(1); // constructor side effects must not re-run per restore (no Reflect.construct)
     expect(restored.servers.extra).toBeUndefined();
   } finally {
     source.close();
