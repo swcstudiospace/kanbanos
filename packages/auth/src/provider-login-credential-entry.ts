@@ -464,13 +464,15 @@ export async function credentialEntryResultAsync(
 
 /** F-33 back-compat entry point restoring the pre-PR synchronous
  * contract for every provider credentialEntryResultSync handles:
- * non-vertex callers get the result synchronously (validation failures
- * throw synchronously, and the returned Promise additionally carries
- * credential/apiKey fields), so existing non-awaiting callers keep
- * working. Only google-vertex (async ADC fs validation) returns a bare
- * Promise with no synchronous fields — hence Partial<...> here; its
- * callers must await (credentialEntryResultAsync). New callers should
- * prefer credentialEntryResultAsync, or credentialEntryResultSync for
+ * non-vertex callers get the result synchronously (the returned Promise
+ * additionally carries credential/apiKey fields), so existing
+ * non-awaiting callers keep working. Validation failures never throw
+ * synchronously — they return a rejected Promise, as the
+ * Promise<CredentialEntryResult> signature promises. Only google-vertex
+ * (async ADC fs validation) returns a bare Promise with no synchronous
+ * fields — hence Partial<...> here; its callers must await
+ * (credentialEntryResultAsync). New callers should prefer
+ * credentialEntryResultAsync, or credentialEntryResultSync for
  * provably non-vertex flows. */
 export function credentialEntryResult(
   flow: ProviderCredentialEntryFlow,
@@ -482,10 +484,14 @@ export function credentialEntryResult(
   // fields to the returned Promise, so existing non-awaiting callers that
   // read .credential/.apiKey directly keep working, while awaiting
   // callers still receive the same Promise<CredentialEntryResult>.
-  // Validation failures surface as a rejected Promise (awaiting callers
-  // observe the same AuthError).
-  const result = credentialEntryResultSync(flow, nowMs);
-  return Object.assign(Promise.resolve(result), result);
+  // F-32: wrap the sync call so validation failures surface as a rejected
+  // Promise instead of throwing synchronously past .catch()/.rejects callers.
+  try {
+    const result = credentialEntryResultSync(flow, nowMs);
+    return Object.assign(Promise.resolve(result), result);
+  } catch (error) {
+    return Promise.reject(error);
+  }
 }
 
 /** Engine session record for a credential-entry login (structural SessionBase fields + flow). */

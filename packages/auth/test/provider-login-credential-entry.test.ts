@@ -277,6 +277,16 @@ describe("credentialEntryResult — sync back-compat (F-35)", () => {
     expect((pending as { credential?: { kind: string } }).credential?.kind).toBe("oauth");
     expect((await pending).credential).toBeDefined();
     await expect(credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS)).rejects.toThrow(/region is invalid/);
+    // F-32: invalid non-vertex input returns a rejected Promise instead of
+    // throwing synchronously (so .catch()/.rejects callers never crash).
+    let invalidPending: ReturnType<typeof credentialEntryResult> | undefined;
+    expect(() => {
+      invalidPending = credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS);
+    }).not.toThrow();
+    await expect(invalidPending!).rejects.toThrow(/region is invalid/);
+    await expect(
+      credentialEntryResult(azureFlow({ apiKey: "bad key", tenantHost: "my-resource.openai.azure.com" }), NOW_MS),
+    ).rejects.toThrow(/apiKey is invalid/);
     const vertexAdcPath = await writeAdc(roots.tmp, "adc-hybrid.json", VALID_ADC);
     const vertexPending = credentialEntryResult(vertexFlow({ adcPath: vertexAdcPath }), NOW_MS);
     expect("credential" in vertexPending).toBe(false);
