@@ -56,7 +56,7 @@ if (!textOnly) {
   // loud here with the platform cause instead of delegating and failing
   // indirectly off-platform (e.g. missing AppImageUpdater construction).
   // F-17: no duplicated platform guards here (drift source) — behavioral smoke owns --appimage/--nsis platform evidence and fails loud off-platform; delegation propagates its exit.
-  const r = spawnSync(process.execPath, [resolve(import.meta.dirname, "auto-update-source-security-behavioral-smoke.mjs"), ...delegated], { stdio: "inherit" });
+  const r = spawnSync(process.execPath, [resolve(import.meta.dirname, "auto-update-source-security-behavioral-smoke.mjs"), ...delegated], { stdio: "inherit", timeout: 480_000 }); // F-21: forward package budget so a hung behavioral leg fails with diagnostic instead of hanging to CI job timeout
   if (r.error) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation failed to start: ${r.error.message}`); process.exit(1); }
   if (r.signal) { console.error(`FAIL auto-update-source-security-smoke: behavioral delegation terminated by signal ${r.signal}`); process.exit(1); }
   if (r.status !== 0) process.exit(r.status ?? 1);

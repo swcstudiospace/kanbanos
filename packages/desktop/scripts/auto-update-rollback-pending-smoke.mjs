@@ -10,7 +10,7 @@
 // 每个 scenario 分两个 Electron 进程：进程 A 真实下载落盘，进程 B 模拟重启后的用户操作。
 // 不等于真实 AppImage 文件替换验收。
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { build } from "esbuild";
@@ -459,9 +459,11 @@ for (const scenario of scenarios) {
       "number",
       `${scenario.name}: phase B result must carry tokenCalls`,
     );
-    const tokenPatchErrorFile = await readFile(resolve(root, "token-patch-error-B.txt"), "utf8").catch(() => null);
+    await stat(root); // F-27: cleaned-up root fails loud here instead of missing error/audit files reading as null/0 pass
+    const readAuditErr = async (p) => { try { return await readFile(p, "utf8"); } catch (e) { if (e?.code === "ENOENT") return null; throw e; } }; // F-27: only a genuine ENOENT (no error recorded) is null; other read failures fail loud
+    const tokenPatchErrorFile = await readAuditErr(resolve(root, "token-patch-error-B.txt"));
     assert.equal(tokenPatchErrorFile, null, `${scenario.name}: tokenCalls audit patch must not fail (error=${tokenPatchErrorFile})`);
-    const tokenPatchErrorFileA = await readFile(resolve(root, "token-patch-error-A.txt"), "utf8").catch(() => null); // F-19: phase A audit file is gated too, not only B
+    const tokenPatchErrorFileA = await readAuditErr(resolve(root, "token-patch-error-A.txt")); // F-19: phase A audit file is gated too, not only B
     assert.equal(tokenPatchErrorFileA, null, `${scenario.name}: phase A tokenCalls audit patch must not fail (error=${tokenPatchErrorFileA})`);
     assert.equal(B.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (B.tokenPatchError=${B.tokenPatchError})`);
     assert.equal(A.tokenPatchError ?? null, null, `${scenario.name}: tokenCalls audit patch must not fail (A.tokenPatchError=${A.tokenPatchError})`);

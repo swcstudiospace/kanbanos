@@ -1369,7 +1369,8 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // util.inspect formatting probes it) — recording it polluted
       // unexpectedAccesses and failed deepEqual([]) spuriously on
       // assertion-failure formatting paths, masking the real regression.
-      if (prop === "then") { recordAccess(prop); return undefined; }
+      // F-18 (this round): 'then' is passive Promise-adoption probing (awaiting the dummy returned from async getApp records a spurious entry masking real accesses) — never record, return undefined so dummy stays non-thenable.
+      if (prop === "then") { return undefined; }
       if (prop === "constructor" || prop === "prototype" || prop === "toJSON" || prop === "inspect" || prop === "$$typeof" || prop === "_owner" || prop === "nodeType") return undefined;
       if (typeof prop === "symbol") {
         // F-27 (review): record non-well-known symbol accesses; only

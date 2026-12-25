@@ -118,7 +118,7 @@ const hasWindowsShellExpansion = (value) => {
   // %<digit> rejects — no %HH URL-escape carve-out (it misclassified
   // joined lines like ['%2','0%']). Solitary % not followed by a digit passes.
   // F-14: any %<digit> rejects — on the .cmd batch-shim path cmd.exe expands %2 from %20/%12 (digit followed by digit is positional+literal, not a harmless %HH escape); no (?![0-9]) carve-out.
-  if (/(?<!%)%(?:[0-9]|\*)|(?<!%)%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
+  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|%(?:~[A-Za-z]*[0-9*])/.test(value)) return true; // F-16 (this round): %<digit> rejects only when not followed by a digit (%20 %HH escapes pass); %~ batch modifiers reject anywhere
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -174,7 +174,7 @@ const hasWindowsShellExpansion = (value) => {
       // F-15 (review round-4): no %HH carve-out — paired digit-start
       // forms (%20evil%20, a%20b%20c) expand %2 on the .cmd batch-shim
       // path, so every digit-start pair rejects. Lone unpaired %20 passes.
-      if (inner !== "" && /^[0-9]/.test(inner)) return true;
+      if (inner !== "" && /^[0-9](?![0-9])/.test(inner)) return true; // F-16: %HH-start pairs (%20 escapes, a%20b%20c) pass; single-digit-start pairs reject
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -228,12 +228,7 @@ export function quoteArgsForWindowsShell(args, options = {}) {
         `refusing to quote argument containing a double quote, backtick, control character (other than tab), or paired %VAR% cmd expansion for cmd.exe: ${JSON.stringify(arg)}`,
       );
     }
-    // F-21: trailing backslash rejects for ALL args, not only quoted ones — an unquoted trailing-backslash arg joined before a following quoted arg can escape its quote under cmd CRT parsing.
-    if (/\\$/.test(arg)) {
-      throw new Error(
-        `refusing argument ending with a backslash for cmd.exe: ${JSON.stringify(arg)}`,
-      );
-    }
+    // F-16 (this round): trailing backslash rejects only when the arg will be quoted (needs-quote branch below); unquoted directory args pass through.
     if (arg === "") return '""';
     if (windowsShellNeedsQuotePattern.test(arg)) {
       if (/\\$/.test(arg)) {
@@ -440,7 +435,7 @@ export function isTrustedWindowsCscCandidate(
   // drive must not pass; anchor solely to trustedWindowsRoot.
   const rootEsc = trustedWindowsRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const m = new RegExp(
-    `^([a-z]:)${rootEsc.slice(2)}\\\\microsoft\\.net\\\\framework(64)?\\\\v4\\.0\\.30319\\\\csc\\.exe$`,
+    `^([a-z]:)${rootEsc.slice(2)}\\\\\\\\microsoft\\.net\\\\\\\\framework(64)?\\\\v4\\.0\\.30319\\\\csc\\.exe$`,
   ).exec(resolved);
   if (!m) return null;
   if (trustedWindowsRoot) {
@@ -464,6 +459,7 @@ export function isTrustedWindowsCscCandidate(
   // the reference resolver fails closed on a missing entry (fake-path
   // test resolvers cannot lstat their invented paths).
   // F-19: refuse a junction/reparse at ANY directory level, not only the file.
+  const canonNormalized = candidate.replace(/\//g, "\\").toLowerCase(); // F-14: hoisted so catch can read it (block-scoped const was unreachable there)
   try {
     // F-12 (review): build each prefix incrementally (the loop's last
     // prefix is `resolved` itself — no redundant final lstat), and fail
@@ -480,7 +476,6 @@ export function isTrustedWindowsCscCandidate(
     // ("c:windows") and skipping the drive component entirely.
     // Non-drive-absolute canonical spellings cannot be prefix-vetted
     // against the drive, so fail closed here.
-    const canonNormalized = candidate.replace(/\//g, "\\").toLowerCase();
     if (!/^[a-z]:\\/.test(canonNormalized)) return null;
     const canonParts = canonNormalized.slice(3).split("\\").filter(Boolean);
     let canonPrefix = canonNormalized.slice(0, 3);
@@ -502,19 +497,14 @@ export function isTrustedWindowsCscCandidate(
     // production code, not a fake-path test double — an ENOENT/ENOTDIR
     // lstat past a junction at/under the canonical path must fail closed
     // there too, exactly like the real-resolver reference case.
-    if (resolveRealPath === realpathSync || process.platform === "win32") return null;
-    // F-17 (review): a wrapped real resolver ((p)=>realpathSync(p)) must
-    // fail closed off-win32 too — probe with the REAL fs resolver: if
-    // realpathSync can resolve the candidate, the file exists on this
-    // host and an lstat failure is not a fake-path miss. Only a resolver
-    // naming paths the real fs cannot resolve at all (fake-path test
-    // doubles) may swallow ENOENT/ENOTDIR here.
-    let realExists = false;
-    try { realExists = typeof realpathSync(candidate) === "string"; } catch { realExists = false; }
-    if (realExists) return null;
-    // F-16: a non-identity resolver naming a path the real fs cannot resolve is not a fake-path test double — fail closed instead of skipping the junction check (only identity resolvers, whose resolved==candidate, may swallow fake-path ENOENT off-win32).
-    if (resolved !== canonNormalized) return null;
+    // F-14 (this round): one rule for reference and wrapped resolvers —
+    // realpath already proved canonical identity (resolved ===
+    // canonNormalized, regex-checked above), so transient lstat
+    // ENOENT/ENOTDIR does not veto (three re-vets per build would
+    // otherwise fail closed on every win32 host). Non-canonical
+    // resolved targets and non-ENOENT errors still fail closed.
     if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) return null;
+    if (resolved !== canonNormalized) return null;
   }
   return resolved;
 }
@@ -1989,18 +1979,21 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     // {shell:true} (default ComSpec, cwd/PATH search) or an unchecked
     // direct spawn for absolute/bare/relative spellings; resolver
     // refusals propagate, incl. bare names with no trusted where.exe.
-    // F-16 (review): restore the pre-trust legacy contract at THIS
+    // F-15 (this round): restore pre-trust legacy contract at THIS
     // (runCommand) layer only — resolveWindowsShellSpawn stays
-    // fail-closed. (a) Absolute non-tool .exe outside any temp/tmp
-    // segment: caller named the concrete file (no PATH/cwd/shell
-    // search); legitimate non-allowlisted installs (C:\Tools\git\
-    // git.exe, scoop/pnpm layouts, versioned Python dirs) keep working.
-    // (b) Bare generic names (git/node/tar/7z/g++): legacy PATH direct
-    // spawn only when NO corroborated system root exists (minimal/
-    // stripped CI envs); with corroboration, where-found-untrusted
-    // stays fail-closed above. Tool basenames, paired-%/trailing-dot
-    // spellings, .cmd/.bat shell code and relative paths stay closed.
-    // F-13: no resurrection — absolute .exe outside trusted roots and bare generic names with no corroborated root must NOT direct/PATH-spawn here (planted C:\Tools\evil.exe / PATH tool); resolver refusal propagates. Only the vetted-.cmd ComSpec rescue above applies.
+    // fail-closed. (a) Absolute non-tool .exe outside temp/tmp:
+    // caller named the concrete file (no PATH/cwd/shell search).
+    // (b) Bare generic names: legacy PATH direct spawn only when NO
+    // corroborated system root exists (minimal CI envs). Tool
+    // basenames, paired-%/trailing-dot spellings, .cmd/.bat shell
+    // code and relative paths stay closed.
+    const legacySegments = typeof command === "string" ? command.split(/[\\/]/).map((s) => s.toLowerCase()) : [];
+    if (clean && !isTool && absolute && /\.exe$/i.test(command) && !legacySegments.includes("temp") && !legacySegments.includes("tmp")) {
+      return { command, direct: true };
+    }
+    if (clean && !isTool && /^[a-z0-9_+][a-z0-9_+-]*(\.exe)?$/i.test(command) && !resolveTrustedWindowsSystemRoot(env)) {
+      return { command, direct: true };
+    }
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32
@@ -2090,7 +2083,7 @@ export function runCommand(command, args, options = {}) {
     // F-16: legacy opt-in rejected explicitly; not threaded as a no-op.
     if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
-    if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]);
+    if (resolved.shell) assertNoJoinedWindowsShellExpansion(spawnArgs); // F-17 (this round): command token checked separately (quoteWindowsShellCommand/directExe); cross command-arg % pairing over-rejected benign % in command paths
     // F-17 (review): re-vet the vetted csc immediately before spawnSync
     // (resolver already re-hashed; this narrows the remaining window —
     // no handle pinning is available for a path-string spawn).
@@ -2178,7 +2171,7 @@ export function runCommandAndReadStdout(command, args, options = {}) {
     shellOptions = resolved.shell ? { shell: resolved.shell } : {};
     if (resolved.shell) throwIfLegacyEnvExpansionOptIn({ allowWindowsEnvExpansion: _allowWindowsEnvExpansion });
     spawnArgs = resolved.shell ? quoteArgsForWindowsShell(args) : args;
-    if (resolved.shell) assertNoJoinedWindowsShellExpansion([spawnCommand, ...spawnArgs]);
+    if (resolved.shell) assertNoJoinedWindowsShellExpansion(spawnArgs); // F-17 (this round): command token checked separately; see runCommand
     // F-13 (review): mirror runCommand's post-resolver vetted-csc re-vet —
     // the resolver fallback can resurrect a clean absolute non-tool .exe
     // as a direct spawn after rejecting a forged/hash-mismatched token,

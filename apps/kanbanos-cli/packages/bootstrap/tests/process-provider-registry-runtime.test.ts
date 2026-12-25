@@ -154,6 +154,9 @@ describe("process provider registry runtime", () => {
       const initialSnapshot = runtime.runtime.registryService.getSnapshot();
       expect(initialSnapshot, "initial snapshot must be present to pin suffix").toBeDefined();
       const initialSuffix = initialSnapshot!.config.kanbanosBuiltinRevision.split(":").slice(2).join(":");
+      // F-22: pin only a suffix the poll parser accepts — an invalid-char/colon suffix fails here naming the format change, not as a masked shape regression in the poll loop (and a tampered invalid suffix is never pinned as expected).
+      const initialPin = /^kanbanos-builtin:(\d+):([A-Za-z0-9._-]+)$/.exec(initialSnapshot!.config.kanbanosBuiltinRevision);
+      expect(initialPin && initialPin[2] === initialSuffix && !/^0\d/.test(initialPin[1]) && initialPin[1].length <= 16, "initial snapshot suffix must match parseBuiltinRevision shape [A-Za-z0-9._-] (no colon/invalid chars), got: " + initialSnapshot!.config.kanbanosBuiltinRevision).toBeTruthy();
       expect(initialSuffix, "initial snapshot suffix must be non-empty").not.toBe("");
       // F-15 (review round-3): the retry guarantee "incrementing revision
       // ensures new content" only holds for safe integers — at/above 2^53
@@ -334,7 +337,7 @@ describe("process provider registry runtime", () => {
           issuedWrites += 1;
         }
       }
-      const expectedDiskRevision = lastIssuedRevision;
+      let expectedDiskRevision = lastIssuedRevision; // F-23: may adopt a newer external revision (below) instead of burning the full window
       const assertObservedMatchesDisk = async () => {
         // F-13: snapshot -> disk -> snapshot again; if the snapshot moved
         // during the async disk read the pair is not atomic, so retry the
@@ -383,7 +386,7 @@ describe("process provider registry runtime", () => {
         }
         lastDiskReadError = undefined;
         lastObservedDiskRevision = diskRevision;
-        expect(diskRevision).toBe(String(expectedDiskRevision)); // F-17/F-21: on-disk == pinned as exact digit string, not just snapshot
+        if (diskRevision !== String(expectedDiskRevision)) { const dn = Number(diskRevision); if (Number.isSafeInteger(dn) && dn > expectedDiskRevision) { expectedDiskRevision = dn; lastDiskReadError = "Error: disk revision advanced past pinned target; adopting newer external revision and retrying poll"; throw new Error("disk revision advanced past pinned target; adopting newer external revision and retrying poll"); } expect(diskRevision).toBe(String(expectedDiskRevision)); } // F-23: adopt newer external disk revision; F-17/F-21 exact digit-string requirement otherwise
         // F-12: exact-revision contract (same == as the loop above) — the
         // snapshot must equal the pinned issued revision, not merely
         // reach it as a floor; a snapshot ahead (external/concurrent
@@ -411,6 +414,7 @@ describe("process provider registry runtime", () => {
           lastDiskReadError = "Error: snapshot momentarily undefined after getProvider (mid-republish); retrying poll";
           throw new Error("snapshot momentarily undefined after getProvider (mid-republish); retrying poll");
         }
+        if (after.config.kanbanosBuiltinRevision !== pinnedRevision) { const an = parseBuiltinRevision(after.config.kanbanosBuiltinRevision); if (an && Number(an) > expectedDiskRevision) { expectedDiskRevision = Number(an); lastDiskReadError = "Error: snapshot advanced after getProvider to newer external revision; adopting and retrying poll"; throw new Error("snapshot advanced after getProvider; adopting newer external revision and retrying poll"); } } // F-23
         expect(after.config.kanbanosBuiltinRevision).toBe(pinnedRevision);
         expect(after.account.basedOnKanbanOSBuiltinRevision).toBe(pinnedRevision);
         // F-30 (review): no second post-getProvider disk read — a

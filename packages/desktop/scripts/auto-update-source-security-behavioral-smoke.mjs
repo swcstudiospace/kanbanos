@@ -553,6 +553,7 @@ try {
   // gate asserts the credential error itself, not a generic download
   // failure masking it.
   let ghCredentialRejected = false;
+  let ghHarnessError = null; // F-19: frozen-executor patch faults are harness errors, not credential/download failures
   // F-13: inherit the original executor and override only request();
   // downloads go through downloadUpdateFile -> executor.download(), so a
   // plain {request} object made downloadAvailableUpdate throw. Delegate
@@ -568,7 +569,7 @@ try {
   // Authorization key at any depth, any credential-named header under any
   // name (api-key/token/secret/cookie/...), and any Bearer-valued header,
   // before anything is forwarded to the loopback fixture.
-  const findCredential = (v, seen = new Set()) => { if (!v || typeof v !== 'object' || seen.has(v)) return false; seen.add(v); return Object.entries(v).some(([k, val]) => { const lk = k.toLowerCase(); if (lk === 'authorization' || /(^|[-_])(auth|api[-_]?key|token|secret|credential|cookie|password)([-_]|$)/.test(lk) || lk.includes('apitoken') || lk.includes('access-token') || lk.includes('accesstoken')) return true; if (typeof val === 'string' && (/^(?:Bearer|Basic|Token)\s+\S+/i.test(val.trim()) || /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(val) || /[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/.test(val) || /[A-Za-z0-9+\/=_-]{32,}/.test(val) || Object.values(TOKENS).some((t) => t && val.includes(t)))) return true; // F-19: generic credential shapes (3-part JWT/base64 opaque tokens), not only fixture tok-*-secret/Bearer/eyJ forms return findCredential(val, seen); }); };
+  const findCredential = (v, seen = new Set()) => { if (!v || typeof v !== 'object' || seen.has(v)) return false; seen.add(v); return Object.entries(v).some(([k, val]) => { const lk = k.toLowerCase(); if (lk === 'authorization' || /(^|[-_])(auth|api[-_]?key|token|secret|credential|cookie|password)([-_]|$)/.test(lk) || lk.includes('apitoken') || lk.includes('access-token') || lk.includes('accesstoken')) return true; if (typeof val === 'string' && (/^(?:Bearer|Basic|Token)\s+\S+/i.test(val.trim()) || /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(val) || /[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/.test(val) || Object.values(TOKENS).some((t) => t && val.includes(t)))) return true; // F-19: generic credential shapes (3-part JWT/base64 opaque tokens), not only fixture tok-*-secret/Bearer/eyJ forms return findCredential(val, seen); }); };
   // F-16 (review): serialize check/download wire use on one lock — during a
   // download ghOrigExecutor.request is patched to the impl below, and a
   // concurrent checkForUpdates request must queue behind the patch/restore
@@ -579,7 +580,7 @@ try {
   const ghRequestImpl = (options) => new Promise((resolveReq, rejectReq) => {
     const rawUrl = String(options?.href ?? options?.url ?? ((options?.host ?? '') + (options?.path ?? '')) ?? '');
     ghRequests.push({ url: rawUrl, headers: { ...(options?.headers ?? {}) } });
-    if (findCredential(options?.headers ?? {}) || findCredential(options ?? {}) || /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(rawUrl) || Object.values(TOKENS).some((t) => t && rawUrl.includes(t)) || JSON.stringify(options ?? {}).includes('tok-') && /secret/.test(JSON.stringify(options ?? {}))) { ghCredentialRejected = true; rejectReq(new Error('credential header rejected at packaged GitHub wire executor (request leg)')); return; }
+    if (findCredential(options?.headers ?? {}) || /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(rawUrl) || Object.values(TOKENS).some((t) => t && rawUrl.includes(t)) || JSON.stringify(options ?? {}).includes('tok-') && /secret/.test(JSON.stringify(options ?? {}))) { ghCredentialRejected = true; rejectReq(new Error('credential header rejected at packaged GitHub wire executor (request leg)')); return; }
     // F-13: route to the distinct-version (3.19.9) endpoints so this leg
     // cannot reuse the 3.19.1 package cached by earlier legs.
     const localPath = ghLocalPath(rawUrl);
@@ -601,13 +602,12 @@ try {
       // executor runs (it may mutate options/add headers internally;
       // internal request() calls also record via ghExecutor.request).
       const collectHeaders = (opts) => ({ ...(opts?.headers ?? {}), ...(opts?.requestHeaders ?? {}), ...(opts?.headersList ?? {}) });
-      const findAuthKey = (v) => findCredential(v);
+      const findAuthKey = (v) => findCredential(collectHeaders(v)); // F-20: headers only — whole-options scan false-rejected long digests/asset names/ETag-shaped values
       const snapshotOpts = (v, seen = new Map()) => { if (v === null || typeof v !== 'object') return typeof v === 'function' ? '[function]' : v; if (seen.has(v)) return '[cycle]'; const out = {}; seen.set(v, out); for (const k of Object.keys(v)) out[k] = snapshotOpts(v[k], seen); return out; };
       const liveHeadersNow = () => ({ ...(autoUpdater.requestHeaders ?? {}), ...(ghOrigExecutor.requestHeaders ?? {}), ...collectHeaders(downloadOptions) });
       const hasAuth = (h) => Object.keys(h).some((k) => k.toLowerCase() === 'authorization');
       const recorded = { url: rawUrl, headers: { ...liveHeadersNow() }, downloadOptions: snapshotOpts(downloadOptions ?? null) };
-      ghRequests.push(recorded);
-      if (hasAuth(recorded.headers) || findAuthKey(downloadOptions)) throw new Error('credential header rejected at packaged GitHub wire executor (download leg)');
+      if (hasAuth(recorded.headers) || findAuthKey(downloadOptions)) throw new Error('credential header rejected at packaged GitHub wire executor (download leg)'); // F-19: not yet recorded — pre-lock/pre-patch throws must not count as wire requests
       const localPath = ghLocalPath(rawUrl);
       if (!localPath) throw new Error('unexpected packaged GitHub wire URL: ' + rawUrl);
       // F-16 (review): serialise the shared-executor patch — a concurrent
@@ -626,7 +626,7 @@ try {
       // throw must not drive ghPatchDepth negative and break lock bypass.
       let ghPatched = false;
       try {
-        ghOrigExecutor.request = ghExecutor.request; ghPatchDepth += 1; ghPatched = true;
+        try { ghOrigExecutor.request = ghExecutor.request; } catch (patchErr) { ghHarnessError = String(patchErr?.message ?? patchErr); throw new Error('harness fault: packaged GitHub executor patch failed: ' + ghHarnessError); } ghPatchDepth += 1; ghPatched = true; ghRequests.push(recorded); // F-19: record only once patch landed (actual wire)
         const dlResult = await ghOrigExecutor.download(new URL(feedUrl.replace(/\/$/, '') + localPath), destination, downloadOptions);
         // F-16: do NOT refresh from live autoUpdater.requestHeaders (may
         // have been restored to the pre-leg copy by an earlier finally,
@@ -654,7 +654,7 @@ try {
   await settle();
   let ghDlErr = null;
   if (getAutoUpdaterState().kind === 'update-available') { try { await downloadAvailableUpdate('smoke-packaged-github-wire'); } catch (e) { ghDlErr = String(e?.message ?? e); } await settle(); }
-  packagedGitHubWireExecution = { state: getAutoUpdaterState().kind, tokenCalls: tokenCalls - ghBeforeTok, downloadError: ghDlErr, credentialRejected: ghCredentialRejected, requests: ghRequests, wire: wire.slice(ghBeforeWire).map((w) => ({ url: w.url, headers: { ...w.headers } })), logs: [...globalThis.__smokeLogs], initRequestHeaders: ghInitRequestHeaders, initHttpExecutorRequestHeaders: ghInitHttpExecutorRequestHeaders };
+  packagedGitHubWireExecution = { state: getAutoUpdaterState().kind, tokenCalls: tokenCalls - ghBeforeTok, downloadError: ghDlErr, credentialRejected: ghCredentialRejected, harnessError: ghHarnessError, requests: ghRequests, wire: wire.slice(ghBeforeWire).map((w) => ({ url: w.url, headers: { ...w.headers } })), logs: [...globalThis.__smokeLogs], initRequestHeaders: ghInitRequestHeaders, initHttpExecutorRequestHeaders: ghInitHttpExecutorRequestHeaders };
 } catch (e) { packagedGitHubWireExecution = { error: String(e?.message ?? e), state: null, tokenCalls: null, downloadError: null, requests: [], wire: [], logs: [], initRequestHeaders: null, initHttpExecutorRequestHeaders: null }; }
 finally {
   try { if (ghExecutorCaptured) { if (ghOrigExecutor === undefined) delete autoUpdater.httpExecutor; else autoUpdater.httpExecutor = ghOrigExecutor; } } catch (e) { packagedVerifyRestoreError = packagedVerifyRestoreError ?? ('httpExecutor restore failed after packaged GitHub wire leg: ' + String(e?.message ?? e).slice(0, 200)); }

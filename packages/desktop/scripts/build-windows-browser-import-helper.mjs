@@ -110,10 +110,12 @@ const envNamedCsc = isTrustedCscCandidate(process.env.KANBANOS_CSC_PATH);
 // Framework64 csc that also exists and spuriously fail the arm64 gate even
 // though the env-named candidate passed vetting. x64 keeps well-known-first.
 const cscPath =
-  (targetArch === "arm64" ? envNamedCsc : undefined) ??
-  // F-20: candidates are already realpath-vetted by isTrustedCscCandidate (existence proven there); no existsSync re-check that could follow a swapped junction — first vetted wins.
+  envNamedCsc ??
+  // F-24 (this round): explicitly vetted env-named candidate preferred on
+  // every arch when present (x64 included) — never silently substitute a
+  // well-known Framework csc for the intended Roslyn compiler.
   cscCandidates[0];
-if (envNamedCsc && cscPath && cscPath !== envNamedCsc) console.warn(`[browser-import-helper] KANBANOS_CSC_PATH=${envNamedCsc} differs from selected csc ${cscPath}; using selected vetted candidate (arm64 requires the env-named csc)`);
+if (envNamedCsc && cscPath && cscPath !== envNamedCsc) console.warn(`[browser-import-helper] KANBANOS_CSC_PATH=${envNamedCsc} differs from selected csc ${cscPath}; using selected vetted candidate (explicitly vetted env-named csc preferred when present)`);
 if (targetArch === "arm64" && (!envNamedCsc || !cscPath || cscPath !== envNamedCsc)) {
   throw new Error(
     "Windows arm64 browser import helper requires KANBANOS_CSC_PATH pointing to a trusted arm64-capable Roslyn csc.exe",
@@ -217,17 +219,20 @@ try {
   if (typeof error?.code === "string" && error.code && typeof error?.syscall === "string" && ["open", "read"].includes(error.syscall)) {
     throw new Error(`browser-import helper: csc vetting read failed in vetWindowsCscForSpawn for candidate ${cscPath} (${error.code}: ${msg})`, { cause: error });
   }
-  if (typeof error?.code !== "string" && /failed with code \d+/.test(msg)) {
+  if (/failed with code \d+/.test(msg)) { // F-25: genuine compilation exit classified before any 'refusing' text in diagnostics
     throw new Error(`browser-import helper: csc compilation failed (${msg})`, { cause: error });
   }
-  if (/failed pre-spawn re-vet|content changed since vetting|refusing csc\.exe/i.test(msg)) {
+  if (/content changed since vetting/.test(msg)) {
+    throw new Error(`browser-import helper: csc content changed since vetting (hash mismatch) for candidate ${cscPath}: ${msg}`, { cause: error });
+  }
+  if (/failed pre-spawn re-vet|failing resolver re-vet|refusing csc\.exe/i.test(msg)) {
     throw new Error(
       `browser-import helper: csc candidate ${cscPath} was vetted by isTrustedWindowsCscCandidate but runCommand re-check/spawn refused it: ${msg}`,
       { cause: error },
     );
   }
   throw new Error(
-    `browser-import helper: csc candidate ${cscPath} was vetted by isTrustedWindowsCscCandidate but runCommand re-check/spawn refused it: ${msg}`,
+    `browser-import helper: csc spawn/vetting failed unexpectedly for candidate ${cscPath}: ${msg}`,
     { cause: error },
   );
 } finally {
