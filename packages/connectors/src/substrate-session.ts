@@ -325,7 +325,7 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // hash interpretation so an operator provisioning the natural bare-hex
   // SPKI fingerprint (no `sha256:` prefix) does not fail every attestation.
   // Trust still requires the presented key's SPKI digest to equal the pin.
-  const hashPin = /^(?:sha256:)?([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // F-2 (round2): bare 64-hex is also tried as an SPKI-digest fingerprint; signature verification against the raw-interpretation pinned key is still required, so trying both interpretations cannot accept an unsigned/wrong key
+  const hashPin = /^sha256:([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // F-1/F-2: hash pins require the sha256: prefix — bare 64-hex is the raw key only (disjoint interpretations), so a raw-key pin can never be satisfied by a different key whose SPKI digest equals it
   if (hashPin !== undefined) {
     const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
@@ -365,8 +365,11 @@ const defaultProbe: SubstrateProbe = async (url, timeoutMs, token, serverKeyFing
       { method: "GET", headers: { [SUBSTRATE_CHALLENGE_HEADER]: nonce } },
       timeoutMs,
     );
-    // F-3 (round2): a genuine Substrate may answer the unauthenticated challenge with 401 (like Phoenix) plus proof headers — accept any status here and let header attestation below decide, matching the register path. Non-2xx without valid proof still fails.
+    // F-7: only 2xx or 401 (pre-registration) may pass the probe, and only with
+    // valid attestation — accepting 404/500 with replayed headers would conflate
+    // attestation-pass with reachability and misclassify the register outcome.
     return (
+      ((response.status >= 200 && response.status < 300) || response.status === 401) &&
       headerValue(response.headers, SUBSTRATE_SERVICE_HEADER).toLowerCase() === SUBSTRATE_SERVICE_ID &&
       verifyAttestation(response.headers, nonce, expectedEndpointOf(parsed), serverKeyFingerprint)
     );
@@ -394,8 +397,9 @@ interface SubstrateHttpResponse {
  *  Local+remote tuple distinguishes a fresh dial (new local port). */
 function isSameSocketConnection(a: Socket | undefined, b: Socket | undefined): boolean {
   if (a === undefined || b === undefined) return false;
-  if (a === b) return true;
-  return a.remoteAddress === b.remoteAddress && a.remotePort === b.remotePort && a.localAddress === b.localAddress && a.localPort === b.localPort && a.localPort !== undefined;
+  // F-8: identity only — a tuple match could false-positive on a reused
+  // keep-alive wrapper for a closed-and-redialled connection with the same tuple.
+  return a === b;
 }
 
 /** One HTTP round-trip on `agent`; when `expectedSocket` is set the body is only
@@ -887,7 +891,10 @@ export class SubstrateSessionRegistry {
     if (record.seenRequestIds.size >= SUBSTRATE_MAX_SEEN_REQUEST_IDS) return dropped("capacity");
 
     record.seenRequestIds.add(request.requestId);
-    record.pending.push(Object.freeze({ ...request }));
+    // F-17: snapshot only the known primitive fields (single reads) — caller
+    // mutation of the original object after acceptance cannot reach pending.
+    const { requestId, targetSessionId, fromAgentId, message, fromAgentToken } = request;
+    record.pending.push(Object.freeze({ requestId, targetSessionId, fromAgentId, message, ...(fromAgentToken !== undefined ? { fromAgentToken } : {}) }));
     return { status: "accepted", requestId: request.requestId };
   }
 
@@ -911,6 +918,9 @@ export class SubstrateSessionRegistry {
     // that ended, detached, or rotated its token loses queued steering).
     // Verifier-only senders (no local record) must still pass the verifier.
     const stillAuthenticated = pending.filter((request) => {
+      if (request.targetSessionId !== record.sessionId) return false; // F-17: target identity re-checked at drain
+      const drainOwnAgentId = record.agentId ?? this.#deps.ownAgentId?.(record.sessionId);
+      if (drainOwnAgentId !== undefined && request.fromAgentId === drainOwnAgentId) return false; // F-17: self-check re-applied at drain
       if (!isValidSteeringContent(request)) return false; // F-33: re-validate content/ids at drain, not only at intake
       const senders = [...this.#sessions.values()].filter(
         (other) =>
@@ -1056,11 +1066,16 @@ export class SubstrateSessionRegistry {
    *  re-verification (or a squatter taking 7410 after the genuine Substrate died) fails
    *  closed instead of trusting the last proof indefinitely. */
   #isFreshlyVerified(record: SessionRecord): boolean {
-    // Strict expiry with NO in-flight retention: a squatter that binds
-    // 7410 after genuine Substrate exits and stalls probe/register must
-    // lose trust at the interval, not after ~19s of retained proof.
-    // #isStrictlyFreshlyVerified is the same gate; keep one implementation.
-    return this.#isStrictlyFreshlyVerified(record);
+    if (this.#isStrictlyFreshlyVerified(record)) return true;
+    // F-18: MCP-trust gate only (steering stays strict) — while a routine
+    // re-verification is in flight, retain trust for at most one
+    // probe+register timeout past the deadline, so a >interval/2 re-verify
+    // does not flap attaching/attached every cycle. Bounded by the timeouts.
+    if (!record.reverifyInFlight || record.verifiedAt === undefined) return false;
+    const interval = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
+    if (!(interval > 0)) return false;
+    const age = Date.now() - record.verifiedAt;
+    return age >= 0 && age < interval + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS;
   }
 
   /** Strict freshness for BOTH gates (hasVerifiedAttach/MCP trust and
@@ -1298,7 +1313,7 @@ export class SubstrateSessionRegistry {
     if (wasAttached && !expiryRevoked && record.verifiedAt !== undefined) {
       const intervalMs = this.#deps.reverifyIntervalMs ?? SUBSTRATE_REVERIFY_INTERVAL_MS;
       if (intervalMs > 0) {
-        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs - Date.now());
+        const expiryDelayMs = Math.max(0, record.verifiedAt + intervalMs + SUBSTRATE_PROBE_TIMEOUT_MS + SUBSTRATE_REGISTER_TIMEOUT_MS - Date.now()); // F-18: publish revocation only after an in-flight attempt has had probe+register timeouts to settle
         record.cancelExpiry = this.#schedule(() => {
           record.cancelExpiry = undefined;
           if (stale() || record.reverifyGeneration !== generation || record.state !== "attached") return;

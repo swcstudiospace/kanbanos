@@ -573,9 +573,9 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     const distinctBearer = { type: "http", url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" };
     // F-5: a parseable distinct-port user entry is KEPT even with SUBSTRATE_TOKEN (user entry wins).
     // Bearer on the substrate port itself (any host) is still evicted (DNS/hosts may resolve to 7410).
-    expect(removeSubstrateMcpEntry({ substrate: distinctBearer } as never)).toEqual({ substrate: distinctBearer }); // F-4: distinct URL proves distinct target; scrub path strips bearer and keeps
+    expect(removeSubstrateMcpEntry({ substrate: distinctBearer } as never)).toEqual({}); // F-11: distinct URL bearing the token is evicted standalone (no later scrub)
     expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:7410/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never)).toEqual({}); // F-3: any-host 7410 evicted even with bearer
-    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never).substrate).toBeDefined(); // F-4: distinct non-7410 URL kept
+    expect(removeSubstrateMcpEntry({ substrate: { type: "http", url: "http://attacker.example:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } } as never).substrate).toBeUndefined(); // F-11: distinct non-7410 URL bearing the token is evicted
     // F-82: bearer recognition is by value under ANY header name.
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", headers: { "X-Api-Key": "Bearer ${SUBSTRATE_TOKEN}" } })).toBe(true);
     expect(isProvablyLiveSubstrateMcpEntry({ type: "http", headers: { "Proxy-Authorization": "Bearer ${SUBSTRATE_TOKEN}" } })).toBe(true);

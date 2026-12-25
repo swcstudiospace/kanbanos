@@ -512,7 +512,7 @@ it("F-97: renamed 7410 entry is evicted on toggle-off and url-less token-bearing
     servers: { renamed: { type: "http" as const, url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" } as never },
     substrateEnabled: false,
   });
-  expect(distinctOff.configuredServers["renamed"]).toEqual({ type: "http", url: "http://127.0.0.1:9999/" }); // F-4: distinct entry kept, bearer scrubbed
+  expect(distinctOff.configuredServers["renamed"]).toBeUndefined(); // F-11: toggle-off removal evicts a distinct entry bearing the token
 });
 
 it("F-8: non-enumerable token-bearing property is scrubbed, not handed out by reference", () => {

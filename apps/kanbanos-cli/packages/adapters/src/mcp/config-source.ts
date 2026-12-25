@@ -89,6 +89,10 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           }
         }
         try { Object.defineProperty(wrapper["prototype"] as object, "constructor", { value: wrapper, writable: true, enumerable: false, configurable: true }); } catch { /* keep */ }
+        // F-4: sever wrapper.prototype from the live Base.prototype — every
+        // clone-time chain prop is already shadowed above, so post-clone
+        // additions to Base.prototype must not leak into the pristine restore.
+        try { Object.setPrototypeOf(wrapper["prototype"] as object, Object.prototype); } catch { /* keep Base chain */ }
         // F-9: detach from Base.prototype — every clone-time prop is already
         // shadowed above, so post-clone additions to Base.prototype must not
         // leak into the pristine restore.
@@ -365,7 +369,7 @@ function deepFingerprint(value: unknown): string | null {
   // after adoption) must never yield a stable/null fingerprint callers treat
   // as "unchanged" — return a unique sentinel hash so every comparison
   // mismatches and the fast path fails closed to a full refresh/restore.
-  try { return createHash("sha256").update(fp(value)).digest("hex"); } catch { return createHash("sha256").update(`fp-throw:${Date.now()}:${Math.random()}`).digest("hex"); }
+  try { return createHash("sha256").update(fp(value)).digest("hex"); } catch { return createHash("sha256").update("fp-throw").digest("hex"); } // F-5: stable sentinel — a time/random sentinel mismatches every read and forces a full prepare per getSnapshot (DoS)
 }
 
 export interface McpConfigSourceRegistry {

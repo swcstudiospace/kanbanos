@@ -1145,8 +1145,13 @@ export class PhoenixSupervisor {
               // dial gated by the fresh proof+pid above and synchronous
               // childSendable() at send time (beforeSend) — skipping it
               // would never become ready against a close-mode Phoenix.
-              // F-4 (round2): never send the bearer on an unpinned fresh dial — childSendable() proves only pid liveness, not port ownership, so a squatter that won the port after the fresh proof (child alive but unbound) would harvest it. Poll again for a reusable pinned socket instead.
-              if (freshReusable) authenticated = await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshUnauthenticated.socket, childSendable);
+              // F-6: close-mode Phoenix (Connection: close on every response)
+              // never yields a reusable socket — send the authenticated probe
+              // on a fresh dial gated by childSendable() at send time
+              // (beforeSend), after the fresh unauthenticated proof+pid above.
+              authenticated = freshReusable
+                ? await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, freshUnauthenticated.socket, childSendable)
+                : await this.#probeOnce(port, header, budget(), { [PHOENIX_CHALLENGE_HEADER]: authNonce }, agent, undefined, childSendable);
             }
           }
           if (authenticated !== undefined && authenticated.status === 401) {

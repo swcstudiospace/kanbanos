@@ -16,6 +16,7 @@ import {
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
 import { removeSubstrateMcpEntry } from "@kanbanos/connectors";
+import { entryTransport, entryUrls } from "@kanbanos/shared/substrate-mcp-entry"; // F-3: canonical transport/URL discovery (incl. nested connection) for the survivor scan
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
 // 保留环境变量名供旧诊断脚本读取；迁移后的配置路径不会据此启动独立 CUA MCP。
@@ -407,15 +408,19 @@ export function resolveEffectiveMcpConfiguration(input: {
     // labelled/shifted encoding (e.g. Bearer <base64('x:'+token)> or JSON-
     // embedded base64 with a 1-2 byte prefix) is misaligned vs the standalone
     // encoding, but decoding the run itself yields text containing the token.
+    // F-9: a token encoding split by separators (e.g. "Bearer abc-def-…") is
+    // not one regex run — reassemble by stripping separators and re-testing
+    // the whole value, plus decode shifted slices trimmed to a multiple of 4.
+    const compacted = s.replace(/[^A-Za-z0-9+/=_-]/g, "");
+    if (compacted.length >= 8 && encodedTokenForms.some((f) => compacted.includes(f.replace(/[^A-Za-z0-9+/=_-]/g, "")))) return true;
     for (const match of s.matchAll(/[A-Za-z0-9+/=_-]{8,}/g)) {
       const cand = match[0];
       for (let off = 0; off < Math.min(4, cand.length); off += 1) {
-        const slice = cand.slice(off);
+        const slice = cand.slice(off).slice(0, Math.floor(cand.slice(off).length / 4) * 4);
         if (slice.length < 8) continue;
         try {
           if (basicTokenRef(Buffer.from(slice, "base64url").toString("utf8"))) return true;
         } catch { /* ignore */ }
-        // F-9: try every shifted offset (0..3) — a 2-3 byte prefix before the run must still decode to the token
       }
     }
     for (const match of s.matchAll(/[0-9a-fA-F]{16,}/g)) {
@@ -447,9 +452,10 @@ export function resolveEffectiveMcpConfiguration(input: {
         // clean value now and the token later would hide it from this walk
         // while the MCP client later invokes it. Fail closed on any accessor.
         const desc = Object.getOwnPropertyDescriptor(value, k);
-        if (desc !== undefined && !("value" in desc)) return true;
         let val: unknown;
-        try { val = (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
+        // F-10: a benign accessor yielding a clean value is not a token
+        // reference — read it once and recurse; only a throw fails closed.
+        try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
         return containsTokenReference(val, detectionSeen);
       });
     } finally { detectionSeen.delete(value); }
@@ -462,8 +468,7 @@ export function resolveEffectiveMcpConfiguration(input: {
       // Clean callables (broker handlers) stay by reference; token-bearing
       // or accessor-carrying ones fail closed. Prototype accessors could
       // yield a token on later client access, so they also drop (F-11).
-      const hasProtoAccessor = (v: object): boolean => { let p = Object.getPrototypeOf(v); while (p !== null && p !== Object.prototype && p !== Function.prototype) { if (Reflect.ownKeys(p).some((k) => { const d = Object.getOwnPropertyDescriptor(p, k); return d !== undefined && !("value" in d); })) return true; p = Object.getPrototypeOf(p); } return false; };
-      if (hasProtoAccessor(value) || containsTokenReference(value, new Set())) return { keep: false, changed: true, lost: true };
+      if (containsTokenReference(value, new Set())) return { keep: false, changed: true, lost: true }; // F-10: proto-accessor check below evaluates getters instead of dropping any accessor
       // F-5: walk fn.prototype's chain (not just the static chain above):
       // an inherited prototype getter invoked on constructed instances
       // (simulated here with the prototype object as receiver, mirroring
@@ -475,8 +480,11 @@ export function resolveEffectiveMcpConfiguration(input: {
             if (k === "constructor") continue;
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined || "value" in d || typeof d.get !== "function") continue;
-            // F-5/F-14 (round2): never invoke prototype getters during scrub (untrusted code, TOCTOU) — any proto accessor on a by-reference callable fails closed without invocation; a throwing getter is likewise a drop, never clean-by-default.
-            return { keep: false, changed: true, lost: true };
+            // F-10: evaluate once on the prototype object; drop only on a
+            // token yield or a throw — a harmless getter must not evict.
+            let yielded: unknown;
+            try { yielded = d.get.call(protoObj); } catch { return { keep: false, changed: true, lost: true }; }
+            if (typeof yielded === "string" && referencesSubstrateToken(yielded, true)) return { keep: false, changed: true, lost: true };
           }
         }
       }
@@ -513,15 +521,17 @@ export function resolveEffectiveMcpConfiguration(input: {
         // closed above via containsTokenReference; a prototype accessor could
         // yield a token on later client access, so that also fails closed.
         if (containsTokenReference(value, new Set())) return { keep: false, changed: true, lost: true };
-        // F-60: a prototype accessor alone no longer evicts the whole entry
-        // (any class with a getter anywhere) — fail closed only when the
-        // getter, invoked on this instance, actually yields a token ref.
+        // F-10: a prototype accessor alone must not evict a legitimate class
+        // entry — invoke it once on this instance; drop only if it yields a
+        // token reference or throws (fail closed on throw).
         for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
           for (const k of Reflect.ownKeys(p)) {
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined || "value" in d || typeof d.get !== "function") continue;
-            // F-5/F-14 (round2): do not invoke proto getters (side effects/TOCTOU; catch-continue was fail-open for throw-once getters) — any proto accessor on a by-reference entry fails closed uninvoked.
-            return { keep: false, changed: true, lost: true };
+            let yielded: unknown;
+            try { yielded = d.get.call(value); } catch { return { keep: false, changed: true, lost: true }; }
+            if (typeof yielded === "string" && referencesSubstrateToken(yielded, true)) return { keep: false, changed: true, lost: true };
+            if (yielded !== null && (typeof yielded === "object" || typeof yielded === "function") && containsTokenReference(yielded, new Set())) return { keep: false, changed: true, lost: true };
           }
         }
         return { keep: true, value, changed: false, lost: false };
@@ -580,8 +590,8 @@ export function resolveEffectiveMcpConfiguration(input: {
     // (no direct-7410 URL is installed on the enabled path either).
     const stripped = configured[name] as Record<string, unknown> | undefined;
     const conn = stripped?.["connection"];
-    const strippedUrl = [stripped?.["url"], stripped?.["serverUrl"], stripped?.["endpoint"], stripped?.["urlPath"], stripped?.["href"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["url"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["href"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["serverUrl"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["endpoint"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["urlPath"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "");
-    const strippedTransport = [stripped?.["type"], stripped?.["transport"], conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["type"] : undefined, conn !== null && typeof conn === "object" ? (conn as Record<string, unknown>)["transport"] : undefined].find((v): v is string => typeof v === "string" && v.trim() !== "")?.trim().toLowerCase();
+    const strippedUrl = stripped !== undefined && entryUrls(stripped as Record<string, unknown>)[0];
+    const strippedTransport = stripped !== undefined ? entryTransport(stripped as Record<string, unknown>) : undefined; // F-3: canonical deep-nested discovery, not a shallow field list
     const remote = strippedTransport !== undefined && ["http", "https", "sse", "ws", "wss", "websocket", "streamable-http", "streamable_http", "streamablehttp"].includes(strippedTransport);
     // F-2/F-18: evict every URL-less explicit-remote survivor on every
     // path, matching the canonical isBuiltInSubstrateMcpEntry

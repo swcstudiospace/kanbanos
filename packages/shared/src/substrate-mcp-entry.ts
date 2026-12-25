@@ -101,6 +101,18 @@ function entryTransportInternal(entry: Record<string, unknown>): {
       ? readField(connR.rec, "transport")
       : { threw: false, value: undefined },
   ];
+  // F-3: follow deeper nested connection chains (connection.connection…) so a
+  // remote transport spelled there cannot survive the survivor scan.
+  let nested = connR.rec;
+  for (let depth = 0; nested !== undefined && depth < 4; depth += 1) {
+    const r = readField(nested, "connection");
+    if (r.threw) { threw = true; break; }
+    const nextRec = r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) ? (r.value as Record<string, unknown>) : undefined;
+    if (nextRec !== undefined) {
+      candidates.push(readField(nextRec, "type"), readField(nextRec, "transport"));
+    }
+    nested = nextRec;
+  }
   for (const c of candidates) {
     if (c.threw) {
       threw = true;
@@ -349,11 +361,11 @@ export function isBuiltInSubstrateMcpEntry(
   if (urls.length > 0) {
     if (urls.some(urlTargetsBuiltIn7410)) return true;
     if (transport === "stdio") return false;
-    // F-4: a supplied distinct non-7410 URL proves a distinct target even
-    // when it bears a SUBSTRATE_TOKEN-referencing header — resolveEffective
-    // scrubs the bearer and keeps the entry, so config-level removal must
-    // agree (keep), not delete a legitimate distinct-port user server.
-    return false;
+    // F-11: a distinct non-7410 URL bearing the substrate token is still
+    // built-in for removal — standalone removeSubstrateMcpEntry (toggle-off)
+    // has no later scrub, so keeping it would present the long-lived token
+    // to its distinct target. Fail closed: evict.
+    return safeBearer();
   }
   if (transport === "stdio") return false;
   if (safeBearer()) return true;

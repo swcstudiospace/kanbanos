@@ -128,6 +128,8 @@ function identityMemoKey(value: unknown, cacheIdentity?: object): string | null 
         if (d === undefined) { extraParts.push(`${k}=#nodesc`); continue; }
         if (!("value" in d)) { extraParts.push(`${k}=#acc${d.get ? memoRefId(d.get) : 0}/${d.set ? memoRefId(d.set) : 0}`); continue; }
         if (!d.enumerable) extraParts.push(`${k}=${fingerprint(d.value, seen)}`);
+        // F-14: enumerable custom string props on arrays are missed by both the index walk and extraParts — include them.
+        else if (Array.isArray(v) && typeof k === "string" && !/^(0|[1-9]\d*)$/.test(k)) extraParts.push(`${k}=${fingerprint(d.value, seen)}`);
       }
       let fp: string;
       if (Array.isArray(v)) {
@@ -466,6 +468,27 @@ export async function createAppMcpConfigurationSource(input: {
           if (v !== null && typeof v === "object") return createHash("sha256").update(`unkeyable|${memoRefId(v as object)}|${Date.now()}:${Math.random()}`).digest("hex"); // F-11: unique per call — identity-only revision serves stale memo after mutation
           return createHash("sha256").update(`unkeyable|${String(v)}`).digest("hex");
         }
+        // F-15: an accessor anywhere in the plain walk means the revOf snapshot
+        // and prepare's later snapshot are different single reads — a flipping
+        // getter could match the revision while prepare computes different
+        // content. Force a unique revision so the fast path never serves stale;
+        // prepare still snapshots once and computes from that copy.
+        const hasAccessorDeep = (val: unknown, seenAcc = new Set<object>()): boolean => {
+          if (val === null || typeof val !== "object" || seenAcc.has(val)) return false;
+          seenAcc.add(val);
+          try {
+            const protoAcc = Object.getPrototypeOf(val);
+            if (!Array.isArray(val) && protoAcc !== Object.prototype && protoAcc !== null) return false;
+            for (const k of Reflect.ownKeys(val)) {
+              if (Array.isArray(val) && k === "length") continue;
+              const d = Object.getOwnPropertyDescriptor(val, k);
+              if (d !== undefined && !("value" in d)) return true;
+              if (d !== undefined && "value" in d && hasAccessorDeep(d.value, seenAcc)) return true;
+            }
+            return false;
+          } catch { return true; } finally { seenAcc.delete(val); }
+        };
+        if (hasAccessorDeep(v)) return createHash("sha256").update(`accessor|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${Date.now()}:${Math.random()}`).digest("hex");
         if (snap.nonPlain) return createHash("sha256").update(`nonplain|${v !== null && typeof v === "object" ? memoRefId(v as object) : 0}|${nonPlainFp(snap.value)}`).digest("hex");
         const memo = identityMemoKey(snap.value, cacheIdentity ?? (v !== null && typeof v === "object" ? v : undefined));
         if (memo !== null) return memo;
