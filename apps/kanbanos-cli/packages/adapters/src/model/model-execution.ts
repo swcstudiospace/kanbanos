@@ -1372,10 +1372,11 @@ export function stripAnthropicAssistantTextForToolsEnabled(raw: string): string 
       const parts = entry["content"] as unknown[];
       const keptParts = parts.filter((part) => {
         const piece0 = asRecord(part);
-        // F-34: also drop text parts blanked to "" above (Anthropic requires
-        // non-empty content/text blocks); citation-bearing blanked parts are
-        // kept with their citations blanked, as before.
-        const blankedText = piece0?.["type"] === "text" && piece0["text"] === "" && !(Array.isArray(piece0["citations"]) && piece0["citations"].length > 0);
+        // F-34/F-32: also drop text parts blanked to "" above (Anthropic
+        // requires non-empty content/text blocks), including
+        // citation-bearing parts — keeping one would replay an empty text
+        // block with blanked citation fields.
+        const blankedText = piece0?.["type"] === "text" && piece0["text"] === "";
         return piece0?.["type"] !== "thinking" && piece0?.["type"] !== "redacted_thinking" && !blankedText;
       });
       if (keptParts.length !== parts.length) { entry["content"] = keptParts; changed = true; }
@@ -1527,18 +1528,18 @@ export function createOllamaChatFetch(
     // ignored there.
     const envPinOrigin = isKeylessLoopbackCandidate ? envOllamaBaseUrlPinOrigin() : undefined;
     const loopbackPinOrigin = envPinOrigin ?? expectedOrigin;
-    // Exact-pin loopback over https only (F-10): plain http loopback is
-    // refused even when the origin string matches the pin — a co-resident
-    // process bound to port 11434 before the real Ollama would receive the
-    // full prompt/system/history and control the accepted assistant text,
-    // with no TLS or process peer authentication. Only an https loopback
-    // origin equal to the trusted pin is admitted; tools-enabled turns are
-    // additionally refused and loopback tool_calls in responses refused.
+    // Exact-pin loopback only: https loopback, or plain http loopback when
+    // the pin itself is that exact http origin (the stock local daemon
+    // serves http://localhost:11434 with no TLS, so an https pin there can
+    // never handshake) — the protocol is part of the normalized pin origin,
+    // so a mismatched protocol is refused. Residual co-resident-process
+    // risk on the pinned port is bounded below: tools-enabled turns are
+    // refused and loopback tool_calls in responses are refused.
     const isKeylessLoopback =
       isKeylessLoopbackCandidate &&
       loopbackPinOrigin !== undefined && normalizedOllamaOrigin(parsed) === loopbackPinOrigin;
     if (!isCloudOrigin && !isKeylessLoopback) {
-      throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback https origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local); refusing unpinned/mismatched loopback origin ${parsed.origin}`);
+      throw new Error(`Ollama requests are only sent to https://ollama.com (credentialed) or a loopback origin pinned by expectedBaseUrl or the KANBANOS_OLLAMA_BASE_URL environment variable (keyless local; https, or plain http only when the pin is that exact http loopback origin); refusing unpinned/mismatched loopback origin ${parsed.origin}`);
     }
     // F-14: the keyless loopback pin binds an origin string over plain local
     // http with no TLS/process peer authentication — any co-resident process
@@ -1548,12 +1549,13 @@ export function createOllamaChatFetch(
     // send its system/history/tool-result body to that unauthenticated peer
     // nor trust text replayed into a later tools-enabled turn; refuse before
     // anything is sent. Text-only keyless turns keep the pinned-origin path.
-    // Plain http loopback is refused even when the request origin equals
-    // the env/expected pin (isKeylessLoopbackCandidate requires https and
-    // both pins reject non-https): an origin-string match alone gives no
-    // TLS or peer authentication. Tools-enabled turns are refused for
-    // https loopback before anything is sent, and tool_calls in loopback
-    // responses are refused by the guard below.
+    // Plain http loopback is admitted only when the request origin exactly
+    // equals an http loopback pin (isKeylessLoopbackCandidate allows http
+    // or https; both pin sources accept http only for loopback hosts, and
+    // the protocol is part of the normalized pin origin): an origin-string
+    // match alone gives no TLS or peer authentication, so tools-enabled
+    // turns are refused for any keyless loopback before anything is sent,
+    // and tool_calls in loopback responses are refused by the guard below.
     // Text accepted from a loopback turn is not replayed verbatim into
     // later tools-enabled credentialed turns: cloud/Azure sends strip
     // prior assistant text (see strippedBody below / azure-openai-fetch).

@@ -81,7 +81,11 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).toBeDefined();
     expect(stripped).not.toContain(POISON);
     expect(stripped).toContain("tool_use");
-    expect(stripped).toContain("char_location");
+    // F-32: blanked citation-bearing text part is dropped, not kept as an
+    // empty text block with blanked citations.
+    expect(stripped).not.toContain("char_location");
+    const parsed = JSON.parse(stripped ?? "{}") as { messages: Array<{ content: Array<Record<string, unknown>> }> };
+    expect(parsed.messages[0]?.content).toEqual([{ type: "tool_use", id: "t1", name: "f", input: {} }]);
   });
 
   it("anthropic: blanks nested citation content on tools-enabled turns (F-33)", () => {
@@ -94,8 +98,10 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     const stripped = stripAnthropicAssistantTextForToolsEnabled(raw);
     expect(stripped).toBeDefined();
     expect(stripped).not.toContain(POISON);
-    expect(stripped).toContain("content_block_location");
+    expect(stripped).not.toContain("content_block_location");
     expect(stripped).toContain("tool_use");
+    const parsed = JSON.parse(stripped ?? "{}") as { messages: Array<{ content: Array<Record<string, unknown>> }> };
+    expect(parsed.messages[0]?.content).toEqual([{ type: "tool_use", id: "t1", name: "f", input: {} }]);
   });
 
   it("strip fetch: refuses non-JSON-CT ArrayBuffer/Blob and text/plain Request-held bodies (F-32)", async () => {
