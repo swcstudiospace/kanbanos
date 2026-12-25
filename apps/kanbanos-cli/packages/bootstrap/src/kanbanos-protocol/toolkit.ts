@@ -232,10 +232,10 @@ export function hasLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveE
 export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveEnv): boolean {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return false;
   return Object.entries(live as Record<string, unknown>).some(([name, entry]) => {
-    // F-1/F-2: under canonical `substrate`, a URL-less connected/connecting
-    // projection is the real pooled projection — revocation/trusted proof
-    // must fail closed on it, exactly as hasLiveSubstrateMcpEntry does.
-    if (name === "substrate" && isLiveSubstrateMcpEntryStillPresent(entry, hostEnv)) return true;
+    // F-30: a URL-less connected/connecting projection under `substrate`
+    // counts for revocation (hasLiveSubstrateMcpEntry) but is NOT provably
+    // live here — it may be a legitimate distinct-port user server named
+    // `substrate`, and treating it as provably live wedges trusted reload.
     if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
     // F-2: any-host 7410 (e.g. attacker.example:7410) is built-in for the
     // trusted path — canonical removal treats it as such because the host

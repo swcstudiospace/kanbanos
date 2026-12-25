@@ -600,11 +600,12 @@ const defaultRegister: SubstrateRegister = async ({ sessionId, url, token, timeo
     // after answering this bearer-bearing request, so `Connection: close` /
     // a destroyed socket must not reject an otherwise-attested response.
     // Re-attest post-POST only when the socket is still reusable.
-    // F-4: agentId is trusted only after a post-POST attestation on the
-    // pinned socket; a closed/forbidding socket cannot be re-attested, so
-    // fail closed instead of trusting the response body unproved.
-    if (response.socket === undefined || response.socket.destroyed || forbidsReuse(response.headers) || !isSameSocketConnection(response.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
-    await verifyResponder(response.socket);
+    // F-23: a destroyed socket / Connection: close after this response does
+    // not reject it — the POST was sent only after preSend attestation on
+    // the pinned socket and the spec permits closing after answering that
+    // bearer-bearing request. Re-attest post-POST only when still reusable.
+    if (response.socket === undefined || !isSameSocketConnection(response.socket, challenge.socket)) throw new SubstrateUnverifiedResponderError();
+    if (!response.socket.destroyed && !forbidsReuse(response.headers)) await verifyResponder(response.socket);
     return { agentId };
   } finally {
     agent.destroy();

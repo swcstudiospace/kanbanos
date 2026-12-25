@@ -184,7 +184,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
               } catch { /* keep cloned-proto shape for this key */ }
             }
           }
-          Object.setPrototypeOf(clonedProto, Object.prototype); // F-9: detached; all clone-time chain props shadowed above
+          Object.setPrototypeOf(clonedProto, proto); // parent on the original prototype so instanceof Map/Set/Date survives; all clone-time chain props shadowed above
           Object.setPrototypeOf(out, clonedProto);
         } catch { try { Object.setPrototypeOf(out, proto); } catch { /* keep base proto */ } }
         return out;
@@ -228,6 +228,13 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         }
         const ctor = (proto as { constructor?: unknown } | null)?.constructor;
         if (typeof ctor === "function" && /\[native code\]/.test(Function.prototype.toString.call(ctor))) return true;
+        // User class instances: a detached copy loses #private fields /
+        // internal slots (methods throw brand-check errors) and fails
+        // instanceof the original class — keep the original by reference.
+        for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+          const c = (p as { constructor?: unknown }).constructor;
+          if (typeof c === "function" && (c as { prototype?: unknown }).prototype === p) return true;
+        }
         return false;
       } catch { return true; }
     })();
