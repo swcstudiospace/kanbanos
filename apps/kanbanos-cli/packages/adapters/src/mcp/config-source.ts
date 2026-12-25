@@ -110,6 +110,15 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
     const out: unknown[] = [];
     seen.set(value, out);
     for (const item of value) out.push(cloneSnapshotWithFallback(item, seen));
+    // F-40: preserve extra own keys (non-index/symbol/non-enumerable) instead of dropping them.
+    for (const k of Reflect.ownKeys(value)) {
+      if (k === "length" || (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k))) continue;
+      try {
+        const desc = Object.getOwnPropertyDescriptor(value, k);
+        const raw = desc !== undefined && "value" in desc ? desc.value : (value as unknown as Record<PropertyKey, unknown>)[k];
+        Object.defineProperty(out, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
+      } catch { /* keep array shape for this key */ }
+    }
     return out;
   }
   const proto = Object.getPrototypeOf(value);
@@ -146,11 +155,32 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
           seen.set(value, out);
           return copyOwn(out);
         }
-      } catch { /* fall through to same-prototype detach */ }
-      const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
-      seen.set(value, detached);
-      return copyOwn(detached);
+      } catch { /* F-40: failed builtin clone keeps the original by reference (internal slots intact) */ }
+      seen.set(value, value);
+      return value;
     }
+    // F-40: Object.create(proto) copies lose #private fields and internal
+    // slots, so instances whose prototype carries accessors/methods (or a
+    // native/internal-slot builtin) would throw on incompatible receivers.
+    // Keep such nodes by reference, like the dynamic-config snapshot path.
+    const unsafeToDetach = ((): boolean => {
+      try {
+        for (const c of [globalThis.Promise, globalThis.WeakMap, globalThis.WeakSet, globalThis.URL, globalThis.URLSearchParams]) {
+          if (typeof c === "function" && value instanceof (c as abstract new (...a: never[]) => object)) return true;
+        }
+        const ctor = (proto as { constructor?: unknown } | null)?.constructor;
+        if (typeof ctor === "function" && /\[native code\]/.test(Function.prototype.toString.call(ctor))) return true;
+        for (let p: object | null = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+          for (const k of Reflect.ownKeys(p)) {
+            if (k === "constructor") continue;
+            const d = Object.getOwnPropertyDescriptor(p, k);
+            if (d !== undefined && (!("value" in d) || typeof d.value === "function")) return true;
+          }
+        }
+        return false;
+      } catch { return true; }
+    })();
+    if (unsafeToDetach) { seen.set(value, value); return value; }
     const detached: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
     seen.set(value, detached);
     for (const k of Reflect.ownKeys(value)) {
@@ -655,7 +685,7 @@ function createConfigView(
       let strippedNames: string[] = [];
       try {
         strippedNames = Object.keys(staleServers).filter((name) => {
-          try { return isBuiltInSubstrateMcpEntry(staleServers[name], substrateOpts); } catch { return false; }
+          try { return isBuiltInSubstrateMcpEntry(staleServers[name], substrateOpts); } catch { return true; } // F-39: unreadable entry fail-closes to stripped, never kept
         });
       } catch { strippedNames = []; }
       if (strippedNames.length > 0) {

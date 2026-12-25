@@ -29,46 +29,75 @@ const URL_FIELDS = ["url", "serverUrl", "endpoint", "urlPath", "href"] as const;
  *  mcp-config survivor scan already treated connection.url/href as URL
  *  sources) — predicate, survivor scan and live check all read URLs/transport
  *  through these helpers so the sources cannot drift. */
-function connectionRecord(entry: Record<string, unknown>): Record<string, unknown> | undefined {
+/** F-39: a kept-by-reference non-plain entry may carry a prototype accessor
+ *  that throws after disposal. Reads must never escape the predicates —
+ *  a throw is reported so callers fail closed (drop / still-live) instead
+ *  of throwing or treating the field as absent. */
+function readField(obj: Record<string, unknown>, key: PropertyKey): { threw: boolean; value: unknown } {
   try {
-    const conn = entry["connection"];
-    return conn !== null && typeof conn === "object" && !Array.isArray(conn)
-      ? (conn as Record<string, unknown>)
-      : undefined;
+    return { threw: false, value: obj[key] };
   } catch {
-    return undefined;
+    return { threw: true, value: undefined };
   }
 }
-export function entryUrls(entry: Record<string, unknown>): string[] {
+function connectionRecord(entry: Record<string, unknown>): { rec: Record<string, unknown> | undefined; threw: boolean } {
+  const r = readField(entry, "connection");
+  if (r.threw) return { rec: undefined, threw: true };
+  const conn = r.value;
+  return {
+    rec: conn !== null && typeof conn === "object" && !Array.isArray(conn) ? (conn as Record<string, unknown>) : undefined,
+    threw: false,
+  };
+}
+function entryUrlsInternal(entry: Record<string, unknown>): { urls: string[]; threw: boolean } {
   const urls: string[] = [];
+  let threw = false;
   for (const field of URL_FIELDS) {
-    const url = entry[field];
-    if (typeof url === "string" && url.trim() !== "") urls.push(url.trim());
+    const r = readField(entry, field);
+    if (r.threw) { threw = true; continue; }
+    if (typeof r.value === "string" && r.value.trim() !== "") urls.push(r.value.trim());
   }
-  const conn = connectionRecord(entry);
+  const connR = connectionRecord(entry);
+  if (connR.threw) threw = true;
+  const conn = connR.rec;
   if (conn !== undefined) {
     for (const field of URL_FIELDS) {
-      const url = conn[field];
-      if (typeof url === "string" && url.trim() !== "") urls.push(url.trim());
+      const r = readField(conn, field);
+      if (r.threw) { threw = true; continue; }
+      if (typeof r.value === "string" && r.value.trim() !== "") urls.push(r.value.trim());
     }
   }
-  return urls;
+  return { urls, threw };
+}
+export function entryUrls(entry: Record<string, unknown>): string[] {
+  return entryUrlsInternal(entry).urls;
+}
+function entryTransportInternal(entry: Record<string, unknown>): { transport: string | undefined; threw: boolean } {
+  const connR = connectionRecord(entry);
+  let threw = connR.threw;
+  const candidates = [
+    readField(entry, "type"),
+    readField(entry, "transport"),
+    connR.rec !== undefined ? readField(connR.rec, "type") : { threw: false, value: undefined },
+    connR.rec !== undefined ? readField(connR.rec, "transport") : { threw: false, value: undefined },
+  ];
+  for (const c of candidates) {
+    if (c.threw) { threw = true; continue; }
+    if (typeof c.value === "string" && c.value.trim() !== "")
+      return { transport: c.value.trim().toLowerCase(), threw };
+  }
+  return { transport: undefined, threw };
 }
 export function entryTransport(entry: Record<string, unknown>): string | undefined {
-  const conn = connectionRecord(entry);
-  for (const candidate of [
-    entry["type"],
-    entry["transport"],
-    conn?.["type"],
-    conn?.["transport"],
-  ]) {
-    if (typeof candidate === "string" && candidate.trim() !== "")
-      return candidate.trim().toLowerCase();
-  }
-  return undefined;
+  return entryTransportInternal(entry).transport;
+}
+function hasCommandInternal(entry: Record<string, unknown>): { has: boolean; threw: boolean } {
+  const r = readField(entry, "command");
+  if (r.threw) return { has: false, threw: true };
+  return { has: typeof r.value === "string" && r.value.trim() !== "", threw: false };
 }
 function hasCommand(entry: Record<string, unknown>): boolean {
-  return typeof entry["command"] === "string" && entry["command"].trim() !== "";
+  return hasCommandInternal(entry).has;
 }
 const REMOTE_TRANSPORTS = new Set([
   "http",
@@ -117,7 +146,7 @@ export function isSubstrateBearerEntry(
 ): boolean {
   if (typeof value === "string") return tokenValueMatches(value, opts) || /\$\{?SUBSTRATE_TOKEN(?![A-Za-z0-9_])/i.test(value);
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
-  return isSubstrateBearer(value as Record<string, unknown>, opts);
+  try { return isSubstrateBearer(value as Record<string, unknown>, opts); } catch { return true; } // F-39: throwing bearer accessor fail-closes
 }
 function isSubstrateBearer(
   entry: Record<string, unknown>,
@@ -275,24 +304,31 @@ export function isBuiltInSubstrateMcpEntry(
 ): boolean {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
   const entry = value as Record<string, unknown>;
-  const transport = entryTransport(entry);
+  // F-39: any throwing url/type/command/bearer accessor fail-closes to
+  // built-in (drop) — never throw, never treat the unreadable field as absent.
+  const safeBearer = (): boolean => { try { return isSubstrateBearer(entry, opts); } catch { return true; } };
+  const transportR = entryTransportInternal(entry);
+  const urlsR = entryUrlsInternal(entry);
+  const commandR = hasCommandInternal(entry);
+  if (transportR.threw || urlsR.threw || commandR.threw) return true;
+  const transport = transportR.transport;
   // F-3: URL/bearer take precedence over a spurious `command` on http-shaped
   // entries — only a genuine stdio transport proves a distinct local target.
-  const urls = entryUrls(entry);
+  const urls = urlsR.urls;
   if (urls.length > 0) {
     if (urls.some(urlTargetsBuiltIn7410)) return true;
     if (transport === "stdio") return false;
     // F-4: a distinct non-7410 URL bearing the substrate token is still a
     // token-bearing substrate entry — callers using this predicate alone
     // (removeSubstrateMcpEntry) must evict it, not hand it to the client.
-    return isSubstrateBearer(entry, opts);
+    return safeBearer();
   }
   if (transport === "stdio") return false;
-  if (isSubstrateBearer(entry, opts)) return true;
-  if (hasCommand(entry)) return false;
+  if (safeBearer()) return true;
+  if (commandR.has) return false;
   // URL-less explicit-remote without a bearer reaches the client-defaulted
   // 7410 target, so it is fail-closed built-in (header contract).
-  return hasExplicitRemoteTransport(entry);
+  return transport !== undefined && REMOTE_TRANSPORTS.has(transport);
 }
 
 /** Live-projection predicate (fail-closed revocation proof): true when a
@@ -305,21 +341,31 @@ export function isProvablyLiveSubstrateMcpEntry(
 ): boolean {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
   const entry = value as Record<string, unknown>;
+  // F-39: throwing status/url/type/command/bearer accessors fail closed to
+  // still-live (never throw out of the revocation proof).
+  const safeBearer = (): boolean => { try { return isSubstrateBearer(entry, opts); } catch { return true; } };
+  const statusR = readField(entry, "status");
+  if (statusR.threw) return true;
   const status =
-    typeof entry["status"] === "string" ? entry["status"].trim().toLowerCase() : undefined;
-  const transport = entryTransport(entry);
-  const urls = entryUrls(entry);
+    typeof statusR.value === "string" ? statusR.value.trim().toLowerCase() : undefined;
+  const transportR = entryTransportInternal(entry);
+  const urlsR = entryUrlsInternal(entry);
+  const commandR = hasCommandInternal(entry);
+  if (status !== undefined && status !== "connected" && status !== "connecting") return false;
+  if (transportR.threw || urlsR.threw || commandR.threw) return true;
+  const transport = transportR.transport;
+  const urls = urlsR.urls;
   // F-3: a terminal/stale projection status proves the entry unreachable, so
   // it is not provably live even when it targets loopback 7410 or bears a token.
   if (urls.length > 0) {
     if (transport === "stdio") return false;
     if (status !== undefined && status !== "connected" && status !== "connecting") return false;
-    return urls.some(urlTargetsLoopback7410) || isSubstrateBearer(entry, opts);
+    return urls.some(urlTargetsLoopback7410) || safeBearer();
   }
   if (status !== undefined && status !== "connected" && status !== "connecting") return false;
   if (transport === "stdio") return false;
-  if (isSubstrateBearer(entry, opts)) return true;
-  if (hasCommand(entry)) return false;
+  if (safeBearer()) return true;
+  if (commandR.has) return false;
   // F-5: URL-less connected/connecting remote projections fail closed.
   return (status === "connected" || status === "connecting") && hasExplicitRemoteTransport(entry);
 }
