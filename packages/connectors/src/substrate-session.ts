@@ -334,14 +334,11 @@ function verifyAttestation(headers: IncomingMessage["headers"], nonce: string, e
   // only when its SHA-256 (raw/SPKI both tried) equals the pin, then verify
   // the signature with that bound key.
   const fpTrim = fingerprint?.trim() ?? "";
-  // F-42: a bare 64-hex pin is tried BOTH as raw key material (via
-  // pinnedEd25519Key above) and as a SHA-256 hash pin binding the
-  // presented key — the previously supported bare-fingerprint meaning
-  // (spec §7) — so existing bare-SHA-256 deployments keep attaching;
-  // either way the trusted key is determined by the pin, never freely
-  // by the responder. Explicit `sha256:` pins bind as digests only.
+  // F-53: a bare pin has ONE meaning — raw key material via
+  // pinnedEd25519Key above (bare values are never reinterpreted as
+  // digests). Only an explicit `sha256:` pin binds as a digest.
   let hashPinBytes: Buffer | null = null;
-  const sha256Body = /^sha256:(.+)$/i.exec(fpTrim)?.[1] ?? (/^[0-9a-fA-F]{64}$/.test(fpTrim) ? fpTrim : undefined);
+  const sha256Body = /^sha256:(.+)$/i.exec(fpTrim)?.[1];
   if (sha256Body !== undefined) {
     const b = sha256Body.trim();
     const decodedPin = /^[0-9a-fA-F]{64}$/.test(b) ? Buffer.from(b, "hex") : Buffer.from(b, "base64url");

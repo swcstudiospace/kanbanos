@@ -283,6 +283,26 @@ function tokenScalarMatches(value: string, tokenValues: string[]): boolean {
   const decodedHit = (dec: string): boolean => { let hit = decodedCache.get(dec); if (hit === undefined) { hit = decodedRe.test(dec); decodedCache.set(dec, hit); } return hit; };
   const minLongByteLen = Math.min(...longEntries.map((tf) => tf.byteLength));
   const minB64Len = Math.max(4, Math.ceil(minLongByteLen / 3) * 4); // F-25: no 8-char floor for short tokens
+  // F-52: separator-split base64 of prefix+token matches neither compactHit (token-alone forms) nor the fragmented original runs below — strip separators, decode from each fragment boundary (offsets 0-3), and test the decoded text.
+  {
+    const strippedB64 = nfkc.replace(/[^A-Za-z0-9+/=_-]/g, "");
+    if (strippedB64.length >= 4) {
+      const starts = new Set<number>([0]);
+      let si = 0; let prevSep = true;
+      for (const ch of nfkc) { if (/[A-Za-z0-9+/=_-]/.test(ch)) { if (prevSep) starts.add(si); si += 1; prevSep = false; } else prevSep = true; }
+      let budget = 128;
+      for (const start of starts) {
+        if (budget-- <= 0) break;
+        for (let off = 0; off < 4; off += 1) {
+          const rest = strippedB64.slice(start + off);
+          const slice = rest.slice(0, Math.floor(rest.length / 4) * 4);
+          if (slice.length < Math.max(4, minB64Len)) continue;
+          const dec = b64DecodeToString(slice);
+          if (dec !== null && utf8Encoder.encode(dec).length >= minLongByteLen && decodedHit(dec)) return true;
+        }
+      }
+    }
+  }
   const seenSlices = new Set<string>();
   for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{4,}/g)) { // F-35: {8,} missed base64(prefix+shortToken) runs under 8 chars; minB64Len below still bounds slices
     const cand = match[0];

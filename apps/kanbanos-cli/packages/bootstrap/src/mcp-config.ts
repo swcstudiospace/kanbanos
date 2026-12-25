@@ -447,6 +447,25 @@ export function resolveEffectiveMcpConfiguration(input: {
       if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct !== "" && compactNfkc.includes(ct); })) return true;
       if (strongForms.some((f) => { const cf = compactAlnum(f); return cf !== "" && reversedCompact.includes(cf); })) return true;
       if (substrateTokenValues.some((t) => { const ct = compactAlnum(t); return ct !== "" && reversedCompact.includes(ct); })) return true;
+      // F-52: separator-split base64 of prefix+token matches neither the compact token-alone forms above nor the fragmented original runs below — strip separators, then decode from each fragment boundary (offsets 0-3 cover alignment) and test the decoded text.
+      {
+        const strippedB64 = nfkc.replace(/[^A-Za-z0-9+/=_-]/g, "");
+        if (strippedB64.length >= 4) {
+          const starts = new Set<number>([0]);
+          let si = 0; let prevSep = true;
+          for (const ch of nfkc) { if (/[A-Za-z0-9+/=_-]/.test(ch)) { if (prevSep) starts.add(si); si += 1; prevSep = false; } else prevSep = true; }
+          let budget = 128;
+          for (const start of starts) {
+            if (budget-- <= 0) break;
+            for (let off = 0; off < 4; off += 1) {
+              const rest = strippedB64.slice(start + off);
+              const slice = rest.slice(0, Math.floor(rest.length / 4) * 4);
+              if (slice.length < 4) continue;
+              try { const dec = Buffer.from(slice, "base64url").toString("utf8"); if (substrateTokenValues.some((t) => t !== "" && dec.includes(t)) || encodedTokenForms.some((f) => f !== "" && dec.includes(f)) || expansionReferenced(dec)) return true; } catch { /* ignore */ }
+            }
+          }
+        }
+      }
     }
     for (const match of nfkc.matchAll(/[A-Za-z0-9+/=_-]{4,}/g)) { // F-35: {8,} missed base64(prefix+shortToken) runs under 8 chars; F-3: scan the NFKC-folded form so fullwidth encodings decode like ASCII ones
       const cand = match[0];
@@ -455,11 +474,11 @@ export function resolveEffectiveMcpConfiguration(input: {
         if (slice.length < 4) continue;
         try {
           const dec = Buffer.from(slice, "base64url").toString("utf8");
-          if ((substrateTokenValues.some((t) => dec.includes(t)) || encodedTokenForms.some((f) => f !== "" && dec.includes(f)) || expansionReferenced(dec))) return true; // F-24: decoded-form matching at any token length (no >=8-byte floor)
+          if ((substrateTokenValues.some((t) => t !== "" && dec.includes(t)) || encodedTokenForms.some((f) => f !== "" && dec.includes(f)) || expansionReferenced(dec))) return true; // F-24: decoded-form matching at any token length (no >=8-byte floor); F-51: empty needle never matches (includes("") is always true)
         } catch { /* ignore */ }
       }
     }
-    const tokenByteNeedles = substrateTokenValues.flatMap((t) => [t, Array.from(t).reverse().join(""), ...encodedTokenForms.filter((f) => f !== "")].map((s) => Buffer.from(s, "utf8").toString("latin1"))); // F-34: needles built once per call, not per run/alignment
+    const tokenByteNeedles = substrateTokenValues.flatMap((t) => [t, Array.from(t).reverse().join(""), ...encodedTokenForms.filter((f) => f !== "")].filter((s) => s !== "").map((s) => Buffer.from(s, "utf8").toString("latin1"))).filter((n) => n !== ""); // F-34: needles built once per call, not per run/alignment; F-51: empty needles filtered (haystack.includes("") is always true)
     for (const match of nfkc.matchAll(/[0-9a-fA-F]{4,}/g)) { // F-3: scan the NFKC-folded form so fullwidth hex decodes like ASCII hex; F-24: {16,} missed hex(prefix+shortToken)
       const run = match[0];
       // F-33: try BOTH nibble alignments regardless of parity (shared-entry parity) — an even-length run can carry the token at an odd nibble offset

@@ -47,7 +47,7 @@ export interface McpConfigurationSourceOptions extends McpConfigurationLoaderOpt
  * caller mutation of a handed-out handler cannot leak into the pristine
  * clone, and a pristine clone always exists for such snapshots. */
 const sealedSnapshotProxies = new WeakSet<object>(); // F-2: sealed prototype proxies created below; chain walks must stop at them instead of following getPrototypeOf back to the live prototype
-interface FacadeSession { pristine: Map<PropertyKey, PropertyDescriptor | undefined>; syncIn: () => void; syncOut: () => void; restorePristine: () => void; isFinished: () => boolean }
+interface FacadeSession { pristine: Map<PropertyKey, PropertyDescriptor | undefined>; syncIn: () => void; syncOut: () => void; restorePristine: () => void; isFinished: () => boolean; isSynced?: () => boolean }
 const activeFacadeSessions = new WeakMap<object, FacadeSession[]>(); // F-29: live facade sessions per pristine value (stack; bottom holds true pristine)
 function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknown>()): unknown {
   if (value !== null && (typeof value === "object" || typeof value === "function") && !seen.has(value as object)) {
@@ -57,8 +57,9 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // F-29: a concurrent clone must never observe the in-progress synced
       // state — capture writes to the facade, restore pristine for the
       // synchronous clone, then re-sync the pending session afterwards.
+      const wasSyncedOnEntry = top.isSynced?.() ?? false; // F-47: between generator segments isSynced=false (pristine restored) — re-syncing in finally would leave the pristine original synced with facade mutation
       top.syncOut(); top.restorePristine();
-      try { return cloneSnapshotInner(value, seen); } finally { if (!top.isFinished()) top.syncIn(); }
+      try { return cloneSnapshotInner(value, seen); } finally { if (wasSyncedOnEntry && !top.isFinished()) top.syncIn(); }
     }
   }
   return cloneSnapshotInner(value, seen);
@@ -410,7 +411,21 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
         if (hit !== undefined) return hit;
         if (typeof r === "function") {
           const fn = r as (this: unknown, ...args: unknown[]) => unknown;
-          const wrapped = function (this: unknown, ...args: unknown[]) { return mapResult(Reflect.apply(fn, this === value ? recvObj : this, args)); } as unknown as (...a: unknown[]) => unknown;
+          // F-50: a nested closure must run inside this facade session — syncIn before it reads/writes the captured original, syncOut+restore after (deferred until a returned promise settles; iterator results go through mapResult's nested iterator wrapper).
+          const wrapped = function (this: unknown, ...args: unknown[]) {
+            const wasSynced = isSynced;
+            if (!wasSynced) syncIn();
+            const endSeg = (): void => { if (!wasSynced) { syncOut(); restorePristine(); resumeBelowSession(); } };
+            let out: unknown;
+            try { out = Reflect.apply(fn, this === value ? recvObj : this, args); } catch (e) { endSeg(); throw e; }
+            try {
+              if (out !== null && (typeof out === "object" || typeof out === "function") && typeof (out as { then?: unknown }).then === "function" && !(typeof (out as IterLike).next === "function" && typeof (out as IterLike).throw === "function")) {
+                return Promise.resolve(out as PromiseLike<unknown>).then((v) => { endSeg(); return mapResult(v); }, (e: unknown) => { endSeg(); throw e; });
+              }
+            } catch { /* fall through to the sync path */ }
+            endSeg();
+            return mapResult(out);
+          } as unknown as (...a: unknown[]) => unknown;
           mappedCache.set(ro, wrapped);
           try { for (const k of Reflect.ownKeys(ro)) { if (k === "length" || k === "name" || k === "prototype") continue; const d = Object.getOwnPropertyDescriptor(ro, k); if (d !== undefined && "value" in d) { try { Object.defineProperty(wrapped, k, { value: mapResult(d.value), writable: true, enumerable: d.enumerable, configurable: true }); } catch { /* keep fn shape */ } } } } catch { /* keep fn shape */ }
           return wrapped;
@@ -424,11 +439,25 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
             const asyncSelf = typeof (ro as Record<symbol, unknown>)[Symbol.asyncIterator] === "function" && ((ro as Record<symbol, unknown>)[Symbol.asyncIterator] as (this: unknown) => unknown).call(ro) === ro;
             if (syncSelf || asyncSelf) {
               const src = r as { next: (v?: unknown) => IterResult2 | Promise<IterResult2>; throw: (e: unknown) => IterResult2 | Promise<IterResult2>; return?: (v?: unknown) => IterResult2 | Promise<IterResult2> };
-              const stepSync = (res: IterResult2): IterResult2 => ({ done: res.done === true, value: mapResult(res.value) });
+              // F-50: nested iterators run each segment inside this facade session (syncIn before the step, syncOut+restorePristine after it, incl. async steps deferred to settle) with a wrapper-local done flag — the top-level session may already be finished.
+              let nestedDone = false;
+              const runStep = (fnStep: () => IterResult2 | Promise<IterResult2>): IterResult2 | Promise<IterResult2> => {
+                if (nestedDone) { const o = fnStep(); return o instanceof Promise ? o.then((res) => ({ done: res.done === true, value: mapResult(res.value) })) : { done: (o as IterResult2).done === true, value: mapResult((o as IterResult2).value) }; }
+                const wasSynced = isSynced;
+                if (!wasSynced) syncIn();
+                const endNested = (): void => { if (!wasSynced) { syncOut(); restorePristine(); resumeBelowSession(); } };
+                let out: IterResult2 | Promise<IterResult2>;
+                try { out = fnStep(); } catch (e) { nestedDone = true; endNested(); throw e; }
+                if (out instanceof Promise) return out.then((res) => { if (res.done === true) nestedDone = true; endNested(); return { done: res.done === true, value: mapResult(res.value) }; }, (e: unknown) => { nestedDone = true; endNested(); throw e; });
+                const res = out as IterResult2;
+                if (res.done === true) nestedDone = true;
+                endNested();
+                return { done: res.done === true, value: mapResult(res.value) };
+              };
               const w: Record<PropertyKey, unknown> = {
-                next: (v?: unknown) => { const out = src.next(v); return out instanceof Promise ? out.then(stepSync) : stepSync(out as IterResult2); },
-                throw: (e: unknown) => { const out = src.throw(e); return out instanceof Promise ? out.then(stepSync) : stepSync(out as IterResult2); },
-                return: (v?: unknown) => { const out = typeof src.return === "function" ? src.return(v) : { done: true, value: v }; return out instanceof Promise ? out.then(stepSync) : stepSync(out as IterResult2); },
+                next: (v?: unknown) => runStep(() => src.next(v)),
+                throw: (e: unknown) => runStep(() => src.throw(e)),
+                return: (v?: unknown) => runStep(() => (typeof src.return === "function" ? src.return(v) : { done: true, value: v })),
               };
               if (syncSelf) w[Symbol.iterator] = () => w;
               if (asyncSelf) w[Symbol.asyncIterator] = () => w;
@@ -436,7 +465,7 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
               return w;
             }
           }
-          if (typeof cand.then === "function") { const wp = Promise.resolve(r as PromiseLike<unknown>).then((v) => mapResult(v)); mappedCache.set(ro, wp); return wp; }
+          if (typeof cand.then === "function") { const wp = Promise.resolve(r as PromiseLike<unknown>).then((v) => { const wasSynced = isSynced; if (!wasSynced) syncIn(); const mv = mapResult(v); if (!wasSynced) { syncOut(); restorePristine(); resumeBelowSession(); } return mv; }, (e: unknown) => { throw e; }); mappedCache.set(ro, wp); return wp; } // F-50: nested thenables settle inside the facade session
         } catch { /* fall through to structural remap */ }
         try {
           if (Array.isArray(r)) {
@@ -462,11 +491,22 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
             for (let p: object | null = protoR; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) { for (const k of Reflect.ownKeys(p)) { const d = Object.getOwnPropertyDescriptor(p, k); if (d !== undefined && !("value" in d)) { hasProtoAccessor = true; break; } } if (hasProtoAccessor) break; }
             const privateBrand = hasPrivateBrandFor(ro);
             const builtinInternal = ro instanceof Date || ro instanceof RegExp || ro instanceof ArrayBuffer || ArrayBuffer.isView(ro) || (typeof URL !== "undefined" && ro instanceof URL) || (typeof URLSearchParams !== "undefined" && ro instanceof URLSearchParams);
-            if (frozenDataContains && !privateBrand && !builtinInternal) {
-              // Frozen data cannot be redefined and a proxy get trap may
-              // not substitute it (proxy invariant) — return a mapped
-              // shallow copy with the same frozen state.
-              const copy: Record<PropertyKey, unknown> = Object.create(protoR) as Record<PropertyKey, unknown>;
+            if (frozenDataContains) {
+              // F-49: frozen data cannot be redefined and a proxy get trap may
+              // not substitute it (proxy invariant) — return a mapped copy
+              // with the same frozen state for private-brand and builtin
+              // objects too (real builtin clones keep their internal slots).
+              let copy: Record<PropertyKey, unknown>;
+              try {
+                if (ro instanceof Date) copy = new Date(ro.getTime()) as Record<PropertyKey, unknown>;
+                else if (ro instanceof RegExp) { const re = new RegExp(ro.source, ro.flags); try { re.lastIndex = ro.lastIndex; } catch { /* keep 0 */ } copy = re as unknown as Record<PropertyKey, unknown>; }
+                else if (ro instanceof ArrayBuffer) copy = ro.slice(0) as unknown as Record<PropertyKey, unknown>;
+                else if (ArrayBuffer.isView(ro)) copy = (ro instanceof DataView ? new DataView(ro.buffer.slice(ro.byteOffset, ro.byteOffset + ro.byteLength)) : (ro as unknown as { slice: () => object }).slice.call(ro)) as unknown as Record<PropertyKey, unknown>;
+                else if (typeof URL !== "undefined" && ro instanceof URL) copy = new URL(ro.href) as unknown as Record<PropertyKey, unknown>;
+                else if (typeof URLSearchParams !== "undefined" && ro instanceof URLSearchParams) copy = new URLSearchParams(ro.toString()) as unknown as Record<PropertyKey, unknown>;
+                else copy = Object.create(protoR) as Record<PropertyKey, unknown>;
+              } catch { copy = Object.create(protoR) as Record<PropertyKey, unknown>; }
+              void builtinInternal;
               mappedCache.set(ro, copy);
               for (const k of Reflect.ownKeys(ro)) { const d = Object.getOwnPropertyDescriptor(ro, k); if (d === undefined) continue; try { if ("value" in d) Object.defineProperty(copy, k, { value: mapResult(d.value), writable: d.writable, enumerable: d.enumerable, configurable: d.configurable }); else Object.defineProperty(copy, k, { enumerable: d.enumerable, configurable: d.configurable, get: d.get ? function (this: unknown) { return mapResult((d.get as (this: unknown) => unknown).call(this === ro ? copy : this)); } : undefined, set: d.set ? function (this: unknown, v: unknown) { (d.set as (this: unknown, v: unknown) => void).call(this === ro ? copy : this, v === value ? recvObj : v); } : undefined }); } catch { /* keep copy field */ } }
               if (Object.isFrozen(ro)) Object.freeze(copy); else if (Object.isSealed(ro)) Object.seal(copy); else if (!Object.isExtensible(ro)) Object.preventExtensions(copy);
@@ -509,8 +549,10 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
       };
       let finished = false;
       let isSynced = false; // F-41: original is pristine between generator segments
+      let syncedRecvKeys = new Set<PropertyKey>(Reflect.ownKeys(recvObj)); // F-48: keys present at latest syncIn (refreshed per segment), not only at entry
       const syncIn = (): void => {
         const curKeys = new Set<PropertyKey>(Reflect.ownKeys(recvObj));
+        syncedRecvKeys = new Set<PropertyKey>(curKeys); // F-48: a field added to the facade between segments is tracked from this syncIn on
         for (const k of curKeys) { const d = Object.getOwnPropertyDescriptor(recvObj, k); if (d !== undefined && "value" in d) { try { Object.defineProperty(value, k, { value: d.value, writable: true, enumerable: origOwn.get(k)?.enumerable ?? true, configurable: true }); } catch { /* keep original field */ } } }
         // F-23: a field deleted from the facade must be absent on the
         // original for the call, or the method reads the pristine value.
@@ -529,7 +571,7 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
         // F-23: fields deleted (on the facade before the call, or by the
         // method during it) stay deleted on the facade — copy-back must
         // not resurrect them from the pristine original.
-        for (const k of Reflect.ownKeys(recvObj)) if (!afterKeys.has(k) && (origOwn.has(k) || initialRecvKeys.has(k))) { try { delete recvObj[k]; } catch { /* keep facade field */ } }
+        for (const k of Reflect.ownKeys(recvObj)) if (!afterKeys.has(k) && (origOwn.has(k) || initialRecvKeys.has(k) || syncedRecvKeys.has(k))) { try { delete recvObj[k]; } catch { /* keep facade field */ } } // F-48: syncedRecvKeys covers fields added between segments and synced in at the next segment
       };
       const restorePristine = (): void => {
         for (const k of Reflect.ownKeys(value)) if (!origOwn.has(k)) { try { delete (value as Record<PropertyKey, unknown>)[k]; } catch { /* keep added field */ } }
@@ -540,6 +582,7 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
       // F-29: between generator steps (and after a yielded segment) copy
       // back, restore pristine, and resume any suspended outer session —
       // an abandoned generator then leaves the pristine instance clean.
+      const resumeBelowSession = (): void => { const st = activeFacadeSessions.get(value); const idx = sessionRef !== undefined && st !== undefined ? st.indexOf(sessionRef) : -1; const below = idx > 0 ? st![idx - 1] : undefined; if (below !== undefined && !below.isFinished()) below.syncIn(); }; // F-50: resume the session below after a nested segment ends
       const afterSegment = (): void => {
         if (finished) return;
         syncOut(); restorePristine();
@@ -560,7 +603,7 @@ function cloneSnapshotInner(value: unknown, seen = new Map<object, unknown>()): 
           else st[st.length - 1]!.syncIn();
         }
       };
-      sessionRef = { pristine: origOwn, syncIn, syncOut, restorePristine, isFinished: () => finished };
+      sessionRef = { pristine: origOwn, syncIn, syncOut, restorePristine, isFinished: () => finished, isSynced: () => isSynced };
       type IterResult = { done?: boolean; value?: unknown };
       interface IterLike { next: (v?: unknown) => IterResult | Promise<IterResult>; throw?: (e: unknown) => IterResult | Promise<IterResult>; return?: (v?: unknown) => IterResult | Promise<IterResult> }
       // F-20: async/generator results are still pending when call() returns
