@@ -282,11 +282,13 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         };
         if (value instanceof URL) { const out = new URL(value.href); seen.set(value, out); return copyOwnUrl(out); }
         if (value instanceof URLSearchParams) { const out = new URLSearchParams(value); seen.set(value, out); return copyOwnUrl(out); }
-      } catch { /* fall through to detached copy */ }
-      const detachedNative: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
-      seen.set(value, detachedNative);
-      for (const k of Reflect.ownKeys(value)) { const d = Object.getOwnPropertyDescriptor(value, k); try { if (d !== undefined && !("value" in d)) Object.defineProperty(detachedNative, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true }); else Object.defineProperty(detachedNative, k, { value: cloneSnapshotWithFallback(d?.value, seen), writable: true, enumerable: d?.enumerable ?? true, configurable: true }); } catch { /* keep shape */ } }
-      return detachedNative;
+      } catch { /* fall through to by-reference original below */ }
+      // Internal-slot/#private instances cannot be soundly detached: an
+      // Object.create(proto) copy loses internal slots and #private brands
+      // and throws TypeError on normal method/private access. Keep the
+      // original by reference so restored values behave like the original.
+      seen.set(value, value);
+      return value;
     }
     // F-5: detached copy parented on a cloned intermediate prototype
     // (every chain level shadowed), never the live original prototype.
@@ -410,7 +412,7 @@ function deepFingerprint(value: unknown): string | null {
   // after adoption) must never yield a stable/null fingerprint callers treat
   // as "unchanged" — return a unique sentinel hash so every comparison
   // mismatches and the fast path fails closed to a full refresh/restore.
-  try { return createHash("sha256").update(fp(value)).digest("hex"); } catch { return null; } // F-1: null never proves unchanged — callers treat null baseline/current as mismatch and fail closed to full refresh/restore
+  try { return createHash("sha256").update(fp(value)).digest("hex"); } catch { return `#unfingerprintable:${++fpRefSeq}`; } // F-56/F-4: unique sentinel per failed walk so every comparison mismatches (null baseline made fpMutated=false and served mutations as trusted)
 }
 
 export interface McpConfigSourceRegistry {
@@ -712,7 +714,8 @@ function createConfigView(
               // clone from it. Restore the pristine clone instead
               // (currentKey stays the pristine key; lastRawSnapshot=fresh
               // keeps later reads on the pristine clone).
-              if (freshKey === mutatedKey && (currentFp === null || deepFingerprint(fresh) === null || deepFingerprint(fresh) === currentFp)) {
+              const freshFp = deepFingerprint(fresh);
+              if (freshKey === mutatedKey && (currentFp === null || currentFp.startsWith("#unfingerprintable:") || freshFp === null || freshFp.startsWith("#unfingerprintable:") || freshFp === currentFp)) { // F-4: unfingerprintable (sentinel) never proves equality — restore pristine
                 let restored: typeof current | undefined;
                 try { restored = pristineClone !== undefined ? stableSnapshotClone(pristineClone) : undefined; } catch { restored = undefined; }
                 if (restored !== undefined) {

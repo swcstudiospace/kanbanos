@@ -87,7 +87,7 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     const unrelated = { other: { status: "connected", transport: "http", toolCount: 3 } };
     expect(hasLiveSubstrateMcpEntry(unrelated)).toBe(false);
     expect(hasLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true); // F-1: real URL-less pooled projection under `substrate` is not proved revoked while connected
-    expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // F-7: URL-less connected under `substrate` has no 7410/bearer evidence — may be a legitimate user server, must not wedge trusted verification
+    expect(hasProvablyLiveSubstrateMcpEntry({ substrate: { status: "connected", transport: "http", toolCount: 3 } })).toBe(true); // F-3: URL-less connected under `substrate` is the real pooled projection — trusted verification fails closed until absent (F-8)
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { status: "connected", transport: "http", toolCount: 3 } })).toBe(false); // URL-less projection under any other key proves no target
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/" } })).toBe(false); // F-8 (round2): trusted path counts only loopback-7410 as substrate-live; a distinct any-host 7410 user entry must not fail trusted verification forever
     expect(hasProvablyLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://attacker.example:7410/", status: "disconnected" } })).toBe(false); // F-2: terminal status proves unreachable

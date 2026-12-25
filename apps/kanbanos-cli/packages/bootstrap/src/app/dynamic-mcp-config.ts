@@ -255,7 +255,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
         if (typeof k === "symbol") { nonPlain = true; entry.nonPlain = true; }
         desc = Object.getOwnPropertyDescriptor(value, k);
         if (desc === undefined || !("value" in desc)) throw new Error("snapshotCallerInput: accessor/missing descriptor is not a single-read data value");
-        const r = snapshotCallerInput(raw, seen);
+        const r = snapshotCallerInput(desc.value, seen);
         Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
         nonPlain ||= r.nonPlain;
       } catch (error) {
