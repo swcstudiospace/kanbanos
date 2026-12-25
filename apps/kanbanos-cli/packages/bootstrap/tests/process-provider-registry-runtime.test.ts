@@ -208,13 +208,19 @@ describe("process provider registry runtime", () => {
         polledSnapshotRevision = next.config.kanbanosBuiltinRevision;
         polledAccountMismatch = next.account.basedOnKanbanOSBuiltinRevision !== next.config.kanbanosBuiltinRevision;
         const parsed = parseBuiltinRevision(next.config.kanbanosBuiltinRevision);
-        // F-21 (review): an unparseable revision on a single poll is NOT
-        // immediately fatal — a mid-republish snapshot can transiently
-        // carry a partial/empty revision, so shape failure consumes the
-        // waitFor retry budget (and the final catch-up window) like any
-        // stale revision; only a caught-up account mismatch is fatal here.
+        // F-21 (review) + F-15 (this round): a transient unparseable
+        // revision on one poll is retried by waitFor within the window
+        // (a mid-republish snapshot can carry a partial revision), but a
+        // present-but-unparseable revision still failing when the window
+        // expires is a fatal shape regression — record "shape" from this
+        // captured poll so the loop catch fails fast instead of burning
+        // the second retry window and the final catch-up window.
         polledFatalKind =
-          parsed !== null && polledAccountMismatch && parsed === String(expectedRevision) ? "mismatch" : null;
+          parsed === null
+            ? "shape"
+            : polledAccountMismatch && parsed === String(expectedRevision)
+              ? "mismatch"
+              : null;
         expect(parsed).toBe(String(expectedRevision));
         expect(polledAccountMismatch).toBe(false);
       };
@@ -268,7 +274,7 @@ describe("process provider registry runtime", () => {
           // F-16 (review): fatality comes from the last completely captured
           // poll (polledFatalKind, set inside assertObservedExact), not from
           // re-deriving it from possibly-reset polled vars in this catch.
-          if (polledFatalKind === "mismatch") {
+          if (polledFatalKind === "mismatch" || polledFatalKind === "shape") {
             throw new Error(
               `builtin snapshot shape regression after ${attempts} attempts (latest on disk=${String(lastStaleDiskRevision ?? "unknown")}, snapshot=${String(lastStaleSnapshotRevision ?? polledSnapshotRevision ?? "none")})`,
               { cause: loopError instanceof Error ? loopError : undefined },

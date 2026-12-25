@@ -1282,9 +1282,21 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       return null;
     }
   };
+  // F-14 (review): spawnSync resolves a relative executable against
+  // options.cwd (forwarded by runCommand), not process.cwd() — pin a
+  // relative caller-named path against that same cwd (Windows-style join,
+  // host-independent for injected resolvers) or the realpath check would
+  // vet a different directory than the one spawnSync executes from.
+  const resolveAgainstSpawnCwd = (p) => {
+    const cwd = typeof options.cwd === "string" && options.cwd ? options.cwd : null;
+    if (!cwd || typeof p !== "string" || isRootedWindowsPath(p)) return p;
+    const base = cwd.replace(/[\\/]+$/, "");
+    const relSegs = p.split(/[\\/]/).filter((seg) => seg !== "." && seg !== "");
+    return relSegs.length ? `${base}\\${relSegs.join("\\")}` : p;
+  };
   const callerNamedRelativePath = (p) => {
     if (!options.allowCallerNamedPath || options.__trailingDotNormalized) return null;
-    return tryRealPath(p);
+    return tryRealPath(resolveAgainstSpawnCwd(p));
   };
   // F-13: command === process.execPath by string alone proves nothing (a
   // junction/planted spelling can equal it textually); only a realpath
@@ -1761,9 +1773,10 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // explicit opt-in, pinned via realpath to the suffixed .exe —
         // checkSuffixed trust-checks absolute paths only, and the literal
         // relative spelling would be cwd/.exe-append resolved unchecked.
-        const pinnedExe = options.__trailingDotNormalized
-          ? null
-          : tryRealPath(`${command}.exe`);
+        // F-14 (review): resolve through callerNamedRelativePath so a
+        // relative extensionless spelling realpath-pins against options.cwd
+        // (the spawn cwd), not process.cwd().
+        const pinnedExe = callerNamedRelativePath(`${command}.exe`);
         if (!pinnedExe)
           throw new Error(
             `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,

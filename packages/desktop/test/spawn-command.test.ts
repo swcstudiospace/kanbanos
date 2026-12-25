@@ -1341,6 +1341,48 @@ describe("F-11/F-12 (this round): system-drive pinning and explicit caller-named
       resolveWindowsShellSpawn(process.execPath, { env: {}, resolveRealPath: null } as never),
     ).toThrow(/refusing/);
   });
+  it("F-14 (review): relative caller-named paths pin against options.cwd, not process.cwd()", () => {
+    const onlyUnderCwd = (p: string) => {
+      if (p.replace(/\//g, "\\").toLowerCase().startsWith("c:\\work\\")) return p;
+      throw new Error(`ENOENT ${p}`);
+    };
+    expect(
+      resolveWindowsShellSpawn(".\\tools\\run.exe", {
+        env: {},
+        cwd: "C:\\work",
+        allowCallerNamedPath: true,
+        resolveRealPath: onlyUnderCwd,
+      } as never).command,
+    ).toBe("C:\\work\\tools\\run.exe");
+    expect(() =>
+      resolveWindowsShellSpawn(".\\tools\\run.exe", {
+        env: {},
+        allowCallerNamedPath: true,
+        resolveRealPath: onlyUnderCwd,
+      } as never),
+    ).toThrow(/refusing/);
+    expect(
+      resolveWindowsShellSpawn("tools\\run", {
+        env: {},
+        cwd: "C:\\work",
+        allowCallerNamedPath: true,
+        resolveRealPath: onlyUnderCwd,
+      } as never).command,
+    ).toBe("C:\\work\\tools\\run.exe");
+    try {
+      const rel = resolveWindowsShellSpawn(".\\tools\\run.cmd", {
+        env: {},
+        cwd: "C:\\work",
+        allowCallerNamedPath: true,
+        resolveRealPath: onlyUnderCwd,
+      } as never);
+      expect(String(rel.command)).toContain("C:\\work\\tools\\run.cmd");
+    } catch (e) {
+      expect((e as { effectiveCommand?: string }).effectiveCommand ?? String(e)).toContain(
+        "C:\\work\\tools\\run.cmd",
+      );
+    }
+  });
 });
 
 describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller shell", () => {

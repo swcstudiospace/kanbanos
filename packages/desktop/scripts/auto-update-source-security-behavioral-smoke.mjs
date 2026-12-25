@@ -31,11 +31,12 @@ import { _electron } from "playwright-core";
 // AppImage on Linux, NSIS on win32.
 // Other platforms have no AppImage/NSIS packaging and fail loud (exit 1,
 // no platform evidence); standalone --appimage/--nsis stay fail-loud.
-// F-15 (review): the headline command chains --platform-leg-if-capable
-// (linux/win32: the fail-loud platform leg; macOS/other: loud SKIP with
-// no platform evidence, headline still passes on the generic legs).
-// Standalone --platform-leg stays fail-loud (exit 1 off-platform);
-// macOS hosts may equally use the :generic script directly.
+// F-15 (review) + F-13 (this round): the headline command chains the
+// fail-loud --platform-leg (linux/win32: the platform leg; macOS/other:
+// exit 1, so the headline FAILS there instead of SKIP-passing on the
+// generic legs alone). --platform-leg-if-capable keeps its conditional
+// SKIP semantics only for non-headline chained use; macOS hosts use the
+// :generic script directly.
 // F-14 (review): conflict/duplicate guard first — conflicting explicit
 // variants, or --platform-leg combined with --platform-leg-if-capable,
 // fail loud; the if-capable SKIP must never mask the platform-leg fail.
@@ -73,10 +74,11 @@ if (process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") platformVariant = "appimage";
   else if (process.platform === "win32") platformVariant = "nsis";
   else {
-    // F-14/F-15: standalone --platform-leg fails loud (exit 1)
-    // off-platform. The headline command chains --platform-leg-if-capable
-    // instead, so it passes on macOS on the generic legs (loud SKIP, no
-    // platform evidence — or use :generic there). Platform evidence
+    // F-14/F-15 + F-13 (this round): standalone --platform-leg fails loud
+    // (exit 1) off-platform, and the headline command chains --platform-leg
+    // (not --platform-leg-if-capable), so the headline likewise FAILS on
+    // macOS instead of passing on the generic legs alone — use :generic
+    // there. Platform evidence
     // comes only from a Linux/win32 --platform-leg run or the standalone
     // fail-loud :appimage/:nsis scripts on their runners.
     console.error(
@@ -93,7 +95,7 @@ const variant = platformVariant ??
       : "default");
 // F-11/F-12 (this round): the headline gate
 // (test:auto-update-source-security-smoke) runs the source check +
-// this default generic leg + --platform-leg-if-capable; only its :generic alias
+// this default generic leg + --platform-leg; only its :generic alias
 // runs ONLY the source check + default generic leg. The generic legs
 // are scoped to the unpackaged generic feed and are NOT a packaged
 // GitHub HTTP wire gate (mocked-isPackaged setFeedURL capture does not
@@ -102,7 +104,7 @@ const variant = platformVariant ??
 // carries no AppImage/NSIS evidence on any host. Platform evidence
 // comes only from --platform-leg on Linux/win32 (the headline leg or
 // the standalone :platform-leg script)
-// (exit 1 elsewhere, e.g. macOS — no platform evidence; the headline's if-capable leg SKIPs there) or the separate
+// (exit 1 elsewhere, e.g. macOS — no platform evidence; the headline chains this fail-loud leg, so it fails there too) or the separate
 // fail-loud scripts (:appimage on Linux, :nsis on win32), which must be
 // wired/run on Linux/win32 runners respectively. The legacy --*-if-* chained flags SKIP + exit 0 off their
 // platform (restored contract, below), so a chained SKIP+pass is never
