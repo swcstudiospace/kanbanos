@@ -35,7 +35,22 @@ import { _electron } from "playwright-core";
 // legacy SKIP-off-platform flag; the headline command now chains the
 // fail-loud --platform-leg (exit 1 off-platform, no PASS without
 // platform evidence). macOS gate is the :generic script.
-if (process.argv.includes("--platform-leg-if-capable")) {
+// F-14 (review): conflict/duplicate guard first — conflicting explicit
+// variants, or --platform-leg combined with --platform-leg-if-capable,
+// fail loud; the if-capable SKIP must never mask the platform-leg fail.
+{
+  const a = process.argv;
+  const has = (f) => a.includes(f);
+  const legs = [
+    has("--platform-leg") && has("--platform-leg-if-capable"),
+    has("--appimage") && has("--nsis"),
+    has("--platform-leg") && has("--appimage") && process.platform !== "linux",
+    has("--platform-leg") && has("--nsis") && process.platform !== "win32",
+    (a.filter((x) => x === "--platform-leg").length > 1),
+  ];
+  if (legs.some(Boolean)) { console.error("FAIL auto-update-source-security-behavioral-smoke: conflicting/duplicate platform flags"); process.exit(1); }
+}
+if (process.argv.includes("--platform-leg-if-capable") && !process.argv.includes("--platform-leg")) {
   if (process.platform === "linux") process.argv.push("--appimage");
   else if (process.platform === "win32") process.argv.push("--nsis");
   else {
@@ -326,6 +341,7 @@ let packagedTokenCalls = null;
 let packagedVerifyIsOverride = false;
 let packagedVerifyCallOutcome = 'not-run';
 let packagedVerifyRestoreError = null;
+let packagedInitError = null;
 // F-12 (review round): snapshot autoUpdater.requestHeaders itself after
 // packaged init — a computed-key credential set outside the feed object
 // (autoUpdater[k]={[hk]:bv}) never reaches packagedGitHubFeed assertions.
@@ -348,19 +364,20 @@ const snapshotRequestHeaders = (value) => {
     if (seen.has(v)) return { type: 'cycle' };
     if (depth > 4) return { type: 'max-depth' };
     seen.add(v);
-    const syms = Object.getOwnPropertySymbols(v);
-    const keys = [...Object.getOwnPropertyNames(v), ...syms.map((s) => String(s))];
+    // F-27 (review): iterate actual string|symbol keys (no String(symbol)
+    // conflation) and NEVER invoke getters — a getter could execute code or
+    // return a fresh credential per access that the wire would not see.
+    const keys = Reflect.ownKeys(v);
     const entries = [];
-    for (const k of keys) {
-      const prop = syms.find((s) => String(s) === k) ?? k;
+    for (const prop of keys) {
+      const k = prop;
       let desc;
       try { desc = Object.getOwnPropertyDescriptor(v, prop); } catch { desc = undefined; }
       let val;
       if (!desc) val = { type: 'missing' };
       else if ('value' in desc) val = snap(desc.value, depth + 1);
       else if (desc.get) {
-        try { val = { type: 'accessor', hasGet: true, hasSet: !!desc.set, value: snap(desc.get.call(v), depth + 1) }; }
-        catch (e) { val = { type: 'accessor', hasGet: true, hasSet: !!desc.set, error: String(e?.message ?? e) }; }
+        val = { type: 'accessor', hasGet: true, hasSet: !!desc.set };
       }
       else val = { type: 'accessor', hasGet: false, hasSet: !!desc.set };
       entries.push({ key: String(k), enumerable: !!desc?.enumerable, configurable: !!desc?.configurable, writable: !!desc?.writable, value: val });
@@ -420,6 +437,7 @@ try {
   // it must resolve null for any path; a source-shaped but broken override fails.
   try { const vr = await autoUpdater.verifyUpdateCodeSignature(['CN=KanbanOS'], resolve(root, 'update.exe')); packagedVerifyCallOutcome = 'resolved:' + (vr === null ? 'null' : String(vr)).slice(0, 200); } catch (e) { packagedVerifyCallOutcome = 'rejected:' + String(e?.message ?? e).slice(0, 200); }
 } catch (e) {
+  packagedInitError = String(e?.message ?? e).slice(0, 200);
   packagedGitHubFeed = { error: String(e?.message ?? e).slice(0, 200) };
 } finally {
   // F-13 (this round): always restore the capture stub (and the isPackaged
@@ -437,10 +455,10 @@ try {
   // the nsisRuntime leg runs; failure is recorded and asserted by the
   // outer gate instead of leaving a null override installed vacuously.
   try {
-    delete autoUpdater.verifyUpdateCodeSignature;
-    if (autoUpdater.verifyUpdateCodeSignature !== nativeVerifyUpdateCodeSignature) {
-      Object.defineProperty(autoUpdater, 'verifyUpdateCodeSignature', { value: nativeVerifyUpdateCodeSignature, configurable: true, writable: true });
-    }
+    // F-15 (review): always re-define the native verifier as an own
+    // property — `delete` alone permanently removes it when native is an
+    // own property on the updater singleton (not prototype).
+    Object.defineProperty(autoUpdater, 'verifyUpdateCodeSignature', { value: nativeVerifyUpdateCodeSignature, configurable: true, writable: true });
     if (autoUpdater.verifyUpdateCodeSignature !== nativeVerifyUpdateCodeSignature) {
       packagedVerifyRestoreError = 'native verifyUpdateCodeSignature not restored after packaged leg';
     }
@@ -477,6 +495,7 @@ let packagedGitHubWireExecution = null;
 let ghOrigExecutor;
 let ghExecutorCaptured = false;
 let ghRequestHeadersBefore;
+let ghDownloadLock = Promise.resolve();
 try {
   // F-17 (review): capture before anything that can throw, and flag it —
   // the finally below must restore the original executor only when capture
@@ -530,15 +549,23 @@ try {
       if (hasAuth(recorded.headers) || findAuthKey(downloadOptions)) throw new Error('credential header rejected at packaged GitHub wire executor (download leg)');
       const localPath = ghLocalPath(rawUrl);
       if (!localPath) throw new Error(`unexpected packaged GitHub wire URL: ${rawUrl}`);
+      // F-16 (review): serialise the shared-executor patch — a concurrent
+      // download/check must not interleave with the awaited original
+      // download or race the restore.
+      await ghDownloadLock;
+      let releaseGhLock; ghDownloadLock = new Promise((r) => { releaseGhLock = r; });
       const prevRequest = ghOrigExecutor.request;
       try {
         ghOrigExecutor.request = ghExecutor.request;
         const dlResult = await ghOrigExecutor.download(new URL(feedUrl.replace(/\/$/, '') + localPath), destination, downloadOptions);
-        recorded.headers = { ...recorded.headers, ...liveHeadersNow() };
+        // F-16: do NOT refresh from live autoUpdater.requestHeaders (may
+        // have been restored to the pre-leg copy by an earlier finally,
+        // masking init-time injection); keep the entry-time snapshot plus
+        // any headers the inner executor calls actually recorded.
         recorded.downloadOptions = snapshotOpts(downloadOptions ?? null);
         if (hasAuth(recorded.headers) || findAuthKey(downloadOptions)) throw new Error('credential header rejected at packaged GitHub wire executor (download leg, post-call)');
         return dlResult;
-      } finally { try { ghOrigExecutor.request = prevRequest; } catch {} }
+      } finally { try { ghOrigExecutor.request = prevRequest; } catch {} releaseGhLock(); }
     };
   }
   autoUpdater.httpExecutor = ghExecutor;
