@@ -368,7 +368,8 @@ const snapshotRequestHeaders = (value) => {
       return { type: typeof v, value: String(v) };
     }
     if (seen.has(v)) return { type: 'cycle' };
-    if (depth > 4) return { type: 'max-depth' };
+    // F-17: no depth truncation — cycle detection (seen) bounds recursion,
+    // and truncating at depth 4 would hide a credential nested deeper.
     seen.add(v);
     // F-27 (review): iterate actual string|symbol keys (no String(symbol)
     // conflation) and NEVER invoke getters — a getter could execute code or
@@ -579,8 +580,11 @@ try {
       await ghPrevLock;
       const prevWireLock = ghWireLock; let releaseWireLock; ghWireLock = new Promise((r) => { releaseWireLock = r; }); await prevWireLock;
       const prevRequest = ghOrigExecutor.request;
+      // F-16: only decrement when the patch actually landed — an assignment
+      // throw must not drive ghPatchDepth negative and break lock bypass.
+      let ghPatched = false;
       try {
-        ghOrigExecutor.request = ghExecutor.request; ghPatchDepth += 1;
+        ghOrigExecutor.request = ghExecutor.request; ghPatchDepth += 1; ghPatched = true;
         const dlResult = await ghOrigExecutor.download(new URL(feedUrl.replace(/\/$/, '') + localPath), destination, downloadOptions);
         // F-16: do NOT refresh from live autoUpdater.requestHeaders (may
         // have been restored to the pre-leg copy by an earlier finally,
@@ -589,7 +593,7 @@ try {
         recorded.downloadOptions = snapshotOpts(downloadOptions ?? null);
         if (hasAuth(recorded.headers) || findAuthKey(downloadOptions)) throw new Error('credential header rejected at packaged GitHub wire executor (download leg, post-call)');
         return dlResult;
-      } finally { try { ghOrigExecutor.request = prevRequest; } catch {} ghPatchDepth -= 1; releaseWireLock(); releaseGhLock(); }
+      } finally { if (ghPatched) { try { ghOrigExecutor.request = prevRequest; } catch {} ghPatchDepth -= 1; } releaseWireLock(); releaseGhLock(); }
     };
   }
   autoUpdater.httpExecutor = ghExecutor;

@@ -96,8 +96,9 @@ describe("Windows shell command quoting", () => {
     // F-15 (review): %20 percent-escapes pass (solitary, paired, in URLs);
     // the first-regex digit check requires a non-digit next char, and the
     // paired scan carves out inners starting "20".
-    for (const ok of ["%20", "https://x/%20y"]) {
-      expect(quoteArgsForWindowsShell([ok])).toEqual([ok]);
+    // F-15: lone %20-style escapes expand as %2 on the .cmd/.bat batch path.
+    for (const bad of ["%20", "https://x/%20y"]) {
+      expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
     // F-18: paired %20 forms REJECT on every path (per-arg and joined
     // line alike — cmd.exe expands %2 on the .cmd-shim batch path); only
@@ -109,13 +110,13 @@ describe("Windows shell command quoting", () => {
     // F-12: ONE contract (see hasWindowsShellExpansion) — digit-start joined
     // inner "12 " is a benign literal like %20 escapes and passes; the
     // all-digit paired form %12% itself still rejects below.
-    expect(quoteArgsForWindowsShell(["%12", "%"])).toEqual(["%12", "%"]);
-    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).not.toThrow();
+    expect(() => quoteArgsForWindowsShell(["%12", "%"])).toThrow();
+    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     // F-11 (review): multi-digit positional paired forms reject like %1foo%/%12%.
     expect(() => quoteArgsForWindowsShell(["%12foo%"])).toThrow();
-    // F-15 (review): non-paired %12foo is a percent-escape form and passes.
-    expect(quoteArgsForWindowsShell(["%12foo"])).toEqual(["%12foo"]);
+    // F-15: lone %12foo expands as %1 on the .cmd/.bat batch path.
+    expect(() => quoteArgsForWindowsShell(["%12foo"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%34abc%"])).toThrow();
     expect(() => quoteWindowsShellCommand("C:\\%12foo%\\pnpm.cmd")).toThrow();
     expect(() => quoteArgsForWindowsShell(["%12%"])).toThrow();
@@ -193,7 +194,7 @@ describe("Windows shell command quoting", () => {
     // F-12: benign digit/space-start pairs pass per-arg AND joined (one
     // contract): "100%" alone or + "50%" passes; letter-start pairs throw.
     expect(quoteArgsForWindowsShell(["100%", "50%"])).toEqual(["100%", "50%"]);
-    expect(quoteArgsForWindowsShell(["100%", "%20x"])).toEqual(["100%", "%20x"]);
+    expect(() => quoteArgsForWindowsShell(["100%", "%20x"])).toThrow();
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "%PATH%"])).toThrow();
     // F-21: digit-preceded literal % in a path + a later solitary % must not pair spuriously (per-arg == joined contract).
     expect(() => assertNoJoinedWindowsShellExpansion(['"C:\\100%tools\\pnpm.cmd"', "test"])).not.toThrow();
@@ -204,7 +205,7 @@ describe("Windows shell command quoting", () => {
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
     // F-14: a lone unpaired %20 passes per-arg; two %20 args pair on the
     // joined line (inner "20a https://x/") and reject like paired forms.
-    expect(quoteArgsForWindowsShell(["https://x/%20a"])).toEqual(["https://x/%20a"]);
+    expect(() => quoteArgsForWindowsShell(["https://x/%20a"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toThrow();
     // F-13 (review): %0 batch script-name positional forms reject.
     for (const bad of ["%0", "%0foo%", "%0%"]) {
@@ -1484,8 +1485,9 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
       } catch (e) {
         msg = String((e as Error)?.message ?? e);
       }
-      expect(msg, cmd).not.toMatch(/refusing/);
-      expect(msg, cmd).not.toBe("");
+      // F-13: runCommand must not resurrect resolver refusals (direct .exe /
+      // shell:true .cmd/.bat) — untrusted absolute/relative spellings refuse.
+      expect(msg, cmd).toMatch(/refusing/);
     }
   });
   it("F-12: runCommand bare generic fallback does not PATH-spawn when where.exe found only untrusted candidates (win32)", () => {
@@ -1555,12 +1557,11 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
         "/usr/local/bin/node",
       ),
     ).toBeNull();
-    // F-13 (review): stripped-env runCommand restores the legacy direct
-    // spawn for a caller-named absolute generic .exe — failure is the
-    // spawn (ENOENT), never a trust refusal.
+    // F-13: runCommand must not resurrect a trust refusal for an untrusted
+    // absolute .exe as a direct spawn — it refuses.
     if (process.platform === "win32") {
       expect(() => runCommand("C:\\Temp\\evil\\node.exe", [], { env: {} } as never)).toThrow(
-        /ENOENT|failed with code/,
+        /refusing/,
       );
     }
   });

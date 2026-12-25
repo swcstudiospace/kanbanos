@@ -105,15 +105,15 @@ const hasWindowsShellExpansion = (value) => {
   // F-13 (review): %0 is the batch script-name positional on the .cmd
   // shim path, so cover %0 too ([0-9] with a non-digit lookahead still
   // lets %20 URL escapes pass the positional check itself).
-  // F-15 (review): %<digit> rejects only as a lone positional (next char
-  // not a digit); %20-style percent-escapes (%<digit><digit>...) are the
-  // documented URL-escape carve-out and pass this check (paired forms are
-  // still scanned below under the general all-digit/digit+letter rules).
+  // F-15 (review): %<digit> rejects even when followed by a digit —
+  // on the .cmd/.bat shim (batch) path cmd.exe substitutes the lone
+  // positional (%20 -> %2 + "0", %12foo -> %1 + "2foo"), so %20-style
+  // escapes are NOT a safe carve-out for a solitary argument.
   // F-17 (review round-3): the ~ forms keep no (?<!%) guard — in %%~dp0
   // the second % (preceded by %) still introduces a batch modifier
   // expansion, so match %~... anywhere; %<digit>/%* keep the guard so
   // "100%%5" stays literal.
-  if (/(?<!%)%(?:[0-9](?![0-9])|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
+  if (/(?<!%)%(?:[0-9]|\*)|%(?:~[0-9*]|~[A-Za-z]*[0-9*]|~[A-Za-z]+(?![A-Za-z0-9]))/.test(value)) return true;
   // F-11: scan every delimiter position for overlapping pairs. A global
   // non-overlapping matchAll consumes `%20%` in `%20%path%` (benign digit
   // inner) and never sees the overlapping `%path%` starting at the 2nd %.
@@ -1798,39 +1798,11 @@ function resolveWindowsSpawnForRunCommand(command, options) {
         if (fb) return { shell: fb, command: quoteWindowsShellCommand(vetted) };
       }
     }
-    // F-13 (review): restore the pre-trust legacy contract at the
-    // runCommand layer for legitimate spawns the resolver now refuses
-    // whenever no corroborated SystemRoot pair / trusted where.exe
-    // candidate exists (common stripped CI envs), instead of breaking
-    // existing callers that were never migrated to allowCallerNamedPath:
-    // - absolute/relative non-tool .exe: caller named the concrete file;
-    //   direct spawn involves no PATH search and no shell interpretation.
-    // - absolute/relative non-tool .cmd/.bat: legacy shell spawn, quoted
-    //   (the vetted-ComSpec rescue above still wins when it applies).
-    // - bare generic names (git/node/7z, extensionless or .exe): legacy
-    //   PATH direct spawn ONLY when no trusted where.exe exists at all;
-    //   when a corroborated where.exe exists, a refusal means candidates
-    //   were untrusted and stays fail-closed (planted earlier-PATH).
-    // Tool basenames (pnpm/npm), paired-%/trailing-dot spellings, bare
-    // .cmd/.bat, UNC/rooted-relative and extension tricks stay refused.
-    if (clean && !isTool && typeof command === "string") {
-      const isRooted = /^[a-zA-Z]:/.test(command) || /^[\\/]/.test(command);
-      const hasSeparator = /[\\/]/.test(command);
-      const relativePath = hasSeparator && !isRooted;
-      if (/\.exe$/i.test(command) && (absolute || relativePath))
-        return { shell: undefined, command, direct: true };
-      if (/\.(cmd|bat)$/i.test(command) && (absolute || relativePath))
-        return { shell: true, command: quoteWindowsShellCommand(command) };
-      if (
-        !hasSeparator &&
-        /^[a-z0-9_+][a-z0-9_+-]*(?:\.exe)?$/i.test(command)
-      ) {
-        const hasTrustedWhere =
-          trustedWindowsWhereExePath(env, (p) => realpathSync(p)) ??
-          fallbackWindowsWhereExePath(env, (p) => realpathSync(p));
-        if (!hasTrustedWhere) return { shell: undefined, command, direct: true };
-      }
-    }
+    // F-13 (review): no legacy resurrection — every other refusal
+    // propagates. Re-spawning the refused spelling here (direct .exe,
+    // shell:true .cmd/.bat, or bare PATH spawn) would defeat the
+    // trusted-root/realpath and pinned-ComSpec checks the resolver
+    // just enforced; only the vetted-ComSpec rescue above may run.
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32
