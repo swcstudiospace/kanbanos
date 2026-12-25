@@ -521,7 +521,7 @@ function resolveVertexProjectLocation(
       "Google Vertex location is required: set KANBANOS_VERTEX_LOCATION; refusing to send the request without a destination location",
     );
   }
-  if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(project)) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(project) || project.includes("..")) {
     throw new Error("Google Vertex project is invalid; set a valid KANBANOS_VERTEX_PROJECT environment pin (a credential project, if present, must additionally match it)");
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(location)) {
@@ -593,9 +593,9 @@ async function readVertexRequestText(input: RequestInfo | URL, init?: RequestIni
     const body = init?.body;
     if (body !== undefined && body !== null) {
       if (typeof body === "string") return body;
-      if (body instanceof URLSearchParams) return body.toString();
+      if (body instanceof URLSearchParams) throw new Error("Google Vertex request body type is unsupported; refusing to send an unstripped request");
       if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body); }
-      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body as Uint8Array); }
+      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); return new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)); }
       if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); if (typeof body.stream === "function") return await readBoundedVertexStreamText(body.stream() as ReadableStream<Uint8Array>); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); return t; }
       if (body instanceof ReadableStream) return await readBoundedVertexStreamText(body);
       throw new Error("Google Vertex request body type is unsupported; refusing to send an unstripped request");
@@ -1866,9 +1866,9 @@ async function readFetchRequestText(
   const body = init?.body;
   if (body !== undefined && body !== null) {
     if (typeof body === "string") return body;
-    if (body instanceof URLSearchParams) return body.toString();
+    if (body instanceof URLSearchParams) throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
     if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(body); }
-    if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(body as Uint8Array); }
+    if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)); }
     if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); if (typeof body.stream === "function") return await readBoundedKiroStreamText(body.stream() as ReadableStream<Uint8Array>, label); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return t; }
     if (body instanceof ReadableStream) return await readBoundedKiroStreamText(body, label);
     throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
@@ -1979,7 +1979,10 @@ export function createKiroFetch(
     // in /chat/completions/ still loses the suffix instead of keeping it
     // in the prefix sent to the GenerateAssistantResponse root.
     const prefix = parsedUrl.pathname.replace(/\/+$/, "").replace(/\/chat\/completions$/, "").replace(/\/+$/, "");
-    const runtimeUrl = `${parsedUrl.origin}${prefix}/`;
+    if (prefix !== "") {
+      throw new Error(`Kiro bearer token is only sent to https://runtime.{region}.kiro.dev hosts; refusing non-canonical path prefix ${parsedUrl.pathname}`);
+    }
+    const runtimeUrl = `${parsedUrl.origin}/`;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);

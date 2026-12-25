@@ -188,7 +188,7 @@ describe("credentialEntryResult — google-vertex ADC validation", () => {
   it("rejects invalid project/location even with a valid ADC file", async () => {
     const adcPath = await writeAdc(roots.tmp, "adc.json", VALID_ADC);
     await expect(
-      credentialEntryResult(vertexFlow({ adcPath, project: "bad_project" }), NOW_MS),
+      credentialEntryResult(vertexFlow({ adcPath, project: "bad/project" }), NOW_MS),
     ).rejects.toThrow(/project is invalid/);
     await expect(
       credentialEntryResult(vertexFlow({ adcPath, location: "bad/location" }), NOW_MS),
@@ -265,16 +265,14 @@ describe("credentialEntryResult — sync back-compat (F-35)", () => {
     accountId: "123456789012",
   };
 
-  it("credentialEntryResult restores sync contract for non-vertex, async-only for vertex (F-33)", async () => {
+  it("credentialEntryResult is async-only for all providers (F-41)", async () => {
     const syncResult = credentialEntryResultSync(bedrockFlow(validFields), NOW_MS);
     expect(syncResult.credential.kind).toBe("oauth");
-    const hybrid = credentialEntryResult(bedrockFlow(validFields), NOW_MS);
-    expect(hybrid).toBeInstanceOf(Promise);
-    // Non-awaiting callers read fields synchronously; validation throws sync.
-    expect(hybrid.credential?.kind).toBe("oauth");
-    expect(hybrid.apiKey).toBeDefined();
-    expect((await hybrid).credential).toBeDefined();
-    expect(() => credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS)).toThrow(/region is invalid/);
+    const pending = credentialEntryResult(bedrockFlow(validFields), NOW_MS);
+    expect(pending).toBeInstanceOf(Promise);
+    expect("credential" in pending).toBe(false);
+    expect((await pending).credential).toBeDefined();
+    await expect(credentialEntryResult(bedrockFlow({ ...validFields, region: "xx-moon-1" }), NOW_MS)).rejects.toThrow(/region is invalid/);
     const vertexAdcPath = await writeAdc(roots.tmp, "adc-hybrid.json", VALID_ADC);
     const vertexPending = credentialEntryResult(vertexFlow({ adcPath: vertexAdcPath }), NOW_MS);
     expect("credential" in vertexPending).toBe(false);

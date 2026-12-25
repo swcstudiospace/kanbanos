@@ -826,9 +826,9 @@ async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: Requ
       // F-34: size-check BEFORE any decode/materialization (16MiB cap,
       // same as readOllamaRequestText); oversized => tools-enabled (fail closed).
       if (typeof body === "string") return body.length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(body);
-      if (body instanceof URLSearchParams) { const s = body.toString(); return s.length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(s); }
+      if (body instanceof URLSearchParams) return true;
       if (body instanceof ArrayBuffer) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(body));
-      if (ArrayBuffer.isView(body)) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(body as Uint8Array));
+      if (ArrayBuffer.isView(body)) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)));
       if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) return true; if (typeof body.stream === "function") return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(body.stream() as ReadableStream<Uint8Array>)); const t = await body.text(); return new TextEncoder().encode(t).length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(t); }
       return true;
     }
@@ -870,9 +870,9 @@ async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestIni
     if (body !== undefined && body !== null) {
       if (body instanceof FormData) throw new Error("request body type is unsupported; refusing to send an unstripped request");
       if (typeof body === "string") return body;
-      if (body instanceof URLSearchParams) return body.toString();
+      if (body instanceof URLSearchParams) throw new Error("request body type is unsupported; refusing to send an unstripped request");
       if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return new TextDecoder().decode(body); }
-      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return new TextDecoder().decode(body as Uint8Array); }
+      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)); }
       if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); if (typeof body.stream === "function") return await readBoundedRequestStreamText(body.stream() as ReadableStream<Uint8Array>); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_REQUEST_TEXT_BYTES) throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); return t; }
       if (body instanceof ReadableStream) return await readBoundedRequestStreamText(body);
       throw new Error("request body type is unsupported; refusing to send an unstripped request");
@@ -1110,9 +1110,9 @@ export function createDestinationPinnedFetch(
     // itself empty; a non-empty configured path that canonicalizes to ""
     // (or undefined) must never widen to underPrefix("").
     const expectedPathAdmissible =
-      canonicalExpectedPath !== undefined && (canonicalExpectedPath !== "" || expectedPath === "");
+      canonicalExpectedPath !== undefined && (canonicalExpectedPath !== "" || expectedPath === "" || expectedPath === "/");
     const envPinPathAdmissible =
-      canonicalEnvPinPath !== undefined && (canonicalEnvPinPath !== "" || envPinPath === "");
+      canonicalEnvPinPath !== undefined && (canonicalEnvPinPath !== "" || envPinPath === "" || envPinPath === "/");
     const underPrefix = (prefix: string): boolean =>
       canonicalRequestPath !== undefined &&
       (prefix === "" || canonicalRequestPath === prefix || canonicalRequestPath.startsWith(`${prefix}/`));
@@ -1607,6 +1607,13 @@ export function createOllamaChatFetch(
     if (isCloudOrigin) {
       cloudRawBody = await readOllamaRequestText(input, init);
       if (cloudRawBody !== undefined) strippedBody = stripOllamaAssistantTextForToolsEnabled(cloudRawBody);
+      if (cloudRawBody !== undefined && ollamaBodyIsToolsEnabled(cloudRawBody)) {
+        let parsedCloud: unknown;
+        try { parsedCloud = JSON.parse(cloudRawBody) as unknown; } catch { parsedCloud = undefined; }
+        if (typeof parsedCloud !== "object" || parsedCloud === null || Array.isArray(parsedCloud)) {
+          throw new Error("Ollama Cloud request body is not a JSON object; refusing to send an unstripped tools-enabled request");
+        }
+      }
     }
     // Replay a consumed ReadableStream body when no stripper changed it.
     // F-34: the stream may live on the Request itself (read via
@@ -1624,7 +1631,7 @@ export function createOllamaChatFetch(
       if (init?.headers !== undefined) {
         for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
       }
-      if (strippedBody !== undefined) headers.delete("content-length");
+      if (strippedBody !== undefined || cloudRawBody !== undefined || init?.body != null) headers.delete("content-length");
       const overrides: RequestInit & { duplex?: string } = { headers };
       const record = init as Record<string, unknown> | undefined;
       for (const key of ["method", "body", "signal", "mode", "credentials", "cache", "redirect", "referrer", "referrerPolicy", "integrity", "keepalive", "duplex"] as const) {
@@ -1654,11 +1661,12 @@ export function createOllamaChatFetch(
       return guardOllamaLoopbackResponse(reqResponse);
     }
     const nextInit: RequestInit & { duplex?: string } = { ...init, ...(strippedBody !== undefined ? { body: strippedBody } : {}), redirect: "error" };
-    if (strippedBody !== undefined) {
+    if (strippedBody !== undefined || cloudRawBody !== undefined || init?.body != null) {
       const strippedHeaders = new Headers(init?.headers);
-      strippedHeaders.delete("content-length");
+      if (init?.body != null || strippedBody !== undefined || cloudRawBody !== undefined) strippedHeaders.delete("content-length");
       nextInit.headers = strippedHeaders;
-      delete (nextInit as Record<string, unknown>)["duplex"];
+      if (!(init?.body instanceof ReadableStream)) delete (nextInit as Record<string, unknown>)["duplex"];
+      if (strippedBody !== undefined) delete (nextInit as Record<string, unknown>)["duplex"];
     }
     const response = await underlying(input, nextInit);
     if (!isKeylessLoopback || !response.ok || !response.body) return response;

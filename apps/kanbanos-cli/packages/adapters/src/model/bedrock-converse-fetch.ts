@@ -532,6 +532,9 @@ function buildConverseRequest(body: {
       throw new Error(`Malformed Amazon Bedrock inference config: ${wireName} must be a number`);
     }
   }
+  if (body.max_tokens !== undefined && (!Number.isInteger(body.max_tokens) || body.max_tokens < 1)) throw new Error("Malformed Amazon Bedrock inference config: max_tokens must be a positive integer");
+  if (body.temperature !== undefined && (body.temperature < 0 || body.temperature > 1)) throw new Error("Malformed Amazon Bedrock inference config: temperature must be between 0 and 1");
+  if (body.top_p !== undefined && (body.top_p < 0 || body.top_p > 1)) throw new Error("Malformed Amazon Bedrock inference config: top_p must be between 0 and 1");
   if (typeof body.max_tokens === "number") inferenceConfig["maxTokens"] = body.max_tokens;
   if (typeof body.temperature === "number") inferenceConfig["temperature"] = body.temperature;
   if (typeof body.top_p === "number") inferenceConfig["topP"] = body.top_p;
@@ -642,6 +645,7 @@ function parseEventStreamFrame(frame: Uint8Array): BedrockFrame | undefined {
   try {
     const parsed: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
     if (Array.isArray(parsed)) {
+      if (isException) return { eventType: effectiveEventType, payload: { message: JSON.stringify(parsed), ...(exceptionType.length > 0 ? { __type: exceptionType } : {}) } };
       throw new Error("Malformed Amazon Bedrock event-stream frame: payload is not a JSON object");
     }
     if (typeof parsed === "object" && parsed !== null) {
@@ -1009,9 +1013,9 @@ async function readFetchRequestText(
   const body = init?.body;
   if (body !== undefined && body !== null) {
     if (typeof body === "string") return body;
-    if (body instanceof URLSearchParams) return body.toString();
+    if (body instanceof URLSearchParams) throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
     if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(body); }
-    if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(body as Uint8Array); }
+    if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)); }
     if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); if (typeof body.stream === "function") return await readBoundedStreamText(body.stream() as ReadableStream<Uint8Array>, label); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return t; }
     if (body instanceof ReadableStream) return await readBoundedStreamText(body, label);
     throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
@@ -1107,7 +1111,7 @@ function verifyBedrockCallerIdentity(
       };
       if (credentials.sessionToken !== undefined) headers["x-amz-security-token"] = credentials.sessionToken;
       const response = await underlying(`https://${host}/`, { method: "POST", headers, body, redirect: "error" });
-      if (!response.ok) return false;
+      if (!response.ok) { try { await response.body?.cancel(); } catch { /* drain best-effort */ } return false; }
       const text = await readBoundedStsCallerIdentityText(response);
       // F-32: strict single-occurrence parse. This is only a consistency
       // check against honest AWS over the (possibly compromised) transport:

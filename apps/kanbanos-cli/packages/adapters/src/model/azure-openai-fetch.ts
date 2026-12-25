@@ -204,9 +204,9 @@ async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit
     const body = init?.body;
     if (body !== undefined && body !== null) {
       if (typeof body === "string") return body;
-      if (body instanceof URLSearchParams) return body.toString();
+      if (body instanceof URLSearchParams) throw new Error("Azure OpenAI request body type is unsupported; refusing to send an unstripped request");
       if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body); }
-      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body as Uint8Array); }
+      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)); }
       if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); if (typeof body.stream === "function") return await readBoundedAzureStreamText(body.stream() as ReadableStream<Uint8Array>); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return t; }
       if (body instanceof ReadableStream) return await readBoundedAzureStreamText(body);
       throw new Error("Azure OpenAI request body type is unsupported; refusing to send an unstripped request");
@@ -241,7 +241,11 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
     const entry = item as Record<string, unknown>;
     // F-11: reasoning items are a prior-reasoning channel; blank summary/
     // content text and drop encrypted_content attesting to the original.
+    if (entry["type"] === "output_text" && typeof entry["text"] === "string" && entry["text"] !== "") { entry["text"] = ""; changed = true; continue; }
     if (entry["type"] === "reasoning") {
+      for (const key of ["text", "reasoning", "reasoning_content"]) {
+        if (typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
+      }
       for (const key of ["summary", "content"]) {
         const parts = entry[key];
         if (Array.isArray(parts)) {
@@ -258,6 +262,17 @@ export function stripAzureAssistantTextForToolsEnabled(raw: string): string | un
       continue;
     }
     if (entry["role"] !== "assistant") continue;
+    for (const key of ["text", "refusal", "reasoning", "reasoning_content", "thinking"]) {
+      if (typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
+    }
+    if (Array.isArray(entry["annotations"])) {
+      const blankTop = (value: unknown): void => {
+        if (Array.isArray(value)) { for (let i = 0; i < value.length; i += 1) { if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; } } else blankTop(value[i]); } return; }
+        if (typeof value !== "object" || value === null) return;
+        for (const [k, v] of Object.entries(value as Record<string, unknown>)) { if (k === "type") continue; if (typeof v === "string") { if (v !== "") (value as Record<string, unknown>)[k] = ""; changed = true; } else blankTop(v); }
+      };
+      blankTop(entry["annotations"]);
+    }
     if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; }
     else if (Array.isArray(entry["content"])) {
       // F-33: annotations are a nested assistant-text channel (like Anthropic
@@ -387,6 +402,10 @@ export function createAzureOpenAIResponsesFetch(
     // F-37: reject userinfo too — a configured baseUrl carrying
     // user:pass@tenant would otherwise pass the hostname pin and
     // forward the userinfo to the transport with the real api-key.
+    const azurePath = parsed.pathname.replace(/\/+$/, "");
+    if (azurePath !== "/openai/v1/responses") {
+      throw new Error(`Azure OpenAI api-key is only sent to /openai/v1/responses on the pinned tenant host; refusing ${parsed.origin}${parsed.pathname}`);
+    }
     if (parsed.protocol !== "https:" || parsed.port !== "" || parsed.username !== "" || parsed.password !== "" || !AZURE_ALLOWED_HOST.test(requestHostname)) {
       throw new Error(
         `Azure OpenAI api-key is only sent to https://*.openai.azure.com hosts; refusing ${parsed.origin}`,
