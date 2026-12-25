@@ -304,7 +304,7 @@ describe("process provider registry runtime", () => {
         // dead in-poll branch that claimed this case is removed above.
         const freshSnap = runtime.runtime.registryService.getSnapshot();
         const freshMatches =
-          freshSnap !== undefined &&
+          !!freshSnap &&
           parseBuiltinRevision(freshSnap.config.kanbanosBuiltinRevision) ===
             String(lastIssuedRevision) &&
           freshSnap.account.basedOnKanbanOSBuiltinRevision ===

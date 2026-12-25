@@ -56,7 +56,16 @@ const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
 // F-12 (review round): no uncorroborated opt-in — an env-named canonical
 // csc.exe on a writable non-system drive is not trusted (see
 // isTrustedWindowsCscCandidate).
-const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, process.env, realpathSync);
+// F-14 (review round-5): stripped-env fallback — with no corroborated
+// root, anchor only to the fixed canonical C:\Windows literal (never an
+// env-named drive) and vet with the real resolver, whose lstat reparse
+// check fails closed on a missing/junctioned canonical tree. A genuine
+// csc.exe at the canonical C: location therefore still builds in
+// sanitized CI envs; a planted tree on any other drive never passes.
+const cscTrustEnv = trustedWindowsRoot
+  ? process.env
+  : { SystemRoot: "C:\\Windows", SystemDrive: "C:" };
+const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, cscTrustEnv, realpathSync);
 // F-16/F-13/F-14: derive the canonical candidates from the corroborated
 // system root/drive instead of hardcoding C:, so a D:\Windows system
 // drive works — but only once that root corroborates the drive.
@@ -83,7 +92,15 @@ const cscCandidates = trustedWindowsRoot
     ]
       .map((candidate) => isTrustedCscCandidate(candidate))
       .filter(Boolean)
-  : [];
+  : // F-14 (round-5): no corroborated root — only the fixed canonical
+    // C:\Windows locations (vetted above via cscTrustEnv + realpathSync).
+    [
+      process.env.KANBANOS_CSC_PATH,
+      "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
+      "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe",
+    ]
+      .map((candidate) => isTrustedCscCandidate(candidate))
+      .filter(Boolean);
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
 if (targetArch !== "x64" && targetArch !== "arm64") {
   throw new Error(`Unsupported Windows browser import helper architecture: ${targetArch}`);

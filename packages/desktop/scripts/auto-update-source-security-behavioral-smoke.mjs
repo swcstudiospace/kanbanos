@@ -552,8 +552,13 @@ try {
       // F-16 (review): serialise the shared-executor patch — a concurrent
       // download/check must not interleave with the awaited original
       // download or race the restore.
-      await ghDownloadLock;
+      // F-16 (review round-5): capture the previous lock and install ours
+      // BEFORE awaiting it, so concurrent callers chain onto distinct
+      // lock promises instead of both waking on the same one and racing
+      // the shared-executor patch/restore.
+      const ghPrevLock = ghDownloadLock;
       let releaseGhLock; ghDownloadLock = new Promise((r) => { releaseGhLock = r; });
+      await ghPrevLock;
       const prevRequest = ghOrigExecutor.request;
       try {
         ghOrigExecutor.request = ghExecutor.request;
