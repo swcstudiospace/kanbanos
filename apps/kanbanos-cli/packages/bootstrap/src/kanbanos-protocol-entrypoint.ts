@@ -2444,11 +2444,18 @@ export async function runKanbanOSProtocolAgent(
           let hasPluginModeFn = false;
           try { hasPluginModeFn = typeof (perSessionRealmPlugin as { mode?: unknown }).mode === "function"; } catch { hasPluginModeFn = false; }
           const resolvedMode = await resolvePerSessionRealmPluginMode(perSessionRealmPlugin);
+          sessionEnv = hasPluginModeFn
+            ? narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv, { resolvedMode })
+            : narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv);
           // F-3: record claimed vs effective mode so a session narrowed
           // to a downgraded/read_only plugin is distinguishable in logs.
+          // Effective mode comes from the NARROWED session env claim (as
+          // before), not `resolvedMode ?? "read_only"`: an unset claim
+          // resolving to `on`, or a plugin without mode() whose env claim
+          // the narrowing call retained, is not a downgrade.
           const claimedMode =
             perSessionRealmClaim(sessionEnvRaw) ?? perSessionRealmClaim(preUltrathinkEnv) ?? "unset";
-          const effectiveMode = resolvedMode ?? "read_only";
+          const effectiveMode = perSessionRealmClaim(sessionEnv) ?? "unset";
           // F-3: best-effort logging only — a throwing logger must not abort
           // session creation here (before createKanbanOSApp's failure
           // disposal), stranding the just-pushed plugin until the sweep.
@@ -2469,7 +2476,7 @@ export async function runKanbanOSProtocolAgent(
                 effectiveMode,
               });
             }
-            if (claimedMode !== effectiveMode) {
+            if (claimedMode !== "unset" && claimedMode !== effectiveMode) {
               logger.warn("Per-session Realm plugin downgraded from claimed mode", {
                 event: "kanbanos_protocol.realm_plugin.per_session_downgraded",
                 module: "bootstrap.kanbanos_protocol",
@@ -2478,9 +2485,6 @@ export async function runKanbanOSProtocolAgent(
               });
             }
           } catch { /* best-effort reporting */ }
-          sessionEnv = hasPluginModeFn
-            ? narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv, { resolvedMode })
-            : narrowSessionEnvToRealmEnv(sessionEnvRaw, pluginEnv);
           appOptionsWithPerSessionRealmPlugin = withPerSessionRealmPlugin(appOptions, perSessionRealmPlugin); // F-12: via helper, never a direct spread bypassing the clear/preserve contract
         }
         let liveSessionId: string | undefined = undefined; // F-1: fail closed until createdApp.sessionId is assigned below — caller-supplied appOptions.sessionId may be remapped by createKanbanOSApp and must not report another session's verified attach

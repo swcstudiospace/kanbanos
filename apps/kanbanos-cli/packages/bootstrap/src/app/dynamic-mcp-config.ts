@@ -261,6 +261,11 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
         // accessor on the copy so downstream fails closed to last-good.
         // F-4: never invoke/materialize an accessor into a clean-looking data property — preserve it as an accessor (flagged nonPlain) so downstream scrub fails closed on it exactly like containsTokenReference does for non-plain nodes, instead of trusting a one-time clean getter read that masks a later token-yielding flip from the memo fingerprint.
         if (!("value" in desc)) { nonPlain = true; entry.nonPlain = true; Object.defineProperty(out, k, { get: desc.get, set: desc.set, enumerable: desc.enumerable ?? true, configurable: true }); continue; }
+        // F-2: non-enumerable data props are preserved below but invisible
+        // to mcpConfigKey (JSON, enumerable keys only) — flag nonPlain so
+        // the prepare memo bypasses instead of serving a stale snapshot
+        // when such a field mutates in place (like symbol/accessor props).
+        if (!desc.enumerable) { nonPlain = true; entry.nonPlain = true; }
         const rawValue = desc.value;
         const r = snapshotCallerInput(rawValue, seen);
         Object.defineProperty(out, k, { value: r.value, writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
@@ -342,11 +347,12 @@ export async function createAppMcpConfigurationSource(input: {
       // names from both), so the memo key must cover BOTH channels — a
       // process.env-only rotation must not hit the cached snapshot.
       const substrateEnvMap = options.env ?? process.env;
-      // F-1: a supplied host env is authoritative — never union ambient
-      // process.env token/aliases, so host rotation/omission withdraws the
-      // old process credential instead of serving/rejecting by it.
-      const substrateTokenValues = [...new Set([substrateEnvMap["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
-      const substrateAliasNames = [...new Set(Object.entries(substrateEnvMap)
+      // F-1: memo key must mirror resolveEffectiveMcpConfiguration's scrub,
+      // which unions the authoritative channel with process.env token
+      // values and alias names — a process-env alias rotation must not
+      // serve the cached snapshot retaining a `${ALIAS}` header.
+      const substrateTokenValues = [...new Set([substrateEnvMap["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted();
+      const substrateAliasNames = [...new Set([...Object.entries(substrateEnvMap), ...Object.entries(process.env)]
         .filter(([, v]) => v !== undefined && substrateTokenValues.includes(v))
         .map(([k]) => k))].toSorted();
       // F-7: hash credential values — the raw key is retained long-lived in
@@ -439,14 +445,14 @@ export async function createAppMcpConfigurationSource(input: {
           : options.env?.["KANBANOS_SUBSTRATE_ENABLED"] === undefined
             ? undefined
             : options.env["KANBANOS_SUBSTRATE_ENABLED"] === "1";
-      const tokenValues = [...new Set([(options.env ?? process.env)["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted(); // F-1: revision covers only the authoritative env channel (host env when supplied, else process.env)
+      const tokenValues = [...new Set([(options.env ?? process.env)["SUBSTRATE_TOKEN"], process.env["SUBSTRATE_TOKEN"]].filter((v): v is string => typeof v === "string" && v !== ""))].toSorted(); // F-1: revision must mirror the scrub union (authoritative channel + process.env), not only the authoritative channel
       // F-4: substrate-relevant env only — token values (hashed below)
       // plus alias names whose value equals a token (cheap equality, no
       // per-value hashing of the full environment on every read). The
       // KANBANOS_SUBSTRATE_ENABLED-derived `substrateEnabled` is already
       // part of the revision returned below.
       const hostEnv = options.env ?? process.env;
-      const aliasNames = tokenValues.length === 0 ? [] : [...new Set(Object.entries(hostEnv).filter(([, v]) => v !== undefined && tokenValues.includes(v)).map(([k]) => k))].toSorted(); // F-1: authoritative channel only
+      const aliasNames = tokenValues.length === 0 ? [] : [...new Set([...Object.entries(hostEnv), ...Object.entries(process.env)].filter(([, v]) => v !== undefined && tokenValues.includes(v)).map(([k]) => k))].toSorted(); // F-1: scrub-union alias names (authoritative channel + process.env)
       const nonPlainFp = (val: unknown, seen = new Set<object>()): string => {
         if (typeof val === "function") {
           if (seen.has(val as object)) return `#fn${memoRefId(val as object)}`;
