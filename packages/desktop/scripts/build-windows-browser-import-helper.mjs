@@ -69,9 +69,10 @@ const trustedWindowsRoot = resolveTrustedWindowsSystemRoot(process.env);
 // F-20 (review): the pre-spawn re-vet and the runCommand resolver re-vet
 // must accept the same well-known fallback candidate vetted above, or a
 // stripped-env build finds csc.exe here and then refuses it at spawn.
-const loneWindowsRoot = (() => { for (const raw of [process.env.SystemRoot, process.env.windir]) { if (typeof raw !== "string") continue; const n = raw.trim().replace(/\//g, "\\").replace(/\\+$/, ""); if (/^[a-zA-Z]:\\(Windows|Winnt)$/.test(n)) return n; } return null; })();
-const effectiveWindowsRoot = trustedWindowsRoot ?? loneWindowsRoot;
-const cscVetEnv = trustedWindowsRoot ? process.env : loneWindowsRoot ? { SystemRoot: effectiveWindowsRoot, windir: effectiveWindowsRoot, SystemDrive: effectiveWindowsRoot.slice(0, 2) } : process.env; // F-19: stripped-env (SystemRoot set, windir/SystemDrive absent) well-known fallback restored, vetted via isTrustedWindowsCscCandidate under the lone-root corroboration
+// F-15: only the corroborated root anchors trust and only the real env
+// vets — a lone SystemRoot/windir never fabricates a corroborated triple.
+const effectiveWindowsRoot = trustedWindowsRoot;
+const cscVetEnv = process.env;
 const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, cscVetEnv, realpathSync);
 // F-16/F-13/F-14: derive the canonical candidates from the corroborated
 // system root/drive instead of hardcoding C:, so a D:\Windows system
@@ -118,7 +119,7 @@ if (targetArch === "arm64" && (!envNamedCsc || !cscPath || cscPath !== envNamedC
 if (!cscPath) {
   throw new Error(
     !effectiveWindowsRoot
-      ? "Windows C# compiler not found and no canonical SystemRoot/windir is available; prerequisite: set SystemRoot (or windir) to the canonical system root, or install .NET Framework csc.exe"
+      ? "Windows C# compiler not found and no corroborated canonical SystemRoot+windir root is available; prerequisite: set SystemRoot and windir to the same canonical system root (with matching SystemDrive), or install .NET Framework csc.exe"
       : "Windows C# compiler not found; set KANBANOS_CSC_PATH to a trusted csc.exe under the corroborated system root",
   );
 }

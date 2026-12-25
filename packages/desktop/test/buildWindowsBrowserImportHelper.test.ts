@@ -28,6 +28,8 @@ describe("build-windows-browser-import-helper csc vetting (F-13/F-14)", () => {
     expect(helperSource).toContain("__vettedCscToken: vettedCscToken");
     expect(helperSource).not.toContain("__vettedCscHash"); // F-13: no caller-supplied hash
     expect(helperSource).not.toContain('SystemRoot: "C:'); // F-13 no fabricated vet env
+    expect(helperSource).not.toContain("loneWindowsRoot"); // F-15: lone root never anchors trust
+    expect(helperSource).not.toContain("windir: effectiveWindowsRoot"); // F-15/F-16: no fabricated corroborated triple
     expect(spawnSource).toContain("vetWindowsCscForSpawn");
   });
   it("gates arm64 on the vetted env-named candidate, not raw env presence", () => {

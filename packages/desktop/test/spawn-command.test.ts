@@ -101,7 +101,7 @@ describe("Windows shell command quoting", () => {
     // still throw.
     // F-14: any %<digit> rejects (cmd.expands %2 from %20 on .cmd shim path) — lone %20 no longer passes.
     // Single %20 contract (F-14/F-15): any %<digit> rejects, lone or paired.
-    for (const okUrl of ["%20", "https://x/%20y"]) expect(quoteArgsForWindowsShell([okUrl])).toEqual([okUrl]);
+    for (const badUrl of ["%20", "https://x/%20y"]) expect(() => quoteArgsForWindowsShell([badUrl])).toThrow(); // F-13/F-14: any %<digit> rejects, lone %20 included
     for (const bad of ["%20a%", "%20evil%20", "%200%"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
     }
@@ -111,7 +111,7 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteArgsForWindowsShell(["%12", "%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%12foo%"])).toThrow();
-    expect(quoteArgsForWindowsShell(["%12foo"])).toEqual(["%12foo"]); // F-14: digit followed by digit is a %HH-style escape, not a lone %1 positional
+    expect(() => quoteArgsForWindowsShell(["%12foo"])).toThrow(); // F-13/F-14: any %<digit> rejects (%1 expands; trailing digit is literal)
     expect(() => quoteArgsForWindowsShell(["%34abc%"])).toThrow();
     expect(() => quoteWindowsShellCommand("C:\\%12foo%\\pnpm.cmd")).toThrow();
     expect(() => quoteArgsForWindowsShell(["%12%"])).toThrow();
@@ -199,8 +199,8 @@ describe("Windows shell command quoting", () => {
     // SystemRoot) does not corroborate a system root — fail closed.
     expect(trustedWindowsComSpecPath({ windir: "C:\\Windows" }, (p: string) => p)).toBeNull();
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
-    // F-14: lone %20 passes per-arg; two %20 args pair on the joined line and reject.
-    expect(quoteArgsForWindowsShell(["https://x/%20a"])).toEqual(["https://x/%20a"]);
+    // F-13/F-14: lone %20 rejects per-arg (any %<digit>); joined %20 args also reject.
+    expect(() => quoteArgsForWindowsShell(["https://x/%20a"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toThrow();
     // F-13 (review): %0 batch script-name positional forms reject.
     for (const bad of ["%0", "%0foo%", "%0%"]) {
@@ -216,7 +216,7 @@ describe("Windows shell command quoting", () => {
     );
     // F-14 (review): the migration message must not present %20 as a safe
     // literal — any %<digit> rejects on the .cmd shim path.
-    expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toThrow(/lone %20 URL escapes pass/);
+    expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toThrow(/including lone %20/);
     expect(() => quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: true })).toThrow(/BREAKING CHANGE/); // F-15: benign opt-in callers also fail loud
     expect(quoteArgsForWindowsShell(["plain"], { allowWindowsEnvExpansion: false })).toEqual(["plain"]);
     // F-13 (this round): non-string commands fail closed, never coerced raw.
@@ -1458,6 +1458,10 @@ describe("F-14/F-15 (this round): trailing dot/space spellings and POSIX caller 
     // real env passed through (never a synthetic triple).
     expect(fallbackWindowsCscPath({}, (p: string) => p, "C:\\portable\\node.exe")).toBeNull();
     expect(fallbackWindowsCscPath({ SystemDrive: "D:" }, (p: string) => p, "C:\\portable\\node.exe")).toBeNull();
+    // F-16: lone SystemRoot/windir (alone or +SystemDrive only) never fabricates corroboration.
+    expect(fallbackWindowsCscPath({ SystemRoot: "C:\\Windows" }, (p: string) => p, "C:\\portable\\node.exe")).toBeNull();
+    expect(fallbackWindowsCscPath({ windir: "C:\\Windows" }, (p: string) => p, "C:\\portable\\node.exe")).toBeNull();
+    expect(fallbackWindowsCscPath({ SystemRoot: "C:\\Windows", SystemDrive: "C:" }, (p: string) => p, "C:\\portable\\node.exe")).toBeNull();
     expect(fallbackWindowsCscPath({}, null as never, "C:\\portable\\node.exe")).toBeNull();
     // F-15 (review): NOT pure on win32 — isTrustedWindowsCscCandidate lstats
     // the real filesystem there and fails closed when csc.exe is absent, so
@@ -1575,7 +1579,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // stay refused.
     // F-13: resolver refusals are NOT resurrected — absolute .exe outside trusted roots and bare names with no corroborated root throw refusing (never spawn unchecked).
     for (const cmd of ["C:\\Tools\\node.exe", "C:\\Tools\\evil.exe", "kanbanos-missing-probe-xyz"]) {
-      expect(() => runCommand(cmd, [], { env: {} } as never), cmd).not.toThrow(/refusing/); // F-13: legacy direct/PATH spawn — failure is the spawn (ENOENT), never the trust gate
+      expect(() => runCommand(cmd, [], { env: {} } as never), cmd).toThrow(/refusing/); // F-17: resolver refusals are not resurrected as unchecked direct/PATH spawns
     }
     for (const cmd of ["C:\\Tools\\evil.cmd", ".\\tools\\run.cmd"]) {
       expect(() => runCommand(cmd, [], { env: {} } as never), cmd).toThrow(/refusing/);
@@ -1671,7 +1675,7 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // F-13: runCommand must not resurrect a trust refusal for an untrusted
     // absolute .exe as a direct spawn — it refuses.
     if (process.platform === "win32") {
-      expect(() => runCommand("C:\\Temp\\evil\\node.exe", [], { env: {} } as never)).not.toThrow(/refusing/); // F-13: absolute non-tool .exe restores legacy direct spawn
+      expect(() => runCommand("C:\\Temp\\evil\\node.exe", [], { env: {} } as never)).toThrow(/refusing/); // F-17: untrusted absolute .exe is not resurrected as a direct spawn
     }
   });
 
