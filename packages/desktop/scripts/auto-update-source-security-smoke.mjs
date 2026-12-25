@@ -4,6 +4,10 @@
 // config ignores argv/env/deep-link feed overrides, and that the win32 NSIS
 // install gate verifies the installer before install. The behavioral smoke
 // does not exercise this packaged construction, so these assertions must run
+// F-19 (review): runtime packaged coverage now lives in the behavioral
+// smoke's executed GitHub-provider wire leg (real provider construction,
+// check + download, headers recorded at the executor boundary against
+// the local fixture); this source check remains supplementary only.
 // in the headline/:generic commands.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

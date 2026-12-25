@@ -1394,7 +1394,10 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
       // get of a mutating member still reaches its recording stub.
       // F-15: absent optionals incl. mutating ones report false via `in`
       // like the real pre-login app; only a direct get reaches the stub.
-      if (knownOptionalMembers.has(prop)) return false;
+      // F-20 (review): mutating optionals read as a function via `get`, so
+      // `in` must agree (present) — only read-only absent optionals and
+      // unknown members report false.
+      if (knownOptionalMembers.has(prop)) return mutatingOptionalMembers.has(prop);
       // Unknown members report absent WITHOUT recording: a legitimate
       // `'x' in app` capability probe must not spuriously fail; only a
       // direct get/call of an unknown member records (in `get` above).
@@ -1404,17 +1407,22 @@ function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = [
     // (own keys + known optionals), so spread/Object.assign/JSON via
     // ownKeys+descriptor cannot miss a member a direct read would see.
     ownKeys(target) {
-      // F-16: only real own keys — enumerating stub optionals would
-      // materialise capabilities the real app lacks (keys/spread/JSON).
-      return [...Reflect.ownKeys(target)].filter(
-        (key, index, all) => all.indexOf(key) === index,
+      // F-20 (review): enumeration agrees with get/`in` — mutating
+      // optionals (cached stubs) are listed; read-only absentees are not.
+      return [...Reflect.ownKeys(target), ...[...mutatingOptionalMembers].filter((k) => !Object.prototype.hasOwnProperty.call(target, k))].filter(
+        (key, index, all) => all.indexOf(key as never) === index,
       ) as (string | symbol)[];
     },
     getOwnPropertyDescriptor(target, prop) {
       if (Object.prototype.hasOwnProperty.call(target, prop)) {
         return Reflect.getOwnPropertyDescriptor(target, prop);
       }
-      // F-15: no descriptor for absent mutating optionals either.
+      // F-20 (review): mutating optionals expose the same cached stub via
+      // descriptor as via get (configurable, so the Proxy invariants hold
+      // for a non-own reported key on an extensible target).
+      if (typeof prop === "string" && mutatingOptionalMembers.has(prop)) {
+        return { value: recordingStub(prop), writable: true, enumerable: true, configurable: true };
+      }
       return undefined;
     },
   }) as unknown as CommandCenterApp;
@@ -1529,13 +1537,14 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   // optionals are present with the cached stub / undefined respectively.
   // F-17 (review): coherent surface — mutating stub present via
   // get/`in`/keys/descriptor alike; read-only absent optional absent via all.
-  assert.equal("setModel" in app, false);
+  // F-20 (review): get/`in`/keys/descriptor agree — mutating stub present.
+  assert.equal("setModel" in app, true);
   assert.equal(app.setModel, app.setModel);
   unexpected.length = 0;
   assert.equal("getMode" in app, false);
-  assert.equal(Object.keys(app).includes("setModel"), false);
+  assert.equal(Object.keys(app).includes("setModel"), true);
   assert.equal(Object.keys(app).includes("getMode"), false);
-  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel"), undefined);
+  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel")?.value, app.setModel);
   assert.equal(Object.getOwnPropertyDescriptor(app, "getMode"), undefined);
   assert.equal(Object.keys(app).includes("totallyUnknownMember"), false);
   app.getMode?.();

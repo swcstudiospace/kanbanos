@@ -101,7 +101,7 @@ await writeFile(resolve(root, "update.exe"), "behavioral-fixture-unsigned-instal
 
 const FIXTURE_SHELL = String.raw`
 import { app, ipcMain } from 'electron';
-import { createServer } from 'node:http';
+import { createServer, get as httpGet } from 'node:http';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -140,6 +140,7 @@ const server = createServer((req, res) => {
   res.once('finish', settleInFlight); res.once('close', settleInFlight);
   wire.push({ url: req.url, headers: { ...req.headers } });
   if (req.url.endsWith('/KanbanOS-3.19.1.AppImage')) { res.end(packageBytes); return; }
+  if (req.url.endsWith('/__api__')) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ tag_name: 'v3.19.1', assets: [{ name: 'KanbanOS-3.19.1.AppImage', browser_download_url: 'https://github.com/swcstudiospace/kanbanos/releases/download/v3.19.1/KanbanOS-3.19.1.AppImage', size: packageBytes.length }] })); return; }
   res.writeHead(200, { 'Content-Type': 'text/yaml' });
   res.end('version: 3.19.1\nreleaseNotes: fixture\nfiles:\n  - url: KanbanOS-3.19.1.AppImage\n    sha512: ' + packageSha512 + '\n    size: ' + packageBytes.length + '\n');
 });
@@ -227,7 +228,7 @@ async function settle(predicate) {
   // resolver call that produces no finished response in the window (lazy
   // retry, swallowed throw) must still reset the stability clock.
   const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + wire.length + '|' + tokenCalls + '|' + (globalThis.__smokeLogs?.length ?? 0);
-  let last = null; let since = Date.now();
+  let last = null;
   // F-14/F-15: 10s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
   // ONCE per iteration and reset each clock only on an actual change/drop
@@ -241,22 +242,21 @@ async function settle(predicate) {
   // F-17 (this round): predicate/signature evaluated ONCE per iteration
   // (in the loop below) — no pre-loop double evaluation, and no dead
   // predicateHeldSince clock in the no-predicate case.
-  let predicateHeldSince = null;
+  let settledSince = null;
   for (;;) {
     const now = Date.now();
     const cur = signature();
-    if (cur !== last) { last = cur; since = now; }
     const held = ((!predicate || predicate()) && serverInFlight === 0);
-    // F-16 (review round): track held unconditionally — with no predicate,
-    // held still requires serverInFlight === 0 continuously, so a slow
-    // in-flight response (constant signature) cannot satisfy the window.
-    if (held && predicateHeldSince === null) predicateHeldSince = now;
-    // F-16 (review round): a predicate drop resets only its own clock; the
-    // stability clock tracks signature changes alone (independent clocks,
-    // exit still requires both windows), so brief flaps cannot push dozens
-    // of sequential settles into the outer 480s timer on loaded runners.
-    else if (!held) predicateHeldSince = null;
-    if (now - since >= WINDOW && held && predicateHeldSince !== null && now - predicateHeldSince >= WINDOW) break;
+    // F-18 (review): ONE clock — a signature change OR a held drop resets
+    // it, and a full window must also pass since the last response
+    // finished. Independent clocks let a late signature change exit with
+    // only the post-change window while the worker is still processing
+    // the response that produced that signature.
+    if (!held || cur !== last) settledSince = held ? now : null;
+    last = cur;
+    if (held && settledSince === null) settledSince = now;
+    const finishFresh = lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < WINDOW;
+    if (held && settledSince !== null && now - settledSince >= WINDOW && !finishFresh) break;
     if (now > deadline) { const msg = 'settle timed out after 10s; state=' + last; console.error(msg); try { writeFileSync(resolve(root, 'result.json'), JSON.stringify({ error: msg }, null, 2)); } catch {} try { app.exit(1); } catch {} throw new Error(msg); }
     await new Promise((d) => setTimeout(d, 50));
   }
@@ -441,6 +441,40 @@ try {
   packagedWireExecution = { state: getAutoUpdaterState().kind, tokenCalls: tokenCalls - beforeTok, downloadError: dlErr, wire: wire.slice(beforeWire).map((w) => ({ url: w.url, headers: { ...w.headers } })), logs: [...globalThis.__smokeLogs] };
 } catch (e) { packagedWireExecution = { error: String(e?.message ?? e), state: null, tokenCalls: null, downloadError: null, wire: [], logs: [] }; }
 finally { try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {} }
+// F-13/F-19 (review): executed packaged GitHub wire leg — real setFeedURL
+// GitHub provider construction + real check/download through the real
+// provider, with only the transport executor intercepted to the local
+// fixture server (records the exact options/headers electron-updater
+// would put on the GitHub wire). Not a stubbed check/feed capture, and
+// not passable by tokenCalls===0 alone: outer gate also requires the
+// GitHub URLs, update-downloaded state, and no credential on the wire.
+let packagedGitHubWireExecution = null;
+let ghOrigExecutor;
+try {
+  Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
+  const ghRequests = [];
+  ghOrigExecutor = autoUpdater.httpExecutor;
+  autoUpdater.httpExecutor = {
+    request: (options) => new Promise((resolveReq, rejectReq) => {
+      const rawUrl = String(options?.href ?? options?.url ?? ((options?.host ?? '') + (options?.path ?? '')) ?? '');
+      ghRequests.push({ url: rawUrl, headers: { ...(options?.headers ?? {}) } });
+      const localPath = rawUrl.includes('api.github.com') ? '/__api__' : rawUrl.includes('.AppImage') ? '/KanbanOS-3.19.1.AppImage' : '/latest.yml';
+      const req = httpGet(feedUrl.replace(/\/$/, '') + localPath, { headers: options?.headers ?? {} }, (resp) => { resp.statusCode = 200; resolveReq(resp); });
+      req.on('error', rejectReq);
+    }),
+  };
+  const ghBeforeTok = tokenCalls; const ghBeforeWire = wire.length; globalThis.__smokeLogs.length = 0; mode = 'present';
+  autoUpdater.setFeedURL({ provider: 'github', owner: 'swcstudiospace', repo: 'kanbanos' });
+  await autoUpdater.checkForUpdates();
+  await settle();
+  let ghDlErr = null;
+  if (getAutoUpdaterState().kind === 'update-available') { try { await downloadAvailableUpdate('smoke-packaged-github-wire'); } catch (e) { ghDlErr = String(e?.message ?? e); } await settle(); }
+  packagedGitHubWireExecution = { state: getAutoUpdaterState().kind, tokenCalls: tokenCalls - ghBeforeTok, downloadError: ghDlErr, requests: ghRequests, wire: wire.slice(ghBeforeWire).map((w) => ({ url: w.url, headers: { ...w.headers } })), logs: [...globalThis.__smokeLogs] };
+} catch (e) { packagedGitHubWireExecution = { error: String(e?.message ?? e), state: null, tokenCalls: null, downloadError: null, requests: [], wire: [], logs: [] }; }
+finally {
+  try { if (ghOrigExecutor === undefined) delete autoUpdater.httpExecutor; else autoUpdater.httpExecutor = ghOrigExecutor; } catch {}
+  try { Object.defineProperty(app, 'isPackaged', { value: false, configurable: true }); } catch {}
+}
 // F-13: runtime NSIS scenarios through the real IPC install entry
 // (quitAndInstallUpdate) with isPackaged mocked: unsigned fixture must
 // be rejected (native helper absent in this unpackaged fixture, so the
@@ -546,6 +580,7 @@ const result = {
   packagedVerifyCallOutcome,
   packagedVerifyRestoreError,
   packagedWireExecution,
+  packagedGitHubWireExecution,
   packagedAutoUpdaterRequestHeaders,
   packagedHttpExecutorRequestHeaders,
   platform: process.platform,
@@ -809,6 +844,15 @@ assert.equal(result.packagedAutoInstallOnAppQuit, false, "packaged: autoInstallO
 assert.equal(result.packagedWireExecution?.tokenCalls, 0, `packaged-wire: resolver must never be consulted (exec=${JSON.stringify(result.packagedWireExecution)})`);
 assert.equal(result.packagedWireExecution?.state, "update-downloaded", `packaged-wire: real check+download must complete under mocked isPackaged (exec=${JSON.stringify(result.packagedWireExecution)})`);
 assert.doesNotMatch(JSON.stringify(result.packagedWireExecution?.wire ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-wire: no credential on executed wire");
+// F-13/F-19 (review): executed packaged GitHub wire — real provider
+// construction/check/download, not tokenCalls===0 alone.
+assert.equal(result.packagedGitHubWireExecution?.tokenCalls, 0, `packaged-github-wire: resolver must never be consulted (exec=${JSON.stringify(result.packagedGitHubWireExecution)})`);
+assert.equal(result.packagedGitHubWireExecution?.state, "update-downloaded", `packaged-github-wire: real GitHub-provider check+download must complete (exec=${JSON.stringify(result.packagedGitHubWireExecution)})`);
+assert.equal(result.packagedGitHubWireExecution?.downloadError, null, `packaged-github-wire: download must succeed (error=${result.packagedGitHubWireExecution?.downloadError})`);
+const ghReqUrls = (result.packagedGitHubWireExecution?.requests ?? []).map((r) => String(r.url ?? ""));
+assert.ok(ghReqUrls.length >= 2 && ghReqUrls.some((u) => u.includes("github.com")), `packaged-github-wire: real GitHub provider must issue wire requests (urls=${ghReqUrls.join(",")})`);
+assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.requests ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential on the GitHub wire");
+assert.doesNotMatch(JSON.stringify(result.packagedGitHubWireExecution?.logs ?? []), /Authorization|Bearer|tok-(present|switched|illegal)-secret/i, "packaged-github-wire: no credential in logs");
 assert.equal(result.packagedGitHubFeed?.provider, "github", `packaged: GitHub provider must be selected (feed=${JSON.stringify(result.packagedGitHubFeed)})`);
 assert.equal(result.packagedGitHubFeed?.owner, "swcstudiospace", "packaged: GitHub owner must be swcstudiospace");
 assert.equal(result.packagedGitHubFeed?.repo, "kanbanos", "packaged: GitHub repo must be kanbanos");

@@ -155,7 +155,6 @@ async function settleStartupCheck(predicate) {
   // the stability clock, or tokenCalls===0 can pass vacuously.
   const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + requests.length + '|' + wireHeaders.length + '|' + (globalThis.__smokeTokenCalls || 0);
   let last = null;
-  let stableSince = Date.now();
   const deadline = Date.now() + 15000;
   // F-17 (this round): evaluate signature/predicate ONCE per iteration and
   // reset each clock only on an actual change/drop of its own signal (see
@@ -164,24 +163,25 @@ async function settleStartupCheck(predicate) {
   // even once the final state was correct.
   // F-17 (this round): predicate evaluated once per iteration below;
   // no pre-loop double evaluation and no dead no-predicate clock.
-  let predicateHeldSince = null;
+  let settledSince = null;
   let lastHeld = false;
   let lastInFlight = 0;
   for (;;) {
     const now = Date.now();
     const current = signature();
-    if (current !== last) { last = current; stableSince = now; }
     const held = ((!predicate || predicate()) && serverInFlight === 0);
     lastHeld = held; lastInFlight = serverInFlight;
-    // F-16 (review round): track held unconditionally — no-predicate
-    // settles still require serverInFlight === 0 continuously.
-    if (held && predicateHeldSince === null) predicateHeldSince = now;
-    // F-19: a held drop resets BOTH clocks, so exit requires continuous
-    // hold AND continuous stability for 1500ms.
-    // F-16 (review round): predicate drop resets only its own clock (see behavioral settle()).
-    else if (!held) predicateHeldSince = null;
-    if (now - stableSince >= 1500 && held && predicateHeldSince !== null && now - predicateHeldSince >= 1500) break;
-    if (now > deadline) throw new Error('updater state never settled; last=' + last + '; held=' + lastHeld + '; serverInFlight=' + lastInFlight + '; responsesFinished=' + responsesFinished + '; requests=' + requests.length + '; predicateHeldSince=' + predicateHeldSince + '; stableSince=' + stableSince);
+    // F-14 (review): ONE clock — a signature change OR a held drop resets
+    // it, and a full window must also pass since the last response
+    // finished. A late response whose processing produced the current
+    // signature therefore cannot exit mid-flight: counts in the signature
+    // do not include response-processing state, the finish window does.
+    if (!held || current !== last) settledSince = held ? now : null;
+    last = current;
+    if (held && settledSince === null) settledSince = now;
+    const finishFresh = lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < 1500;
+    if (held && settledSince !== null && now - settledSince >= 1500 && !finishFresh) break;
+    if (now > deadline) throw new Error('updater state never settled; last=' + last + '; held=' + lastHeld + '; serverInFlight=' + lastInFlight + '; responsesFinished=' + responsesFinished + '; requests=' + requests.length + '; settledSince=' + settledSince);
     await new Promise((done) => setTimeout(done, 50));
   }
 }

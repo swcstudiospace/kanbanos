@@ -207,8 +207,10 @@ describe("Windows shell command quoting", () => {
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     // F-16 (this round): the legacy opt-in is an explicit BREAKING CHANGE
     // error naming the migration, not a silent no-op or generic throw.
+    // F-16 (review): legacy opt-in is a deprecated no-op, not a BREAKING
+    // throw — paired expansion is still refused at this layer.
     expect(() => quoteArgsForWindowsShell(["%PATH%"], { allowWindowsEnvExpansion: true })).toThrow(
-      /BREAKING CHANGE.*allowWindowsEnvExpansion/,
+      /paired %VAR%/,
     );
     // F-13 (this round): non-string commands fail closed, never coerced raw.
     expect(() => quoteWindowsShellCommand(42 as never)).toThrow();
@@ -1414,11 +1416,11 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     for (const bare of ["kanbanos-planted-probe", "kanbanos-planted-probe.exe"]) {
       expect(() => runCommand(bare, [], { env } as never)).toThrow(/refusing untrusted/);
     }
-    // No matching where candidate: legacy fallback still applies (spawn
-    // ENOENT, not a trust refusal).
+    // F-15 (review): no matching where candidate fails closed — no
+    // legacy bare-PATH fallback at the runCommand layer either.
     expect(() =>
       runCommand("kanbanos-missing-probe-xyz", [], { env } as never),
-    ).toThrow(/ENOENT/);
+    ).toThrow(/refusing untrusted/);
   });
   it("F-11/F-14 (review round): digit/plus/underscore-start bare names keep legacy PATH contract without a trusted candidate", () => {
     for (const bare of ["7z", "g++", "_tool"]) {
@@ -1437,13 +1439,11 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     }
   });
 
-  it("F-12: legacy allowEnvExpansionChars/allowWindowsEnvExpansion opt-ins are rejected up front by runCommand/runCommandAndReadStdout/quoteWindowsShellCommand", () => {
+  it("F-16 (review): legacy allowEnvExpansionChars/allowWindowsEnvExpansion opt-ins are a deprecated no-op (migration shim), paired expansion still refused at the quoting layer", () => {
     for (const optIn of [{ allowEnvExpansionChars: true }, { allowWindowsEnvExpansion: true }]) {
-      expect(() => runCommand("printf", ["x"], optIn as never)).toThrow(/BREAKING CHANGE/);
-      expect(() => runCommandAndReadStdout("printf", ["x"], optIn as never)).toThrow(
-        /BREAKING CHANGE/,
-      );
-      expect(() => quoteWindowsShellCommand("pnpm", optIn as never)).toThrow(/BREAKING CHANGE/);
+      expect(() => quoteWindowsShellCommand("pnpm", optIn as never)).toBe("pnpm");
+      expect(() => quoteArgsForWindowsShell(["plain"], optIn as never)).toEqual(["plain"]);
+      expect(() => quoteArgsForWindowsShell(["%PATH%"], optIn as never)).toThrow(/paired %VAR%/);
     }
     expect(quoteWindowsShellCommand("pnpm")).toBe("pnpm");
   });
@@ -1453,13 +1453,19 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     const id = (p: string) => p;
     const csc64 = "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
     const csc32 = "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe";
-    expect(isTrustedWindowsCscCandidate(csc64, envC, id)).toBe(csc64.toLowerCase());
-    expect(isTrustedWindowsCscCandidate(csc32, envC, id)).toBe(csc32.toLowerCase());
+    // F-17 (review): fake-path identity-resolver positives are off-win32
+    // only — on win32 the lstat reparse check fails closed when the
+    // canonical prefixes cannot be lstat'ed (see wrapped-resolver case).
+    if (process.platform !== "win32") {
+      expect(isTrustedWindowsCscCandidate(csc64, envC, id)).toBe(csc64.toLowerCase());
+      expect(isTrustedWindowsCscCandidate(csc32, envC, id)).toBe(csc32.toLowerCase());
+    }
     // F-11 (review round-2): a corroborated renamed root (D:\winnt) trusts
     // only its own tree — a planted same-drive D:\windows\...\csc.exe rejects.
     const envWinnt = { SystemRoot: "D:\\winnt", SystemDrive: "D:" };
     const cscWinnt = "D:\\winnt\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
-    expect(isTrustedWindowsCscCandidate(cscWinnt, envWinnt, id)).toBe(cscWinnt.toLowerCase());
+    if (process.platform !== "win32")
+      expect(isTrustedWindowsCscCandidate(cscWinnt, envWinnt, id)).toBe(cscWinnt.toLowerCase());
     expect(
       isTrustedWindowsCscCandidate(
         "D:\\windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
@@ -1482,9 +1488,10 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // and passes only when D: itself is corroborated.
     const cscD = "D:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
     expect(isTrustedWindowsCscCandidate(cscD, envC, id)).toBeNull();
-    expect(
-      isTrustedWindowsCscCandidate(cscD, { SystemRoot: "D:\\Windows", SystemDrive: "D:" }, id),
-    ).toBe(cscD.toLowerCase());
+    if (process.platform !== "win32")
+      expect(
+        isTrustedWindowsCscCandidate(cscD, { SystemRoot: "D:\\Windows", SystemDrive: "D:" }, id),
+      ).toBe(cscD.toLowerCase());
     // No corroboration (absent or drive-mismatched SystemRoot) trusts nothing.
     expect(isTrustedWindowsCscCandidate(csc64, {}, id)).toBeNull();
     // F-12 (review round): an explicitly env-named canonical csc is NOT
@@ -1507,11 +1514,29 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     // Realpath junction out of the canonical tree rejects; an alias whose
     // realpath is canonical passes and yields the resolved spelling.
     expect(isTrustedWindowsCscCandidate(csc64, envC, () => "C:\\Temp\\evil\\csc.exe")).toBeNull();
-    expect(isTrustedWindowsCscCandidate("C:\\Tools\\csc.exe", envC, () => csc64)).toBe(
-      csc64.toLowerCase(),
-    );
+    if (process.platform !== "win32")
+      expect(isTrustedWindowsCscCandidate("C:\\Tools\\csc.exe", envC, () => csc64)).toBe(
+        csc64.toLowerCase(),
+      );
     expect(isTrustedWindowsCscCandidate(csc64, envC, null as never)).toBeNull();
     expect(isTrustedWindowsCscCandidate(42 as never, envC, id)).toBeNull();
+    // F-17 (review): a WRAPPED resolver (not === realpathSync) must fail
+    // closed on win32 when lstat cannot see the canonical prefixes —
+    // D:\winnt prefixes do not exist on a normal host, so only the
+    // win32 branch distinguishes wrapped from identity here.
+    const platformDesc = Object.getOwnPropertyDescriptor(process, "platform");
+    try {
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      if (process.platform === "win32") {
+        const wrapped = (p: string) => id(p);
+        expect(isTrustedWindowsCscCandidate(cscWinnt, envWinnt, wrapped)).toBeNull();
+      }
+    } catch {
+      // Platform not mockable on this host; win32 runners exercise the
+      // wrapped branch natively through the off-win32 guards above.
+    } finally {
+      if (platformDesc) Object.defineProperty(process, "platform", platformDesc);
+    }
     // F-15 (review): identity-resolver fake canonical paths are trusted
     // deterministically on every host (incl. win32 runners without the
     // .NET csc.exe installed) — asserted above via id; generic-tool

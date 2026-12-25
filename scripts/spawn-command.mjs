@@ -157,11 +157,13 @@ const hasUnsafeWindowsShellChars = (value) =>
 // such as %20 pass), resolve the value in Node, or spawn the executable
 // directly without a shell.
 function throwIfLegacyEnvExpansionOptIn(options) {
-  if (options?.allowWindowsEnvExpansion || options?.allowEnvExpansionChars) {
-    throw new Error(
-      "BREAKING CHANGE: allowWindowsEnvExpansion/allowEnvExpansionChars opt-in removed — paired %VAR% args are always refused for cmd.exe; migrate by percent-encoding literals, resolving values in Node, or spawning without a shell",
-    );
-  }
+  // F-16 (review): migration shim — the legacy opt-ins are accepted and
+  // IGNORED (deprecated no-op) instead of throwing BREAKING CHANGE, so
+  // previously-accepted callers keep spawning. They confer nothing: paired
+  // %VAR%/!VAR! args are still refused by the quoting layer below, which
+  // is the security boundary; benign callers (the common case) are
+  // unaffected either way.
+  void options;
 }
 export function quoteArgsForWindowsShell(args, options = {}) {
   throwIfLegacyEnvExpansionOptIn(options);
@@ -430,7 +432,11 @@ export function isTrustedWindowsCscCandidate(
     // depend on whether the canonical file happens to be installed.
     // A wrapped real resolver still gets the symbolic-link check whenever
     // the prefixes exist (realpath already proved existence above).
-    if (resolveRealPath === realpathSync) return null;
+    // F-17 (review): on win32 a wrapped resolver ((p)=>realpathSync(p)) is
+    // production code, not a fake-path test double — an ENOENT/ENOTDIR
+    // lstat past a junction at/under the canonical path must fail closed
+    // there too, exactly like the real-resolver reference case.
+    if (resolveRealPath === realpathSync || process.platform === "win32") return null;
     if (!e || (e.code !== "ENOENT" && e.code !== "ENOTDIR")) return null;
   }
   return resolved;
@@ -1346,15 +1352,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // resolveWindowsSpawnForRunCommand; candidates-found-but-untrusted
         // stays fail-closed there.
         if (!trustedExe) {
-          const refusal = new Error(
+          // F-15 (review): no legacy bare-PATH fallback — a planted
+          // earlier-PATH bare .exe must never spawn unchecked here or at
+          // the runCommand layer.
+          throw new Error(
             `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
           );
-          // F-14 (review): bare generic .exe keeps the legacy PATH
-          // direct-spawn contract at the runCommand layer even when
-          // where.exe found only non-canonical native .exe candidates
-          // (custom Tools/devtools installs) — no shell interpretation.
-          refusal.allowLegacyBarePathFallback = true;
-          throw refusal;
         }
         return directExe(trustedExe);
       }
@@ -1419,14 +1422,11 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // contract at its own layer (see resolveForRunCommand); this resolver
     // API stays fail-closed.
     if (!genericCandidates.length) {
-      // F-12: no matching where candidate (or no trusted where.exe) — the
-      // only bare-generic refusal eligible for the legacy PATH fallback in
-      // resolveWindowsSpawnForRunCommand.
-      const refusal = new Error(
+      // F-15 (review): no matching where candidate / no trusted where.exe
+      // fails closed — never PATH-spawn the bare spelling unchecked.
+      throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
-      refusal.allowLegacyBarePathFallback = true;
-      throw refusal;
     }
     // F-13 (this round): trust-check every where candidate in order (exe
     // preferred, see matchGenericBare) — an untrusted first shim/alias must
@@ -1455,15 +1455,12 @@ export function resolveWindowsShellSpawn(command, options = {}) {
     // .exe spawn involves no shell interpretation. Only .cmd/.bat
     // candidates (shell code) still fail closed here.
     if (!trustedGenericHit) {
-      // F-14 (review): where found candidates but none trusted — fail
-      // closed for .cmd/.bat (shell code), but a native .exe candidate
-      // restores the legacy bare-PATH direct contract at the runCommand
-      // layer (flagged below), as before this gate for bare git/node.
-      const refusal = new Error(
+      // F-15 (review): where found candidates but none passed the
+      // trusted-root check — fail closed for .exe and .cmd/.bat alike;
+      // no legacy bare-PATH direct contract remains at any layer.
+      throw new Error(
         `refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`,
       );
-      if (genericCandidates.some((c) => /\.exe$/i.test(c))) refusal.allowLegacyBarePathFallback = true;
-      throw refusal;
     }
     effective = trustedGenericHit;
   } else if (
@@ -1569,29 +1566,13 @@ function resolveWindowsSpawnForRunCommand(command, options) {
       allowCallerNamedPath: options.allowCallerNamedPath ?? false,
     });
   } catch (error) {
-    // F-13 (review): restore the legacy bare generic-name PATH contract at
-    // the runCommand layer only (resolveWindowsShellSpawn stays
-    // fail-closed): bare non-tool `node`/`git` (extensionless or .exe, no
-    // separator, no shell interpretation) spawn via PATH when no trusted
-    // where candidate exists (e.g. minimal CI envs without corroborated
-    // SystemRoot/SystemDrive). Bare .cmd/.bat and pnpm/npm keep failing.
-    // F-12: the fallback applies ONLY to refusals the resolver marked
-    // allowLegacyBarePathFallback (no matching where candidate / no trusted
-    // where.exe). When where.exe found candidates but none passed the
-    // trusted-root check the refusal propagates — otherwise a planted
-    // earlier-PATH git/node binary would execute unchecked.
-    const bareGeneric = /^([a-z0-9_+][a-z0-9_+-]*)(?:\.exe)?$/i.test(command)
-      ? command.toLowerCase().replace(/\.exe$/, "")
-      : null;
-    if (
-      bareGeneric &&
-      bareGeneric !== "pnpm" &&
-      bareGeneric !== "npm" &&
-      !/[\\/]/.test(command) &&
-      error?.allowLegacyBarePathFallback
-    ) {
-      return { command, direct: true };
-    }
+    // F-15 (review): no legacy bare-PATH fallback at this layer either —
+    // a bare git/node (or bare .exe) with no trusted-where/realpath
+    // candidate fails closed instead of PATH-spawning unchecked (a
+    // planted earlier-PATH binary would execute). Migration shim for
+    // legitimate non-allowlisted installs: pass an explicit absolute
+    // path with allowCallerNamedPath:true, or install under a trusted
+    // root (see ACCEPTED_WINDOWS_TOOL_ROOTS).
     throw error;
   }
   // F-11 (this round): enforce the invariant at this layer — every win32
