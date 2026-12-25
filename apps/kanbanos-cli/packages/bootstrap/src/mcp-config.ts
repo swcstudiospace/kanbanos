@@ -497,10 +497,14 @@ export function resolveEffectiveMcpConfiguration(input: {
         for (let p: object | null = protoObj; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
           for (const k of Reflect.ownKeys(p)) {
             if (k === "constructor") continue;
+            if (typeof k === "string" && referencesSubstrateToken(k)) return { keep: false, changed: true, lost: true };
             const d = Object.getOwnPropertyDescriptor(p, k);
-            if (d === undefined || "value" in d || typeof d.get !== "function") continue;
-            // F-5: never invoke prototype getters — fail closed on any accessor without calling it.
-            return { keep: false, changed: true, lost: true };
+            if (d === undefined || !("value" in d)) return { keep: false, changed: true, lost: true }; // F-5: never invoke prototype getters — fail closed on any accessor without calling it
+            // Prototype data is reachable by clients via constructed instances:
+            // check it fail-closed like the non-plain instance branch, or a
+            // literal/expansion token reference in fn.prototype data survives
+            // by reference in the handed-out snapshot.
+            if (containsTokenReference(d.value, new Set())) return { keep: false, changed: true, lost: true };
           }
         }
       }

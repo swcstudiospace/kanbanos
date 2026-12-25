@@ -1650,6 +1650,7 @@ export async function runKanbanOSProtocolAgent(
                       }
                     })().catch(() => undefined); // F-5: never surface as unhandled rejection
                   }, delayMs);
+                  substrateMcpRetryTimerBySession.set(status.sessionId, timer); // F-61: register so a new publish / reschedule supersedes this timer
                   timer.unref?.();
                 };
                 scheduleEvictRetry();
@@ -1701,6 +1702,7 @@ export async function runKanbanOSProtocolAgent(
                     }
                   })();
                 }, delayMs);
+                substrateMcpRetryTimerBySession.set(status.sessionId, timer); // F-61: register so a new publish / reschedule supersedes this timer
                 timer.unref?.();
               };
               retryTrustedRefresh();

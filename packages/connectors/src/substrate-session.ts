@@ -1251,6 +1251,21 @@ export class SubstrateSessionRegistry {
         this.#clearReverifyInFlight(record);
         record.cancelExpiry?.();
         record.cancelExpiry = undefined;
+        // A getter throwing before the expiry timer was armed must not wedge an
+        // expired proof attached forever: depart attached (publish non-attached
+        // so MCP trust evicts) instead of only scheduling a retry that throws
+        // at the same top-of-attempt site again. #transition re-reads the very
+        // getters that threw, so fall back to a direct state+publish.
+        if (record.state === "attached" && !this.#isStrictlyFreshlyVerified(record)) {
+          record.registered = false;
+          record.agentId = undefined;
+          record.verifiedAt = undefined;
+          record.steeringToken = undefined;
+          for (const r of record.pending) record.seenRequestIds.delete(r.requestId);
+          record.pending = [];
+          record.reachable = undefined;
+          try { this.#transition(record); } catch { record.state = "attaching"; this.#publish(record); }
+        }
         let enabled = true;
         try { enabled = this.#isEnabled(); } catch { enabled = true; } // still throwing: retry backoff re-reads it later instead of stranding
         if (enabled) this.#scheduleRetry(record);
