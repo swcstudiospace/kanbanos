@@ -487,6 +487,47 @@ it("F-4: a throwing listener neither blocks others nor is marked seen; a later c
   }
 });
 
+it("F-3: listener joining during the final allowed notify pass is still notified (terminal drain)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mcp-join-final-pass-"));
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
+  let flipped = false;
+  const source = await createDynamicMcpConfigSource({
+    configPaths: [config],
+    userConfigPath: config,
+    pluginStorageRoot: join(root, "plugins"),
+    pluginRoots: [],
+    workingDirectory: root,
+    prepare: (servers, _pluginServers, enabled) => ({
+      enabled,
+      servers: flipped ? { ...servers, substrate: { type: "http", url: "http://127.0.0.1:7410/" } as never } : servers,
+    }),
+  });
+  try {
+    const calls = new Array<number>(20).fill(0);
+    const listeners: Array<() => void> = [];
+    for (let i = 0; i < calls.length; i += 1) {
+      const idx = i;
+      listeners.push(() => {
+        calls[idx]! += 1;
+        if (idx + 1 < listeners.length) source.subscribe(listeners[idx + 1]!);
+      });
+    }
+    source.subscribe(listeners[0]!);
+    flipped = true;
+    source.getSnapshot(); // one generation; each notification subscribes the next listener
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls[16]).toBeGreaterThan(0);
+    expect(calls[17]).toBeGreaterThan(0); // joined during the final allowed (16th requeue) pass
+    expect(calls[18]).toBeGreaterThan(0); // joined during the terminal drain pass, delivered synchronously
+  } finally {
+    source.close();
+    await rm(root, { recursive: true, force: true });
+    watchers.length = 0;
+  }
+});
+
 it("F-5 (round): caller mutation of a broker handler's fields does not leak into the pristine restore", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-handler-pristine-"));
   const config = join(root, "config.json");

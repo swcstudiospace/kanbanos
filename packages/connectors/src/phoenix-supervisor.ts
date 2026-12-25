@@ -396,7 +396,7 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
         // F-7: keep every absolute entry (incl. user-local bin dirs such as
         // /home/user/.local/bin); drop relative/world-writable-temp entries.
         const normPosix = (p: string): string => { const abs = p.startsWith("/"); const out: string[] = []; for (const seg of p.split("/")) { if (seg === "" || seg === ".") continue; if (seg === "..") { out.pop(); continue; } out.push(seg); } return abs && out.length > 0 ? "/" + out.join("/") : ""; };
-        const safe = value.split(":").map((e) => normPosix(e.trim())).filter((e) => e.startsWith("/") && !/^\/(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(e));
+        const safe = value.split(":").map((e) => normPosix(e.trim())).filter((e) => e.startsWith("/") && !/^\/(?:private\/)?(?:tmp|var\/tmp|dev\/shm|run\/shm)(?:\/|$)/.test(e)); // F-2: /private prefix (macOS /tmp -> /private/tmp) must not bypass the temp-dir drop
         if (safe.length > 0) env[key] = safe.join(":");
       }
       continue;

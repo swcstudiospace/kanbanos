@@ -37,6 +37,7 @@ appendFileSync(recordPath, JSON.stringify({
   tokenHash: createHash("sha256").update(token).digest("hex"),
   tokenLength: token.length,
   substrateTokenPresent: "SUBSTRATE_TOKEN" in process.env,
+  path: process.env.PATH ?? "",
   hostSecretPresent: "MY_HOST_SECRET" in process.env,
   credentialEnvPresent: ["HTTPS_PROXY", "http_proxy", "POSTGRES_URL", "REDIS_URL", "SOME_CONNECTION_URI", "SOME_URI"].some((k) => k in process.env),
 }) + "\\n");
@@ -99,7 +100,7 @@ server.listen(port, "127.0.0.1");
 interface Stub {
   readonly stubPath: string;
   readonly recordPath: string;
-  records: () => { port: number; tokenHash: string; tokenLength: number; substrateTokenPresent?: boolean; hostSecretPresent?: boolean; squatterSawBearer?: boolean }[];
+  records: () => { port: number; tokenHash: string; tokenLength: number; substrateTokenPresent?: boolean; hostSecretPresent?: boolean; squatterSawBearer?: boolean; path?: string }[];
 }
 
 function makeStub(): Stub {
@@ -411,6 +412,21 @@ describe("PhoenixSupervisor", () => {
       expect(started.phase).toBe("listening");
       const [launch] = stub.records();
       expect(launch).toMatchObject({ substrateTokenPresent: false, hostSecretPresent: false, credentialEnvPresent: false });
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
+  it.skipIf(process.platform === "win32")("F-2: POSIX PATH scrub drops /private-prefixed temp entries (macOS /tmp symlink target)", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "good", {
+      preferredPort: await freePort(),
+      baseEnv: { ...process.env, PATH: "/private/tmp/evil:/private/var/tmp/evil:/private/dev/shm/evil:/usr/bin:/bin" },
+    });
+    try {
+      const started = await supervisor.start();
+      expect(started.phase).toBe("listening");
+      expect(stub.records()[0]!.path).toBe("/usr/bin:/bin");
     } finally {
       await supervisor.stop();
     }

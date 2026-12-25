@@ -535,8 +535,19 @@ function createConfigView(
   const MAX_JOIN_NOTIFY_PASSES = 16;
   let joinPasses = 0;
   let joinPassGen = -1;
+  // F-3: one terminal drain pass beyond MAX per generation, so a listener
+  // joining during the final allowed pass is still notified; joiners during
+  // the drain pass are delivered synchronously (drainJoiners), joiners
+  // during that delivery are stamped seen — the chain still terminates.
+  let joinDrainGen = -1;
+  let joinDraining = false;
+  let drainDelivering = false;
+  let drainJoiners: Array<() => void> = [];
   const notifyListeners = () => {
     const passGen = notifyGen; // F-3: stamp with the generation captured at pass start, never the mutable notifyGen read after callbacks
+    const draining = joinPassGen === passGen && joinPasses > MAX_JOIN_NOTIFY_PASSES; // F-3: terminal pass beyond MAX
+    joinDraining = draining;
+    if (draining) drainJoiners = [];
     notifying = true;
     try {
     for (const [listener] of Array.from(listeners)) {
@@ -560,7 +571,29 @@ function createConfigView(
     const joined = joinDuringNotify;
     joinDuringNotify = false;
     if (joinPassGen !== notifyGen) { joinPassGen = notifyGen; joinPasses = 0; }
-    if (!closed && joined && joinPasses < MAX_JOIN_NOTIFY_PASSES && !notifyQueued) {
+    if (draining) {
+      // F-3: deliver synchronously to listeners that joined during the drain
+      // pass so they are not stranded behind passGen with no pass queued.
+      const joiners = drainJoiners;
+      drainJoiners = [];
+      drainDelivering = true;
+      try {
+        for (const joiner of joiners) {
+          if (closed || notifyGen !== passGen) break; // a newer queued pass covers remaining joiners
+          const seen = listeners.get(joiner);
+          if (seen === undefined || seen >= passGen) continue;
+          try { joiner(); } catch { continue; }
+          const cur = listeners.get(joiner);
+          if (cur !== undefined && cur < passGen) listeners.set(joiner, passGen);
+        }
+      } finally { drainDelivering = false; joinDraining = false; }
+      joinDuringNotify = false;
+      notifying = false;
+      return;
+    }
+    joinDraining = false;
+    if (!closed && joined && !notifyQueued && (joinPasses < MAX_JOIN_NOTIFY_PASSES || joinDrainGen !== notifyGen)) {
+      if (joinPasses >= MAX_JOIN_NOTIFY_PASSES) joinDrainGen = notifyGen; // F-3: terminal drain pass for the final-pass joiner
       joinPasses += 1;
       notifying = false;
       notifyQueued = true;
@@ -873,7 +906,9 @@ function createConfigView(
       if (closed) return () => {};
       // F-8: stamp with notifyGen-1 when a notification is already queued, so a listener subscribing between the change and the queued microtask is still notified of that pending change instead of being permanently skipped.
       if (notifying) joinDuringNotify = true;
-      listeners.set(listener, notifyQueued || notifying ? notifyGen - 1 : notifyGen); // F-5: subscribing during notification must not be stamped at the in-flight generation
+      if (joinDraining && drainDelivering) listeners.set(listener, notifyGen); // F-3: terminal bound exhausted — stamp seen, no further pass
+      else if (joinDraining) { listeners.set(listener, notifyGen - 1); drainJoiners.push(listener); } // F-3: collected for synchronous drain delivery after the terminal pass
+      else listeners.set(listener, notifyQueued || notifying ? notifyGen - 1 : notifyGen); // F-5: subscribing during notification must not be stamped at the in-flight generation
       return () => {
         listeners.delete(listener);
       };

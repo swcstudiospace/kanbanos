@@ -94,6 +94,8 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://127.0.0.1:7410/" } })).toBe(true);
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://[::ffff:127.0.0.1]:7410/" } })).toBe(true); // F-1: mapped-IPv6 loopback is provably live per canonical isLoopbackHost
     expect(hasLiveSubstrateMcpEntry({ renamed: { type: "http", url: "http://localhost..:7410/" } })).toBe(true); // F-1: trailing-dot localhost likewise
+    expect(hasLiveSubstrateMcpEntry({ renamed: { connection: { connection: { url: "http://127.0.0.1:7410/" } } } })).toBe(true); // F-1: nested connection.connection 7410 counts live under a renamed key (canonical entryUrls walk)
+    expect(hasLiveSubstrateMcpEntry({ renamed: { connection: { connection: { url: "http://127.0.0.1:9999/" } } } })).toBe(false); // nested distinct URL is not substrate-live
   });
   it("F-35: renamed entry bearing only the host-channel literal token (or an alias holding it) is live", () => {
     const hostEnv = { SUBSTRATE_TOKEN: "host-only-token-value", HOST_ALIAS: "host-only-token-value" };

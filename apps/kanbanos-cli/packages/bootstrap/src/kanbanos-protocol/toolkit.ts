@@ -177,9 +177,10 @@ function has7410OrSubstrateBearer(entry: unknown, hostEnv?: SubstrateLiveEnv, se
   // $SUBSTRATE_TOKEN expansions anywhere. Bare prose/args mentions excluded.
   if (entry === null || (typeof entry !== "object" && typeof entry !== "function")) return false;
   const rec = entry as Record<string, unknown>;
-  const conn = rec["connection"];
-  const connRec = conn !== null && typeof conn === "object" && !Array.isArray(conn) ? (conn as Record<string, unknown>) : undefined;
-  const urls = ["url", "serverUrl", "endpoint", "urlPath", "href"].flatMap((f) => [rec[f], connRec?.[f]]).filter((v): v is string => typeof v === "string" && v.trim() !== "");
+  // F-1: canonical entryUrls walk (top-level + nested connection.connection
+  // chains), matching isLiveSubstrateMcpEntryStillPresent/isProvablyLive —
+  // a renamed {connection:{connection:{url:7410}}} entry must count here too.
+  const urls = entryUrls(rec);
   // F-4: canonical loopback-7410 predicate (shared substrate-mcp-entry) —
   // no local re-parse, so mapped-IPv6/trailing-dot handling cannot drift
   // from isProvablyLiveSubstrateMcpEntry.
