@@ -166,16 +166,11 @@ const hasWindowsShellExpansion = (value) => {
       // closer (%12 + %). "%20 x%" still rejects: whitespace-bearing,
       // but its closer is a solitary % and its inner is not
       // all-digit+trailing-space. Lone unpaired %20 still passes.
-      if (inner !== "" && /^[0-9]/.test(inner)) {
-        const closerIsPercentEncoding =
-          delimiter === "%" &&
-          /[0-9]/.test(value[close + 1] ?? "") &&
-          /[0-9]/.test(value[close + 2] ?? "");
-        const spansSeparatorAsPercentEncoding =
-          /\s/.test(inner) &&
-          (closerIsPercentEncoding || /^[0-9]+\s+$/.test(inner));
-        if (!spansSeparatorAsPercentEncoding) return true;
-      }
+      // F-14 (review): no %HH/separator carve-out — digit-start paired
+      // inner (%20a%, %20<space>% from ['%20','%'], a%20b%20c) expands %2
+      // on the .cmd-shim batch path, so every digit-start pair rejects
+      // per-arg and on the joined line. Lone unpaired %20 still passes.
+      if (inner !== "" && /^[0-9]/.test(inner)) return true;
       if (inner !== "" && /^[A-Za-z_]/.test(inner)) return true;
     }
   }
@@ -1602,8 +1597,22 @@ export function resolveWindowsShellSpawn(command, options = {}) {
         // allowCallerNamedPath opt-in direct-spawns the bare spelling
         // (no shell), so existing runCommand('python'/'7z'/'gh') callers
         // whose install is outside the trusted PF roots can opt in.
-        if (options.allowCallerNamedPath && !options.__trailingDotNormalized)
-          return directExe(command);
+        if (options.allowCallerNamedPath && !options.__trailingDotNormalized) {
+          // F-13 (review): bare opt-in must not PATH/cwd-spawn unchecked —
+          // resolve via trusted where.exe, spawn the realpath-pinned
+          // absolute candidate, reject cwd-planted binaries.
+          const cands = matchGenericBare(stem, "exe") ?? [];
+          const cwdReal = tryRealPath(options.cwd || process.cwd())?.replace(/\//g, "\\").toLowerCase();
+          for (const c of cands) {
+            if (!/^[a-zA-Z]:[\\/]/.test(c)) continue;
+            const pinned = tryRealPath(c);
+            if (!pinned) continue;
+            const pn = pinned.replace(/\//g, "\\").toLowerCase();
+            if (cwdReal && (pn === cwdReal || pn.startsWith(`${cwdReal}\\`))) continue;
+            return directExe(pinned);
+          }
+          throw new Error(`refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
+        }
         const genericExe = trustedGenericCmdBat(stem, "exe");
         const trustedExe = genericExe?.trusted ?? null;
         // F-15/F-12 (this round): trust is not advisory — never fall back to
@@ -1685,8 +1694,20 @@ export function resolveWindowsShellSpawn(command, options = {}) {
       );
     }
     // F-14: bare-name allowCallerNamedPath migration (see bare .exe above).
-    if (options.allowCallerNamedPath && !options.__trailingDotNormalized)
-      return directExe(command);
+    // F-13 (review): same where-resolved, cwd-excluded pinning as bare .exe.
+    if (options.allowCallerNamedPath && !options.__trailingDotNormalized) {
+      const cands = matchGenericBare(bareName.toLowerCase(), null) ?? [];
+      const cwdReal = tryRealPath(options.cwd || process.cwd())?.replace(/\//g, "\\").toLowerCase();
+      for (const c of cands) {
+        if (!/^[a-zA-Z]:[\\/]/.test(c)) continue;
+        const pinned = tryRealPath(c);
+        if (!pinned) continue;
+        const pn = pinned.replace(/\//g, "\\").toLowerCase();
+        if (cwdReal && (pn === cwdReal || pn.startsWith(`${cwdReal}\\`))) continue;
+        return directExe(pinned);
+      }
+      throw new Error(`refusing untrusted Windows executable path: ${command}; accepted roots: ${ACCEPTED_WINDOWS_TOOL_ROOTS}`);
+    }
     // F-15: generic bare names (git, node) resolve via trusted where.exe;
     // .exe spawns directly, .cmd/.bat fall through to the pinned ComSpec.
     const genericCandidates = matchGenericBare(bareName.toLowerCase(), null) ?? [];

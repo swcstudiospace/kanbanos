@@ -151,7 +151,10 @@ describe("process provider registry runtime", () => {
       // “>= 任一新 revision”会放行快照尚未反映盘上最新写入的过期快照。
       const initialRevision = builtin.revision as number;
       // F-29 (review): pin the expected suffix from the initial snapshot.
-      const initialSuffix = (runtime.runtime.registryService.getSnapshot()?.config.kanbanosBuiltinRevision ?? "").split(":").slice(2).join(":");
+      const initialSnapshot = runtime.runtime.registryService.getSnapshot();
+      expect(initialSnapshot, "initial snapshot must be present to pin suffix").toBeDefined();
+      const initialSuffix = initialSnapshot!.config.kanbanosBuiltinRevision.split(":").slice(2).join(":");
+      expect(initialSuffix, "initial snapshot suffix must be non-empty").not.toBe("");
       // F-15 (review round-3): the retry guarantee "incrementing revision
       // ensures new content" only holds for safe integers — at/above 2^53
       // `+1` is lost (2^53+1===2^53), the rewrite is byte-identical and the

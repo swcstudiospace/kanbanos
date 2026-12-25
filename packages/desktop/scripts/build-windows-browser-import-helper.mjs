@@ -99,15 +99,19 @@ const isTrustedCscCandidate = (p) => isTrustedWindowsCscCandidate(p, cscVetEnv, 
 // without a corroborated root.
 const cscCandidates = trustedWindowsRoot
   ? [
-      process.env.KANBANOS_CSC_PATH,
+      // F-16 (review): well-known Framework64 first for x64 — an env-named
+      // trusted csc must not silently change provenance/arch; env is last
+      // (arm64 still requires it via the envNamedCsc check below).
       `${trustedWindowsRoot}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe`,
       `${trustedWindowsRoot}\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe`,
+      process.env.KANBANOS_CSC_PATH,
     ]
       .map((candidate) => isTrustedCscCandidate(candidate))
       .filter(Boolean)
   : []; // F-13: no corroborated root trusts no fixed C: candidate
 const cscPath = cscCandidates.find((candidate) => existsSync(candidate));
 const envNamedCsc = isTrustedCscCandidate(process.env.KANBANOS_CSC_PATH);
+if (envNamedCsc && cscPath && cscPath !== envNamedCsc) console.warn(`[browser-import-helper] KANBANOS_CSC_PATH=${envNamedCsc} differs from selected csc ${cscPath}; using well-known candidate (set arch/arm64 env to require the env-named csc)`);
 if (targetArch === "arm64" && (!envNamedCsc || !cscPath || cscPath !== envNamedCsc)) {
   throw new Error(
     "Windows arm64 browser import helper requires KANBANOS_CSC_PATH pointing to a trusted arm64-capable Roslyn csc.exe",

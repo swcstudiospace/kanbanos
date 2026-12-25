@@ -275,7 +275,7 @@ async function settle(predicate, windowMs = 1500, allowInFlight = false) {
   // resolver call that produces no finished response in the window (lazy
   // retry, swallowed throw) must still reset the stability clock.
   // F-17 (round-4): serverInFlight IS in the signature (its change resets the clock like a finish does) but no longer gates held — a held/slow response with a constant in-flight count must not spin to the deadline when state is already final.
-  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + tokenCalls + '|' + (globalThis.__smokeLogs?.length ?? 0); // F-18: wire.length/serverInFlight excluded — responsesFinished counts finishes; a legit late request must not reset the clock to the deadline
+  const signature = () => JSON.stringify(getAutoUpdaterState()) + '|' + responsesFinished + '|' + tokenCalls + '|' + (globalThis.__smokeLogs?.length ?? 0) + '|' + wire.length + '|' + serverInFlight; // F-18 (review): wire/serverInFlight in signature — a late request resets the clock
   let last = null;
   // F-14/F-15: 10s per-settle budget (window 1.5s); predicate held at entry
   // starts its clock now. F-17 (this round): evaluate signature/predicate
@@ -315,7 +315,7 @@ async function settle(predicate, windowMs = 1500, allowInFlight = false) {
     prevHeld = held;
     last = cur;
     if (held && settledSince === null) settledSince = now;
-    const finishFresh = lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < WINDOW;
+    const finishFresh = lastResponseFinishedAt > 0 && now - lastResponseFinishedAt < WINDOW * 2; // F-18 (review): 2-window post-finish grace for slow client processing (YAML/state) after server finish
     if (held && settledSince !== null && now - settledSince >= WINDOW && !finishFresh) break;
     if (now > deadline) { const msg = 'settle timed out after ' + timeoutMs + 'ms; state=' + last; console.error(msg); try { writeFileSync(resolve(root, 'result.json'), JSON.stringify({ error: msg }, null, 2)); } catch {} try { app.exit(1); } catch {} throw new Error(msg); }
     await new Promise((d) => setTimeout(d, 50));

@@ -112,7 +112,8 @@ describe("Windows shell command quoting", () => {
     // all-digit paired form %12% itself still rejects below.
     // F-15: %12 is a %-encoding (digit+digit), not a positional — passes.
     expect(quoteArgsForWindowsShell(["%12", "%"])).toEqual(["%12", "%"]);
-    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).not.toThrow();
+    // F-14 (review): joined '%12 %' digit-start inner rejects (%2 expands on batch path).
+    expect(() => assertNoJoinedWindowsShellExpansion(["%12", "%"])).toThrow();
     expect(() => quoteArgsForWindowsShell(["%1foo%"])).toThrow();
     // F-11 (review): multi-digit positional paired forms reject like %1foo%/%12%.
     expect(() => quoteArgsForWindowsShell(["%12foo%"])).toThrow();
@@ -206,10 +207,8 @@ describe("Windows shell command quoting", () => {
     expect(() => assertNoJoinedWindowsShellExpansion(["%PATH", "x%"])).toThrow();
     // F-15: %20 URL escapes pass per-arg and on the joined line.
     expect(quoteArgsForWindowsShell(["https://x/%20a"])).toEqual(["https://x/%20a"]);
-    expect(quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toEqual([
-      "https://x/%20a",
-      "https://x/%20b",
-    ]);
+    // F-14 (review): two %20 on joined line form digit-start pair — rejects.
+    expect(() => quoteArgsForWindowsShell(["https://x/%20a", "https://x/%20b"])).toThrow();
     // F-13 (review): %0 batch script-name positional forms reject.
     for (const bad of ["%0", "%0foo%", "%0%"]) {
       expect(() => quoteArgsForWindowsShell([bad])).toThrow();
@@ -1572,14 +1571,13 @@ describe("F-11/F-12/F-15 (review round): bare names, legacy opt-in, csc gate", (
     for (const bare of ["7z.exe", "g++.exe", "_tool.exe"]) {
       expect(() => resolveWindowsShellSpawn(bare, { env: {} })).toThrow(/refusing/);
     }
-    // F-14: bare generic names have an allowCallerNamedPath migration path.
+    // F-13 (review): bare allowCallerNamedPath no longer direct-spawns the
+    // bare spelling unchecked — without a trusted where.exe candidate it
+    // fails closed (planted cwd/PATH binary must not run).
     for (const bare of ["python", "7z", "gh", "7z.exe"]) {
-      const migrated = resolveWindowsShellSpawn(bare, {
-        env: {},
-        allowCallerNamedPath: true,
-      } as never);
-      expect(migrated.direct, bare).toBe(true);
-      expect(migrated.command, bare).toBe(bare);
+      expect(() =>
+        resolveWindowsShellSpawn(bare, { env: {}, allowCallerNamedPath: true } as never),
+      ).toThrow(/refusing/);
     }
     // A leading '-' still never reaches where.exe as a bare query.
     expect(() => resolveWindowsShellSpawn("-tool", { env: {} })).toThrow(/refusing/);
