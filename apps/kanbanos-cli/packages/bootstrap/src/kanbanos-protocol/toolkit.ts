@@ -224,25 +224,23 @@ export function hasLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveE
   return liveSubstrateMcpEntryNames(live, hostEnv).length > 0;
 }
 
-/** F-30: provably-built-in only — URL-less connected projections carry no
- * URL, so under `substrate` they are indistinguishable from a legitimate
- * user server named `substrate` on a distinct port (kept by
- * resolveEffectiveMcpConfiguration). Trusted verification must not treat
- * them as provably live, or it throws on every attempt forever. */
+/** Trusted verification is fail-closed like revocation: a URL-less
+ * connected/connecting projection under `substrate` is the real pooled
+ * projection and the absent-entry proof is unproven while it may still be
+ * connected, so it counts as live here. Under any other key a URL-less
+ * projection proves nothing about its target and still requires provable
+ * 7410/bearer evidence. */
 export function hasProvablyLiveSubstrateMcpEntry(live: unknown, hostEnv?: SubstrateLiveEnv): boolean {
   if (live === null || typeof live !== "object" || Array.isArray(live)) return false;
   return Object.entries(live as Record<string, unknown>).some(([name, entry]) => {
-    // F-30: a URL-less connected/connecting projection under `substrate`
-    // counts for revocation (hasLiveSubstrateMcpEntry) but is NOT provably
-    // live here — it may be a legitimate distinct-port user server named
-    // `substrate`, and treating it as provably live wedges trusted reload.
-    if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && has7410OrSubstrateBearer(entry, hostEnv)) return true;
+    if (isLiveSubstrateMcpEntryStillPresent(entry, hostEnv) && (name === "substrate" || has7410OrSubstrateBearer(entry, hostEnv))) return true;
     // F-2: any-host 7410 (e.g. attacker.example:7410) is built-in for the
     // trusted path — canonical removal treats it as such because the host
     // may resolve to loopback, so a surviving direct-7410 entry of any
-    // spelling must fail trusted verification. URL-less projections are
-    // unaffected (no URL proves nothing, F-30 above); terminal statuses
-    // prove unreachable, as in isProvablyLiveSubstrateMcpEntry.
+    // spelling must fail trusted verification. URL-less projections under
+    // keys other than `substrate` are unaffected here (no URL proves
+    // nothing); terminal statuses prove unreachable, as in
+    // isProvablyLiveSubstrateMcpEntry.
     try {
       if (typeof entry === "string") return urlTargets7410(entry.replace(/\u0000/g, ""));
       if (entry === null || typeof entry !== "object") return false;
