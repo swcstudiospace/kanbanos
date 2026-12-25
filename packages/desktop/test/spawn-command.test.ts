@@ -1098,6 +1098,18 @@ describe("F-11/F-12: generic bare/absolute commands fail closed without a truste
         allowCallerNamedPath: true,
       } as never),
     ).toThrow(/ComSpec/);
+    // F-14 (review): the ComSpec refusal carries the resolver's vetted
+    // effective path, so the runCommand fallback rescue spawns it instead
+    // of respawning the caller's (possibly bare) spelling via cwd search.
+    try {
+      resolveWindowsShellSpawn("C:\\Tools\\evil.cmd", {
+        env: {},
+        allowCallerNamedPath: true,
+      } as never);
+      expect.unreachable("expected ComSpec refusal");
+    } catch (e) {
+      expect((e as { effectiveCommand?: unknown }).effectiveCommand).toBe("C:\\Tools\\evil.cmd");
+    }
   });
   it("F-12: UNC/root-relative generic paths fail closed in .exe/.cmd/extensionless branches", () => {
     for (const bad of [

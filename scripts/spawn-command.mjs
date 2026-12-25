@@ -1592,9 +1592,14 @@ export function resolveWindowsShellSpawn(command, options = {}) {
   }
   const shell = trustedWindowsComSpecPath(env, resolveReal);
   if (!shell) {
-    throw new Error(
+    // F-14 (review): carry the resolver's vetted effective path on the
+    // refusal so the runCommand ComSpec rescue spawns that path, never
+    // the caller's bare spelling (cwd-first cmd search bypass).
+    const refusal = new Error(
       `refusing Windows shell spawn without a trusted ComSpec cmd.exe for: ${command}`,
     );
+    refusal.effectiveCommand = effective;
+    throw refusal;
   }
   return { shell, command: quoteWindowsShellCommand(effective) };
 }
@@ -1663,8 +1668,21 @@ function resolveWindowsSpawnForRunCommand(command, options) {
     // a missing trusted ComSpec, run under the realpath-verified canonical
     // system cmd.exe fallback on the execPath drive (F-14).
     if (clean && !isTool && /\.(cmd|bat)$/i.test(command) && comSpecRefusal) {
-      const fb = fallbackWindowsComSpecPath(env, (p) => realpathSync(p));
-      if (fb) return { shell: fb, command: quoteWindowsShellCommand(command) };
+      // F-14 (review): spawn only the resolver's vetted effective path
+      // (attached to the refusal), never the original spelling — a bare
+      // .cmd/.bat respawned verbatim would cwd-search and could run a
+      // planted ./<name>.cmd instead of the where/trust-resolved file.
+      // A vetted path with no separator is still bare: refuse it.
+      const vetted = error.effectiveCommand;
+      if (
+        typeof vetted === "string" &&
+        vetted &&
+        /[\\/]/.test(vetted) &&
+        !hasWindowsShellExpansion(vetted)
+      ) {
+        const fb = fallbackWindowsComSpecPath(env, (p) => realpathSync(p));
+        if (fb) return { shell: fb, command: quoteWindowsShellCommand(vetted) };
+      }
     }
     throw error;
   }

@@ -1530,8 +1530,8 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   // F-14/F-18: capability probes (bare get, `in`, optional reads) do NOT
   // record; mutating stubs record on call only, from one cached stub per
   // member (stable identity, absent from `in`). Unknown members record on
-  // get and return a recording stub so a stored reference called later
-  // records at call time instead of throwing TypeError.
+  // get and read as undefined (like the real app lacking the member), so a
+  // stored reference called later is a no-op — the get already recorded.
   void app.setModel;
   // F-20 (review): a bare get capability probe of a known mutating
   // optional member records nothing — only an actual call records (once).
@@ -1554,11 +1554,14 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   assert.equal(Object.keys(app).includes("totallyUnknownMember"), false);
   app.getMode?.();
   assert.deepEqual(unexpected, []);
-  // Unknown members (F-18 review): get returns one cached recording stub
-  // and records nothing; a stored reference called later records at call
-  // time instead of throwing TypeError 'not a function'.
+  // Unknown members record ON GET and read as undefined (the proxy impl):
+  // each get records once, so a stored reference is undefined and calling
+  // it via `?.()` is a no-op that records nothing further.
+  assert.equal(app.totallyUnknownMember, undefined);
+  assert.deepEqual(unexpected, ["totallyUnknownMember"]);
+  unexpected.length = 0;
   assert.equal(app.totallyUnknownMember, app.totallyUnknownMember);
-  assert.deepEqual(unexpected, []);
+  assert.deepEqual(unexpected, ["totallyUnknownMember", "totallyUnknownMember"]);
   unexpected.length = 0;
   // F-20 (review): an `in` capability probe of an unknown member is
   // absent but records nothing.
@@ -1566,9 +1569,11 @@ test("pre-login dummy records a mutating member once, on call (F-22)", () => {
   assert.deepEqual(unexpected, []);
   unexpected.length = 0;
   const storedUnknown = app.totallyUnknownMember;
-  assert.deepEqual(unexpected, []);
-  storedUnknown?.();
+  assert.equal(storedUnknown, undefined);
   assert.deepEqual(unexpected, ["totallyUnknownMember"]);
+  unexpected.length = 0;
+  storedUnknown?.();
+  assert.deepEqual(unexpected, []);
   unexpected.length = 0;
   app.setModel?.("openai/gpt-test");
   // F-20 (review): get + call records exactly once (on call).
