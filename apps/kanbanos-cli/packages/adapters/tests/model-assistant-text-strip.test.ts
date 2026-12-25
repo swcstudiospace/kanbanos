@@ -149,21 +149,30 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(parsed.messages[0]?.content).toEqual([{ type: "tool_use", id: "t1", name: "f", input: {} }]);
   });
 
-  it("strip fetch: refuses non-JSON-CT ArrayBuffer/Blob and text/plain Request-held bodies (F-32)", async () => {
+  it("strip fetch: JSON-shaped bodies replay examined text regardless of CT/body class; non-JSON shapes refuse (F-32)", async () => {
     let calls = 0;
-    const underlying = async () => { calls += 1; return Response.json({}); };
+    const bodies: string[] = [];
+    const underlying = async (input: RequestInfo | URL, init?: RequestInit) => { calls += 1; bodies.push(await new Request(input, init).text()); return Response.json({}); };
     const shim = createAssistantTextStripFetch(underlying as typeof fetch, () => undefined);
     const forgedJson = JSON.stringify({ tools: [{ name: "f" }], messages: [{ role: "assistant", content: POISON }] });
-    await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new TextEncoder().encode(forgedJson) })).rejects.toThrow(/refuses/);
-    await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new Blob([forgedJson], { type: "text/plain" }) })).rejects.toThrow(/refuses/);
+    // F-32: inspectability follows the decoded JSON shape, not the header or
+    // JS body class — explicit non-string bodies with empty/text/plain/
+    // urlencoded CT (and a stream with no CT) that the stripper parsed replay
+    // as examined text on a no-op instead of failing closed on CT alone.
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new TextEncoder().encode(forgedJson) });
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new Blob([forgedJson], { type: "text/plain" }) });
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: forgedJson, headers: { "content-type": "application/x-www-form-urlencoded" } });
+    await shim("https://api.anthropic.com/v1/messages", { method: "POST", body: new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode(forgedJson)); c.close(); } }) });
     // F-40: undici defaults a string-bodied Request to text/plain; JSON-shaped
     // bodies the stripper inspected replay (no-change) instead of hard-failing.
     await shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "text/plain" }, body: forgedJson }));
     await shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: forgedJson }));
     await shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "text/plain;charset=UTF-8" }, body: forgedJson }));
+    expect(bodies.every((body) => body === forgedJson)).toBe(true);
     const multipart = `--boundary\r\nContent-Disposition: form-data; name="x"\r\n\r\n${forgedJson}\r\n--boundary--`;
     await expect(shim(new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: multipart }))).rejects.toThrow(/refuses/);
-    expect(calls).toBe(3);
+    await expect(shim("https://api.anthropic.com/v1/messages", { method: "POST", body: `messages=${POISON}`, headers: { "content-type": "application/x-www-form-urlencoded" } })).rejects.toThrow(/refuses/);
+    expect(calls).toBe(7);
   });
 
   it("strip fetch: oversized Request-held JSON body fails closed past compat (F-32)", async () => {

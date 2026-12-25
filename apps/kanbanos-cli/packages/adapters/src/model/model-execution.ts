@@ -1312,7 +1312,7 @@ export function createAssistantTextStripFetch(
       initBody !== undefined && initBody !== null && typeof Blob !== "undefined" && initBody instanceof Blob &&
       initBody.type !== "" && isBinaryContentType(initBody.type.toLowerCase().split(";")[0]?.trim() ?? "");
     // Binary/multipart by effective content-type fails closed for every body shape (string/Blob/ArrayBuffer/view/ReadableStream/Request-held), not only Request-held or unknown init types: those shapes are otherwise lossy UTF-8 decoded or forwarded byte-identical unstripped.
-    // F-32: an explicit non-string init body (ArrayBuffer/Blob/view/stream/URLSearchParams) with a non-JSON effective content-type (empty or text/plain included) fails closed: it is text-decoded for inspection but its original bytes must never be forwarded unstripped.
+    // F-32: inspectability is the decoded body's JSON shape, not the content-type header or JS body class (see the refusal below) — a JSON object/array in an explicit ArrayBuffer/Blob/stream body with an empty, text/plain, or urlencoded content-type was inspected by the stripper and replays as examined text, never as its original bytes.
     const blobIsJsonBody =
       initBody !== undefined && initBody !== null && typeof Blob !== "undefined" && initBody instanceof Blob &&
       initBody.type.toLowerCase().includes("json");
@@ -1338,32 +1338,17 @@ export function createAssistantTextStripFetch(
     // forwards oversized bodies unchanged expecting this strip below it).
     rawBody = await readOllamaRequestText(input, init);
     strippedBody = rawBody !== undefined ? strip(rawBody) : undefined;
-    // Fail closed on non-JSON bodies the stripper cannot inspect: explicit
-    // non-string bodies without a JSON content-type, binary/multipart
-    // content-types, and text/* bodies that are not a JSON object/array
-    // (or a bare explicit text/plain on a Request-held body) are refused
-    // rather than forwarded unstripped.
-    if (hasBody && rawBody !== undefined && !isJsonContentType) {
-      const refuseUnstripped = (): never => { throw new Error("assistant-text strip fetch refuses a non-JSON request body; refusing to send an unstripped request"); };
-      if (explicitNonStringBody) refuseUnstripped();
-      else if (isBinaryContentType(effectiveContentType)) refuseUnstripped();
-      // F-38: an empty effective content-type (caller omitted it) must not
-      // bypass the refusal: a string/Request-held body with no content-type
-      // is inspected like text/* and refused unless it is a JSON
-      // object/array the stripper could actually inspect.
-      else if (effectiveContentType.startsWith("text/") || effectiveContentType === "") {
-        // F-40: undici defaults a Request-held string body to text/plain;
-        // JSON-shaped bodies the stripper inspected (even no-change) are
-        // legitimate SDK JSON and must replay, not hard-fail. Non-JSON
-        // shapes still refuse below via isJsonShape.
-        let isJsonShape = false;
-        try { const parsed = JSON.parse(rawBody) as unknown; isJsonShape = typeof parsed === "object" && parsed !== null; } catch { isJsonShape = false; }
-        if (!isJsonShape) refuseUnstripped();
-      }
-      // F-32: any remaining non-JSON content-type (urlencoded or other
-      // non-text types the stripper cannot inspect) fails closed rather
-      // than falling through to an unstripped forward.
-      else refuseUnstripped();
+    // F-32: fail closed only on bodies the stripper cannot inspect,
+    // decided by the decoded body's JSON shape — not by the
+    // content-type header or the JS body class. A JSON object/array body
+    // the stripper parsed (explicit ArrayBuffer/Blob/stream with an
+    // empty, text/plain, or urlencoded content-type, and no-op strippers
+    // included) replays below as examined/stripped text; a non-JSON shape
+    // under any content-type stays blind and is refused unstripped.
+    let isJsonShape = false;
+    if (hasBody && rawBody !== undefined) {
+      try { const parsed = JSON.parse(rawBody) as unknown; isJsonShape = typeof parsed === "object" && parsed !== null; } catch { isJsonShape = false; }
+      if (!isJsonContentType && !isJsonShape) throw new Error("assistant-text strip fetch refuses a non-JSON request body; refusing to send an unstripped request");
     }
     // No-op (strippedBody === undefined) still flows through the merged
     // headers / redirect:"error" / content-length deletion below.
@@ -1384,7 +1369,7 @@ export function createAssistantTextStripFetch(
     const mayHaveBody = effectiveMethod !== "GET" && effectiveMethod !== "HEAD";
     // F-32: replay the examined text for every non-string/Request-held body, never the original bytes, so a no-op stripper cannot forward a binary body byte-identical past the (lossy) decode the stripper saw.
     const forwardedBody =
-      strippedBody ?? (((init?.body instanceof ReadableStream || requestStreamBody || requestHeldBody) && mayHaveBody) ? rawBody : undefined);
+      strippedBody ?? (((init?.body instanceof ReadableStream || requestStreamBody || requestHeldBody || (explicitNonStringBody && isJsonShape)) && mayHaveBody) ? rawBody : undefined);
     // F-34/F-32: a replayed body is sent as text (stripped JSON, or a consumed
     // ReadableStream re-read above — including when the stripper found
     // nothing to change / parsing failed): its byte length can differ
