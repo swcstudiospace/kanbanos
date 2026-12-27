@@ -1,7 +1,14 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { adjacentBoardColumn, type KanbanOSTaskMeta } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
-import { buildBoardView, taskLastAssistantPreview } from "@/board/boardModel.js";
+import {
+  buildBoardView,
+  taskLastAssistantPreview,
+  taskStatusMessageId,
+} from "@/board/boardModel.js";
+import { buildWorkspaceSessionKey } from "@/lib/remoteWorkspaceHistory.js";
+import { useRemoteWorkspaceSessionStore } from "@/store/remoteWorkspaceSessionStore.js";
+import { getTaskListRowActivity } from "@/v4/taskListRowActivity.js";
 import type { BoardColumnId } from "@kanbanos/shared";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { TaskWindow } from "@/board/TaskWindow.js";
@@ -9,9 +16,11 @@ import { linearColumnStateScopeKey } from "@/board/linearColumnStatePreference.j
 
 /** 陈旧标记随时间推进：一分钟一次足够，卡片本身只在任务变化时重渲染。 */
 const NOW_TICK_MS = 60_000;
+const NO_TASKS: readonly KanbanOSTaskMeta[] = [];
 
 export interface BoardMainViewProps {
-  readonly tasks: readonly KanbanOSTaskMeta[];
+  /** null = 任务尚在加载。 */
+  readonly tasks: readonly KanbanOSTaskMeta[] | null;
   readonly activeTaskId?: string | null;
   readonly onOpenTask: (task: KanbanOSTaskMeta) => void;
   /** 把卡片拖到列的移动意图；返回结果提示（成功/非法移动/失败）。缺席时卡片不可拖拽移动。 */
@@ -40,14 +49,31 @@ function useNowMs(): number {
  * 一张卡片对应一个会话（任务）。点击卡片打开该会话。窄屏下列横向滚动并吸附。
  */
 export const BoardMainView = memo(function BoardMainView({
-  tasks,
+  tasks: loadedTasks,
   activeTaskId,
   onOpenTask,
   onMoveTask,
 }: BoardMainViewProps) {
+  const tasks = loadedTasks ?? NO_TASKS;
   const { intl, locale } = useKanbanOSIntl();
   const nowMs = useNowMs();
-  const view = useMemo(() => buildBoardView(tasks, nowMs), [tasks, nowMs]);
+  // 连接事实来自远程 workspace 的 overlay（断连/重连中）：只叠加标记，不改列。
+  const connectionOverlays = useRemoteWorkspaceSessionStore(
+    (state) => state.connectionOverlayByWorkspaceKey,
+  );
+  const disconnectedIds = useMemo(
+    () =>
+      new Set(
+        tasks
+          .filter((task) => connectionOverlays[buildWorkspaceSessionKey(task)] !== undefined)
+          .map((task) => task.taskId),
+      ),
+    [tasks, connectionOverlays],
+  );
+  const view = useMemo(
+    () => buildBoardView(tasks, nowMs, disconnectedIds),
+    [tasks, nowMs, disconnectedIds],
+  );
   // 「哪些会话在做这个任务」：forkedFromTaskId 指向本任务的分支/子会话数（含子代理会话）。
   const childCountByParent = useMemo(() => {
     const counts = new Map<string, number>();
@@ -215,6 +241,18 @@ export const BoardMainView = memo(function BoardMainView({
   const selectedTask =
     selectedTaskId === null ? undefined : tasks.find((task) => task.taskId === selectedTaskId);
 
+  if (loadedTasks === null) {
+    return (
+      <p
+        role="status"
+        className="px-6 py-10 text-center text-sm text-muted-foreground"
+        data-testid="board-loading"
+      >
+        {intl.formatMessage({ id: "board.loading" })}
+      </p>
+    );
+  }
+
   if (tasks.length === 0) {
     return (
       <p className="px-6 py-10 text-center text-sm text-muted-foreground" data-testid="board-empty">
@@ -306,6 +344,8 @@ export const BoardMainView = memo(function BoardMainView({
                   columnTasks.map((task) => {
                     const stale = view.staleTaskIds.has(task.taskId);
                     const preview = taskLastAssistantPreview(task);
+                    const statusId = taskStatusMessageId(task, column);
+                    const plan = getTaskListRowActivity(task)?.planProgress;
                     return (
                       <li
                         key={task.taskId}
@@ -353,6 +393,14 @@ export const BoardMainView = memo(function BoardMainView({
                           <span className="line-clamp-2 text-sm text-foreground">
                             {task.title || intl.formatMessage({ id: "board.card.untitled" })}
                           </span>
+                          {statusId ? (
+                            <span
+                              className="self-start rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground"
+                              data-testid="board-card-status"
+                            >
+                              {intl.formatMessage({ id: statusId })}
+                            </span>
+                          ) : null}
                           {preview ? (
                             <span
                               className="line-clamp-2 text-xs text-muted-foreground"
@@ -379,6 +427,17 @@ export const BoardMainView = memo(function BoardMainView({
                                 : ` · ${task.target.tokensUsed}/${task.target.tokenBudget}`}
                             </span>
                           ) : null}
+                          {plan ? (
+                            <span
+                              className="text-xs text-muted-foreground"
+                              data-testid="board-card-plan"
+                            >
+                              {intl.formatMessage(
+                                { id: "board.card.plan" },
+                                { done: plan.done, total: plan.total },
+                              )}
+                            </span>
+                          ) : null}
                           {(childCountByParent.get(task.taskId) ?? 0) > 0 ? (
                             <span
                               className="text-xs text-muted-foreground"
@@ -401,7 +460,11 @@ export const BoardMainView = memo(function BoardMainView({
                             </time>
                             {stale ? (
                               <span className="rounded border border-border px-1.5 py-0.5">
-                                {intl.formatMessage({ id: "board.card.stale" })}
+                                {intl.formatMessage({
+                                  id: disconnectedIds.has(task.taskId)
+                                    ? "board.card.disconnected"
+                                    : "board.card.stale",
+                                })}
                               </span>
                             ) : null}
                           </span>
@@ -428,6 +491,7 @@ export const BoardMainView = memo(function BoardMainView({
             )?.column ?? "unclassified"
           }
           stale={view.staleTaskIds.has(selectedTask.taskId)}
+          disconnected={disconnectedIds.has(selectedTask.taskId)}
           childSessions={tasks.filter(
             (candidate) => candidate.forkedFromTaskId === selectedTask.taskId,
           )}

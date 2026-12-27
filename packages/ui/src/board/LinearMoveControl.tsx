@@ -3,6 +3,7 @@ import {
   LINEAR_COLUMN_STATE,
   normalizeLinearColumnStateOverrides,
   planLinearColumnMove,
+  planNotionColumnMove,
   type BoardColumnId,
   type KanbanOSTaskMeta,
   type LinearColumnStateOverrides,
@@ -11,7 +12,7 @@ import { Button } from "@/components/ui/button.js";
 import { useCredentials } from "@/hooks/useCredentials.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
-import { attemptLinearColumnMove } from "@/board/linearIssueMove.js";
+import { attemptTaskIssueMove } from "@/board/notionIssueMove.js";
 import {
   hasInvalidDraftOverrides,
   hasInvalidUneditedSeedOverrides,
@@ -28,7 +29,7 @@ import {
   untrustedSeededOverride,
 } from "@/board/linearMoveTrust.js";
 import { linearColumnStateScopeKey } from "@/board/linearColumnStatePreference.js";
-import { TRACKER_CREDENTIALS, TrackerNotConfiguredError } from "@/board/trackers.js";
+import { TRACKER_CREDENTIALS } from "@/board/trackers.js";
 
 // F-37: client-only dialog — layout effect in browser, passive on server.
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -42,8 +43,9 @@ const MOVABLE_COLUMNS: readonly Exclude<BoardColumnId, "unclassified">[] = [
 ];
 
 /**
- * 看板列移动意图：把任务关联的 Linear Issue 移到目标列对应的 workflow 状态。
- * 非法移动（无 Linear 关联、列无映射、团队没有对应状态）不写任何东西并显示原因。
+ * 看板列移动意图：把任务关联的 Linear Issue / Notion 页面移到目标列对应的状态。
+ * 非法移动（无关联、列无映射、跟踪器没有对应状态）不写任何东西并显示原因。
+ * 自定义状态名映射只作用于 Linear。
  */
 export function LinearMoveControl({
   task,
@@ -377,7 +379,7 @@ export function LinearMoveControl({
     activeMoveInputsRef.current = moveInputs;
     setBusy(true);
     setFeedback(null);
-    let result: Awaited<ReturnType<typeof attemptLinearColumnMove>> | null = null;
+    let result: Awaited<ReturnType<typeof attemptTaskIssueMove>> | null = null;
     // A throw cannot distinguish pre-dispatch failure from a write that
     // already landed but was never confirmed/returned as partial, so any
     // throw is treated as may-have-written and still refreshes below.
@@ -387,7 +389,7 @@ export function LinearMoveControl({
       // 避免半截输入或误触 Enter 就带着未确认的本地覆盖发出真实移动。
       // 用 trustedOverrides state（挂载即已保存映射、本会话保存后即新落盘值），
       // 不用可能还没回流的 prop，这样「刚点保存就移动」也会应用刚存下的映射（F-6/F-8）。
-      result = await attemptLinearColumnMove({
+      result = await attemptTaskIssueMove({
         task,
         column,
         columnStateOverrides: trustedOverrides,
@@ -410,7 +412,7 @@ export function LinearMoveControl({
             committed.dirty !== moveInputs.dirty
           );
         },
-        getToken: () => load(TRACKER_CREDENTIALS.linear),
+        getToken: (tracker) => load(TRACKER_CREDENTIALS[tracker]),
       });
       // Stale move: no feedback/busy touch on the new scope — but do NOT
       // return here (F-30): if writes already landed (ok/partial), onMoved
@@ -425,7 +427,7 @@ export function LinearMoveControl({
       }
     } catch (error) {
       mayHaveWritten = true;
-      // attemptLinearColumnMove normally converts failures (including a
+      // attemptTaskIssueMove normally converts failures (including a
       // missing token) into feedback, but never let an unexpected throw —
       // e.g. TrackerNotConfiguredError from a duplicate module instance
       // failing instanceof — escape as an unhandled rejection with no
@@ -445,13 +447,7 @@ export function LinearMoveControl({
         if (cancelled) {
           setFeedback(null);
         } else {
-          const notConfigured =
-            error instanceof TrackerNotConfiguredError ||
-            (error instanceof Error && error.name === "TrackerNotConfiguredError");
-          setFeedback({
-            ok: false,
-            messageId: notConfigured ? "board.move.notConfigured" : "board.move.failed",
-          });
+          setFeedback({ ok: false, messageId: "board.move.failed" });
         }
       }
     } finally {
@@ -506,6 +502,18 @@ export function LinearMoveControl({
   // a stale finally must not re-enable Save/inputs while a newer move
   // still owns the flight (saveMapping also rejects synchronously).
   const mappingDisabled = busy || inFlightMoveGenerationRef.current !== null;
+  const notionPlan = planNotionColumnMove(column, task.linkedIssues);
+  const notionOnly =
+    task.linkedIssues?.some((issue) => issue.source === "linear") !== true &&
+    task.linkedIssues?.some((issue) => issue.source === "notion") === true;
+  const notionTarget = notionPlan.ok ? (
+    <span className="text-xs text-muted-foreground" data-testid="board-notion-move-target">
+      {intl.formatMessage(
+        { id: "board.move.targetState.notion" },
+        { state: notionPlan.targetStates.join(" / ") },
+      )}
+    </span>
+  ) : null;
 
   return (
     <form
@@ -535,7 +543,9 @@ export function LinearMoveControl({
       <Button type="submit" variant="outline" size="sm" disabled={busy || dirty}>
         {intl.formatMessage({ id: "board.move.button" })}
       </Button>
+      {notionTarget}
       {(() => {
+        if (notionOnly) return null;
         // F-1: while dirty, preview the post-Save trust (mirrors saveMapping)
         // so fixing the draft updates the displayed target immediately;
         // clean display (and execution) uses trustedOverrides.
@@ -645,7 +655,7 @@ export function LinearMoveControl({
           {intl.formatMessage({ id: feedback.messageId })}
         </p>
       ) : null}
-      {onSaveColumnStateOverrides ? (
+      {onSaveColumnStateOverrides && !notionOnly ? (
         <div className="flex w-full flex-col gap-1.5" data-testid="board-linear-mapping">
           <span className="text-xs font-medium text-foreground">
             {intl.formatMessage({ id: "board.mapping.title" })}

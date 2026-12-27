@@ -172,6 +172,10 @@ export function useWorkspaceSessionsIndexItems(
       });
       if (!store) {
         sourceRevisionByScopeKey[sourceKey] = `${bindingRevision}:missing`;
+        // 修根因：首次渲染时订阅尚未建立，此前不算 hydrating，看板会先闪一帧“空”。
+        if (agentService) {
+          hydratingEndpointKeys.add(scope.endpointKey ?? LOCAL_SESSIONS_INDEX_ENDPOINT);
+        }
         continue;
       }
       const storeState = store.getState();

@@ -31,7 +31,7 @@ Selecting a card opens the Task window:
 
 ## Linked issues
 
-A task can carry `linkedIssues` (stored in the task's `meta_json`; no schema migration): `{ source: "linear" | "notion", id, identifier?, url? }`. Links are added by hand in the Task window ("Linear issue" accepts `SPE-12345` or a `linear.app` issue URL; "Notion page" accepts a `notion.so` / `notion.site` URL or a page id) and are removed there too. Dedupe is on `source` + `id`.
+A task can carry `linkedIssues` (stored in the task's `meta_json`; no schema migration): `{ source: "linear" | "notion", id, identifier?, url? }`. Links are added by hand in the Task window ("Linear issue" accepts `SPE-12345` or a `linear.app` issue URL; "Notion page" accepts a `notion.so` / `notion.site` / `app.notion.com` URL or a page id) and are removed there too. Dedupe is on `source` + `id`.
 
 ## Tracker sources (read)
 
@@ -44,20 +44,22 @@ No request is made when the task has no link for that tracker. The credentials l
 
 When issues load, the Task window lists them grouped by state ("Status by phase") and as a tree; that grouping is the GSD phase mirror.
 
-## Moving a card (Linear write-back)
+## Moving a card (write-back)
 
-Dropping a card on a column, or using the Move control in the Task window, moves the task's linked Linear issues to the column's workflow state:
+Dropping a card on a column, or using the Move control in the Task window, moves the task's linked Linear issues and Notion pages to the column's state:
 
-| Column  | Linear workflow state |
-| ------- | --------------------- |
-| Failed  | Canceled              |
-| Blocked | Blocked               |
-| Running | In Progress           |
-| Done    | Done                  |
-| Backlog | Backlog               |
+| Column  | Linear workflow state | Notion status / select option |
+| ------- | --------------------- | ----------------------------- |
+| Failed  | Canceled              | Canceled or Cancelled         |
+| Blocked | Blocked               | Blocked                       |
+| Running | In Progress           | In Progress                   |
+| Done    | Done                  | Done                          |
+| Backlog | Backlog               | Backlog or Not started        |
 
-`unclassified` has no state. A move is validated before anything is written: no Linear link, an unmappable column, or a team without the named state is rejected with a visible message and zero `issueUpdate` calls. Without a Linear credential nothing is sent. Notion write-back, configurable state names and keyboard moves on the board are not implemented; the Task window Move select is the keyboard path.
+For Notion, the page's `Status` or `State` property (type `status` or `select`) is updated, using an option that already exists in the parent database (matched ignoring case). The Linear state names can be changed per workspace in the Task window; that mapping does not apply to Notion.
+
+`unclassified` has no state. Every linked target is validated before anything is written: no linked issue or page, an unmappable column, a Linear team without the named state, or a Notion page without a `Status`/`State` property or matching option is rejected with a visible message and nothing is written. Without the needed credential nothing is sent. If a later write fails after an earlier one landed, the move is reported as partial.
 
 ## Not implemented yet
 
-Drag/keyboard column moves beyond the Task window select, last assistant preview on cards, the session timeline and interrupt control in the Task window, Notion status write-back, configurable column→state mapping, linking issues at kickoff time.
+Drag/keyboard column moves beyond the Task window select, last assistant preview on cards, the session timeline and interrupt control in the Task window, linking issues at kickoff time.

@@ -47,6 +47,10 @@ export default defineConfig({
         find: /^@kanbanos\/ui\/board\/linearIssueMove$/,
         replacement: resolve(uiSrc, "board/linearIssueMove.ts"),
       },
+      {
+        find: /^@kanbanos\/ui\/board\/notionIssueMove$/,
+        replacement: resolve(uiSrc, "board/notionIssueMove.ts"),
+      },
       // linearIssueMove 及其传递依赖已改用相对导入（F-32）：包导出不再依赖 "@/"
       // 应用别名，故此处不设任何 "@/…" 别名，非 vite 消费者同样可解析。
     ],

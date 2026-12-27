@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   buildTaskIssueTree,
+  findNotionStateProperty,
+  pickNotionStateName,
+  planNotionColumnMove,
   flattenLinearIssueNodes,
   flattenNotionChildPages,
   groupTaskIssuesByState,
@@ -716,5 +719,49 @@ describe("planLinearColumnMove / pickLinearStateId / groupTaskIssuesByState", ()
       { state: "Todo", issues: [issue("b", "Todo")] },
       { state: "", issues: [issue("d", "")] },
     ]);
+  });
+});
+
+describe("Notion column move planning", () => {
+  it("accepts app.notion.com page links", () => {
+    const id = "0123456789abcdef0123456789abcdef";
+    expect(parseLinkedIssueInput("notion", `https://app.notion.com/p/Title-${id}`)).toMatchObject({
+      source: "notion",
+      id: "01234567-89ab-cdef-0123-456789abcdef",
+    });
+  });
+
+  const notion = { source: "notion" as const, id: "p1" };
+  const linear = { source: "linear" as const, id: "SPE-1" };
+
+  it("targets only Notion links and rejects unlinked or unclassified moves", () => {
+    expect(planNotionColumnMove("done", [linear, notion])).toEqual({
+      ok: true,
+      pageIds: ["p1"],
+      targetStates: ["Done"],
+    });
+    expect(planNotionColumnMove("done", [linear])).toEqual({
+      ok: false,
+      reason: "no-notion-link",
+    });
+    expect(planNotionColumnMove("unclassified", [notion])).toEqual({
+      ok: false,
+      reason: "column-not-mappable",
+    });
+  });
+
+  it("finds a writable Status/State property and only picks existing options", () => {
+    const page = {
+      parent: { database_id: "db1" },
+      properties: { State: { type: "select", select: null } },
+    };
+    const property = findNotionStateProperty(page)!;
+    expect(property).toEqual({ key: "State", type: "select", databaseId: "db1" });
+    expect(
+      findNotionStateProperty({ ...page, properties: { Name: { type: "title" } } }),
+    ).toBeNull();
+    const database = { properties: { State: { select: { options: [{ name: "Not started" }] } } } };
+    expect(pickNotionStateName(database, property, ["Backlog", "Not started"])).toBe("Not started");
+    expect(pickNotionStateName(database, property, ["Done"])).toBeNull();
   });
 });
