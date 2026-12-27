@@ -340,8 +340,13 @@ export class RealmPlugin {
     };
   }
 
+  // 根因：TS 不会在 await 后重置私有字段的收窄，内联复查被判为不可能；经方法读取当前值。
+  #isTerminal(): boolean {
+    return this.#closed || this.#lifecycle === "DISABLED";
+  }
+
   async #runRefresh(trigger: "registration" | "refresh"): Promise<void> {
-    if (this.#closed || this.#lifecycle === "DISABLED") return;
+    if (this.#isTerminal()) return;
     const probe = await this.#statusProbe();
     const provision: ProvisionOutcome =
       probe.kind === "active"
@@ -352,14 +357,14 @@ export class RealmPlugin {
           };
     // F-7: guard before assigning #mode so a close() that stamped the
     // fail-closed mode while the probe was in flight is not overwritten.
-    if (this.#closed || this.#lifecycle === "DISABLED") return;
+    if (this.#isTerminal()) return;
     // F-5: resolve from the creation-time env snapshot (see constructor).
     this.#mode = resolveRealmMode(this.#realmEnv, provision, {
       honourExplicitReadOnly: this.#honourExplicitReadOnly,
     }).mode;
     // F-6: closed/disabled while the probe was in flight — mode above is
     // the defined outcome; do not discover into a terminal lifecycle.
-    if (this.#closed || this.#lifecycle === "DISABLED") return;
+    if (this.#isTerminal()) return;
     if (probe.kind === "absent" || probe.kind === "unreachable") {
       const detail = `${probe.kind}: ${probe.detail ?? "daemon status unavailable"}`;
       this.#lastBootFailure = { code: probe.kind.toUpperCase(), detail };

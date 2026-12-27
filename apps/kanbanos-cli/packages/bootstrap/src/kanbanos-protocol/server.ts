@@ -139,7 +139,9 @@ import {
   callMcpUiTool,
   sampleMcpUi,
   cancelMcpUiSampling,
+  abortMcpUiToolCallsForSession,
   cancelMcpUiToolCall,
+  clearMcpUiAppToolsForSession,
   listMcpUiResourceTemplates,
   listMcpUiResources,
   claimMcpUiAppToolCall,
@@ -412,7 +414,7 @@ export class KanbanOSProtocolAgentServer {
     // F-3: bound list/disconnect awaits too — an unbounded stall would leave
     // this promise unsettled, wedging the substrateRefreshInFlight dedupe
     // entry forever and never reaching the final revocation proof.
-    const boundedApp = async <T>(op: () => Promise<T> | T | undefined, label: string): Promise<T> => {
+    const boundedApp = async <T>(op: () => Promise<T> | T, label: string): Promise<T> => {
       assertCurrent();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -546,7 +548,7 @@ export class KanbanOSProtocolAgentServer {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const result = await Promise.race([
-          record.app.reloadWorkspaceMcpTrust(),
+          record.app.reloadWorkspaceMcpTrust!(),
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => reject(new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust timed out for session ${sessionId}`)), 25_000);
             timer.unref?.();
@@ -675,6 +677,7 @@ export class KanbanOSProtocolAgentServer {
     this.context.sessions.delete(sessionId);
     // F-8: abort/clear MCP-UI calls+tools keyed by sessionId (toolkit toggle-off /
     // releaseSessionRecord parity) so they cannot bleed into a reused sessionId.
+    // 这两个符号此前未导入：ReferenceError 被下面的 catch 吞掉，MCP-UI 清理从未执行。
     try {
       abortMcpUiToolCallsForSession(sessionId);
       clearMcpUiAppToolsForSession(this.context, sessionId);
