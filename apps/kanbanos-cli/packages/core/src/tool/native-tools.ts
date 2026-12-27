@@ -18,6 +18,8 @@ import type { ToolEntry } from "./types.js";
 
 export const NATIVE_TOOLS_LIST_NAME = "kanbanos_native_tools_list" as const;
 
+// defineNativeTool 返回的就是 ToolEntry（contract 字段被展开到条目上），旧声明 NativeToolDefinition 与实现不符；
+// 该工厂目前没有调用方，也无人读取 `.contract`，结果应直接交给 ToolRegistry.register。
 export function createNativeToolsListTool(registry: ToolRegistry): ToolEntry {
   return defineNativeTool({
     contract: {
