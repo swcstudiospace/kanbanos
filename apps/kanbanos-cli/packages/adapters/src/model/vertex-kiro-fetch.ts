@@ -593,7 +593,8 @@ async function readBoundedVertexStreamText(stream: ReadableStream<Uint8Array>): 
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      if (total > MAX_VERTEX_REQUEST_BYTES) { await reader.cancel().catch(() => undefined); throw new Error("Google Vertex request body exceeds the 16MiB size limit; refusing an unbounded read"); }
+      // 根因：读的常是 request.clone() 的 tee 分支，其 cancel 要等另一分支也取消才 resolve，await 会永久挂起。
+      if (total > MAX_VERTEX_REQUEST_BYTES) { void reader.cancel().catch(() => undefined); throw new Error("Google Vertex request body exceeds the 16MiB size limit; refusing an unbounded read"); }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -1876,7 +1877,8 @@ async function readBoundedKiroStreamText(stream: ReadableStream<Uint8Array>, lab
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      if (total > MAX_KIRO_REQUEST_TEXT_BYTES) { await reader.cancel().catch(() => undefined); throw new Error(`${label} request body exceeds the 16MiB size limit; refusing an unbounded read`); }
+      // 根因：读的常是 request.clone() 的 tee 分支，其 cancel 要等另一分支也取消才 resolve，await 会永久挂起。
+      if (total > MAX_KIRO_REQUEST_TEXT_BYTES) { void reader.cancel().catch(() => undefined); throw new Error(`${label} request body exceeds the 16MiB size limit; refusing an unbounded read`); }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }

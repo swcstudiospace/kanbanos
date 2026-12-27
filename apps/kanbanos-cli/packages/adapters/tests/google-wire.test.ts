@@ -70,6 +70,7 @@ async function capture(input: {
     },
   );
   const bound = execution.bindModel({
+    providerTrustedBaseUrl: input.baseUrl,
     providerId: "google",
     modelId: input.modelId,
     providerConfig: provider.config,

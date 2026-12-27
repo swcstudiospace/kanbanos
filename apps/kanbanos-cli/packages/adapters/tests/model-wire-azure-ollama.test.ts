@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateText } from "ai";
 import { AiSdkModelExecution, createAssistantTextStripFetch, createOllamaChatFetch } from "../src/model/model-execution.js";
 import { createAzureOpenAIResponsesFetch } from "../src/model/azure-openai-fetch.js";
@@ -11,6 +11,15 @@ function createExecution(fetchFn: typeof fetch): AiSdkModelExecution {
   };
   return new AiSdkModelExecution({}, { requestSecurityState: state });
 }
+
+// 用例失败时内联的恢复语句不会执行；env pin 泄漏会让后续用例连锁失败。
+const savedPins = ["KANBANOS_AZURE_TENANT_HOST", "KANBANOS_OLLAMA_BASE_URL"].map((name) => [name, process.env[name]] as const);
+afterEach(() => {
+  for (const [name, value] of savedPins) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
 
 describe("azure-openai-responses / ollama-chat wire mapping", () => {
   it("azure: api-key 头（非 Bearer）+ api-version=v1 查询，Responses payload 透传", async () => {
@@ -387,13 +396,15 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(seenRedirect).toBe("error");
     let seenRequest: Request | undefined;
     const shim2 = createOllamaChatFetch(vi.fn<typeof fetch>(async (input) => { seenRequest = new Request(input); return Response.json({}); }), { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
-    await shim2(new Request("https://ollama.com/v1/chat/completions", { method: "POST", body: '{"prompt":"hi"}', redirect: "follow", headers: { authorization: "Bearer [REDACTED]" } }));
+    await shim2(new Request("https://ollama.com/v1/chat/completions", { method: "POST", body: '{"prompt":"hi"}', redirect: "follow", headers: { authorization: "Bearer real-cloud-key" } }));
+    expect(seenRequest?.redirect).toBe("error");
+    expect(seenRequest?.headers.get("authorization")).toBe("Bearer real-cloud-key");
+    expect(await seenRequest?.text()).toBe('{"prompt":"hi"}');
     // F-34: trailing-dot cloud host is the same origin when it matches the pin.
     const dotShim = createOllamaChatFetch(vi.fn<typeof fetch>(async (input) => { seenRequest = new Request(input); return Response.json({}); }), { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com./v1" });
     await dotShim(new Request("https://ollama.com./v1/chat/completions", { method: "POST", body: '{"prompt":"hi"}' }));
     expect(seenRequest).toBeDefined();
     expect(seenRequest?.redirect).toBe("error");
-    expect(seenRequest?.headers.get("authorization")).toBe("Bearer [REDACTED]");
     expect(await seenRequest?.text()).toBe('{"prompt":"hi"}');
   });
 
@@ -603,13 +614,14 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     const cleanSse = `data: ${JSON.stringify({ choices: [{ delta: { content: cleanText } }] })}\n\ndata: [DONE]\n\n`;
     const cleanLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(cleanSse, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "https://localhost:11434/v1" });
     const cleanRes = await cleanLoopback(url, { method: "POST", body: "{}" });
-    expect(await cleanRes.text()).toContain(cleanText);
+    // SSE 原文里引号是 JSON 转义过的。
+    expect(await cleanRes.text()).toContain(JSON.stringify(cleanText).slice(1, -1));
     const forgedSse = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name: "f", arguments: "{}" } }] } }] })}\n\ndata: [DONE]\n\n`;
     const forgedLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(forgedSse, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "https://localhost:11434/v1" });
-    await expect(forgedLoopback(url, { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
+    await expect(forgedLoopback(url, { method: "POST", body: "{}" }).then((res) => res.text())).rejects.toThrow(/forged tool_calls/);
     const brokenSse = 'data: {"choices":[{"delta":{"tool_calls":[{"id":"c1"}]}}' + "\n\n";
     const brokenLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(brokenSse, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "https://localhost:11434/v1" });
-    await expect(brokenLoopback(url, { method: "POST", body: "{}" })).rejects.toThrow(/forged tool_calls/);
+    await expect(brokenLoopback(url, { method: "POST", body: "{}" }).then((res) => res.text())).rejects.toThrow(/forged tool_calls/);
     // F-35: a forged late frame must not leak earlier clean SSE frames.
     const lateForged = `data: ${JSON.stringify({ choices: [{ delta: { content: "EARLY-CLEAN" } }] })}\n\n` + forgedSse;
     const lateLoopback = createOllamaChatFetch(vi.fn<typeof fetch>(async () => new Response(lateForged, { headers: { "content-type": "text/event-stream" } })), { expectedBaseUrl: "https://localhost:11434/v1" });

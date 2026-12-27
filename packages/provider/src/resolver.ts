@@ -169,6 +169,8 @@ export interface ProviderModel {
 export interface Provider extends Pick<ProviderConfigRule, "templateId" | "providerName"> {
   readonly providerId: ProviderId;
   readonly config: RegistryProviderConfig;
+  /** 随产品发布的 builtin/模板 baseUrl（不含 Personal 覆盖），目的地固定只信任它的 origin。 */
+  readonly trustedBaseUrl?: string;
   readonly models: readonly ProviderModel[];
 }
 
@@ -344,12 +346,19 @@ export class ProviderConfigResolver {
           return Object.freeze({ modelId, config: result.config });
         });
       if (validModels.length === 0) continue;
+      // 根因：origin 白名单是多运营商并集，只比对配置里的 baseUrl 时，导入包可保留已存 key
+      // 而把 baseUrl 改到另一家白名单 origin。信任锚必须来自发布内容，不能来自 Personal 配置。
+      const trustedBaseUrl =
+        effectiveBuiltinProviders.get(providerId)?.api?.baseUrl ??
+        templateConfig?.api?.baseUrl ??
+        undefined;
       registryProviders.push(
         Object.freeze({
           providerId,
           providerName,
           templateId,
           config: registryProviderResult.config,
+          ...(trustedBaseUrl ? { trustedBaseUrl } : {}),
           models: Object.freeze(validModels),
         }),
       );

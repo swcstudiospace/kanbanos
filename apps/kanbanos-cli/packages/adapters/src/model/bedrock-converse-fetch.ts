@@ -312,7 +312,7 @@ function openAiBlocks(content: BedrockOpenAiMessage["content"]): Array<Record<st
   if (typeof content === "string") return content.length > 0 ? [{ text: content }] : [];
   if (!Array.isArray(content)) return [];
   const blocks: Array<Record<string, unknown>> = [];
-  for (const part of content) {
+  for (const part of content as ReadonlyArray<string | (typeof content)[number]>) {
     if (typeof part === "string") {
       if (part.length > 0) blocks.push({ text: part });
     } else if (part !== null && typeof part === "object" && isBedrockImagePart(part)) {
@@ -1007,7 +1007,8 @@ async function readBoundedStreamText(stream: ReadableStream<Uint8Array>, label: 
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      if (total > MAX_REQUEST_TEXT_BYTES) { await reader.cancel().catch(() => undefined); throw new Error(`${label} request body exceeds the 16MiB size limit; refusing an unbounded read`); }
+      // 根因：读的常是 request.clone() 的 tee 分支，其 cancel 要等另一分支也取消才 resolve，await 会永久挂起。
+      if (total > MAX_REQUEST_TEXT_BYTES) { void reader.cancel().catch(() => undefined); throw new Error(`${label} request body exceeds the 16MiB size limit; refusing an unbounded read`); }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }

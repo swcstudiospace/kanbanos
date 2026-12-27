@@ -189,7 +189,8 @@ async function readBoundedAzureStreamText(stream: ReadableStream<Uint8Array>): P
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      if (total > MAX_AZURE_REQUEST_BYTES) { await reader.cancel().catch(() => undefined); throw new Error("Azure OpenAI request body exceeds the 16MiB size limit; refusing an unbounded read"); }
+      // 根因：读的常是 request.clone() 的 tee 分支，其 cancel 要等另一分支也取消才 resolve，await 会永久挂起。
+      if (total > MAX_AZURE_REQUEST_BYTES) { void reader.cancel().catch(() => undefined); throw new Error("Azure OpenAI request body exceeds the 16MiB size limit; refusing an unbounded read"); }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }

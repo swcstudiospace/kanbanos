@@ -1,10 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { stripAzureAssistantTextForToolsEnabled } from "../src/model/azure-openai-fetch.js";
 import { stripVertexAssistantTextForToolsEnabled } from "../src/model/vertex-kiro-fetch.js";
-import { createAssistantTextStripFetch, createDestinationPinnedFetch, createOllamaChatFetch, stripAnthropicAssistantTextForToolsEnabled } from "../src/model/model-execution.js";
+import { generateText } from "ai";
+import { ApiKeyAccessConfig, ProviderApiConfig, ProviderConfig, type ProviderApiType, type RegistryProviderConfig } from "@kanbanos/provider";
+import { AiSdkModelExecution, createAssistantTextStripFetch, createDestinationPinnedFetch, createOllamaChatFetch, stripAnthropicAssistantTextForToolsEnabled, type AiSdkResolvedModel } from "../src/model/model-execution.js";
 import { createAnthropicCompatFetch } from "../src/model/anthropic-stream-compat.js";
 
 const POISON = "loopback-poison";
+
+function apiKeyProvider(type: ProviderApiType, baseUrl: string, apiKey?: string): RegistryProviderConfig {
+  return new ProviderConfig({
+    access: new ApiKeyAccessConfig({ apiKey }),
+    api: new ProviderApiConfig({ type, baseUrl }),
+  }) as RegistryProviderConfig;
+}
+
+function generate(resolved: AiSdkResolvedModel) {
+  return generateText({ model: resolved.model, prompt: "hi", maxRetries: 0 });
+}
 
 /** Infinite 1-byte drip stream for chunk-count cap tests (F-32). */
 function oneByteDripStream(firstChunk: Uint8Array, rest: Uint8Array, state: { cancelled: boolean }): ReadableStream<Uint8Array> {
@@ -258,19 +271,19 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     ]);
   });
 
-  it("ollama loopback: JSON read cancels past the chunk-count cap on 1-byte drips (F-32)", async () => {
+  it("ollama loopback: JSON read cancels past the chunk-count cap on 1-byte drips (F-32)", { timeout: 30_000 }, async () => {
     const state = { cancelled: false };
     const shim = createOllamaChatFetch(async () => new Response(oneByteDripStream(new TextEncoder().encode("{"), new TextEncoder().encode(" "), state), { headers: { "content-type": "application/json" } }) as typeof fetch, { expectedBaseUrl: "https://127.0.0.1:11434" });
     await expect(shim("https://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/1000000-chunk limit/);
     expect(state.cancelled).toBe(true);
-  }, { timeout: 30_000 });
+  });
 
-  it("ollama loopback: sniff cancels past the chunk-count cap on whitespace drips (F-32)", async () => {
+  it("ollama loopback: sniff cancels past the chunk-count cap on whitespace drips (F-32)", { timeout: 30_000 }, async () => {
     const state = { cancelled: false };
     const shim = createOllamaChatFetch(async () => new Response(oneByteDripStream(new TextEncoder().encode(" "), new TextEncoder().encode(" "), state), { headers: { "content-type": "text/plain" } }) as typeof fetch, { expectedBaseUrl: "https://127.0.0.1:11434" });
     await expect(shim("https://127.0.0.1:11434/v1/chat/completions", { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) })).rejects.toThrow(/1000000-chunk limit/);
     expect(state.cancelled).toBe(true);
-  }, { timeout: 30_000 });
+  });
 
   it("anthropic: blanks thinking/redacted_thinking even when part carries citations (F-32)", () => {
     const raw = JSON.stringify({
@@ -765,6 +778,75 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     expect(stripped).not.toContain("CODEOUT");
   });
 
+  it("destination pin (F-27): a stored key is not sent to another operator's canonical origin", async () => {
+    const urls: string[] = [];
+    const execution = new AiSdkModelExecution(
+      { env: {} },
+      {
+        transport: async (input) => {
+          urls.push(input instanceof Request ? input.url : String(input));
+          return Response.json({ type: "error", error: { type: "invalid_request_error", message: "captured" } }, { status: 400 });
+        },
+      },
+    );
+    const run = async (providerTrustedBaseUrl: string) => {
+      const bound = execution.bindModel({
+        providerId: "p",
+        modelId: "m",
+        providerConfig: apiKeyProvider("anthropic-messages", "https://api.deepseek.com/anthropic", "test-key"),
+        providerTrustedBaseUrl,
+        supportsJsonSchemaOutput: false,
+        optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      });
+      return await generate(bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } }));
+    };
+    const previous = process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+    delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+    try {
+      await expect(run("https://api.anthropic.com/v1")).rejects.toThrow(/only sent to a canonical origin/);
+      expect(urls).toEqual([]);
+      await expect(run("https://api.deepseek.com/anthropic")).rejects.toThrow(/captured/);
+      expect(urls).toEqual(["https://api.deepseek.com/anthropic/v1/messages"]);
+    } finally {
+      if (previous !== undefined) process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;
+    }
+  });
+
+  it("destination pin (F-4): keyless loopback is admitted, a credentialed one is not", async () => {
+    const urls: string[] = [];
+    const execution = new AiSdkModelExecution(
+      { env: {} },
+      {
+        transport: async (input) => {
+          urls.push(input instanceof Request ? input.url : String(input));
+          return Response.json({ error: { message: "captured" } }, { status: 400 });
+        },
+      },
+    );
+    const run = async (apiKey?: string) => {
+      const bound = execution.bindModel({
+        providerId: "local",
+        modelId: "m",
+        providerConfig: apiKeyProvider("openai-chat-completions", "http://127.0.0.1:1234/v1", apiKey),
+        // 仅模板绑定的 provider 受目的地约束（owner 裁定 2026-12-27）；自定义 provider 行为同 main。
+        providerTrustedBaseUrl: "http://127.0.0.1:1234/v1",
+        supportsJsonSchemaOutput: false,
+        optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      });
+      return await generate(bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } }));
+    };
+    const previous = process.env["KANBANOS_OPENAI_COMPATIBLE_BASE_URL"];
+    delete process.env["KANBANOS_OPENAI_COMPATIBLE_BASE_URL"];
+    try {
+      await expect(run("test-key")).rejects.toThrow(/only sent to a canonical origin/);
+      expect(urls).toEqual([]);
+      await expect(run()).rejects.toThrow(/captured/);
+      expect(urls).toEqual(["http://127.0.0.1:1234/v1/chat/completions"]);
+    } finally {
+      if (previous !== undefined) process.env["KANBANOS_OPENAI_COMPATIBLE_BASE_URL"] = previous;
+    }
+  });
+
   it("destination pin (F-9): refuses attacker/http origins, admits canonical and env-pinned origins", async () => {
     let calls = 0;
     const underlying = async () => { calls += 1; return Response.json({ ok: true }); };
@@ -794,11 +876,8 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
         canonicalOrigins: ["https://api.anthropic.com", "https://openrouter.ai"],
         expectedBaseUrl: "https://openrouter.ai/v1",
       });
-      // F-33: aggregator origins require the env pin; same-bundle baseUrl alone no longer admits.
-      await expect(bundlePinned("https://openrouter.ai/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
-      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = "https://openrouter.ai";
+      // openrouter.ai 是单一运营方：canonical origin + 配置路径前缀即可，无需 env pin。
       await bundlePinned("https://openrouter.ai/v1/messages", { method: "POST", body: "{}" });
-      delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       // The configured baseUrl only restricts: a different canonical
       // origin, or a path outside its prefix, still fails closed.
       await expect(bundlePinned("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
@@ -887,6 +966,51 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
       await expect(selfHosted("http://litellm.internal.example/v1/my-tenant/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only sent to a canonical origin/);
       // F-32: +1 success above (env-pinned only).
       expect(calls).toBe(7);
+    } finally {
+      if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+      else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;
+    }
+  });
+
+  it("destination pin: only template-bound providers are pinned (owner ruling 2026-12-27)", async () => {
+    const previous = process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+    delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+    const urls: string[] = [];
+    const execution = new AiSdkModelExecution({ env: {} }, {
+      transport: async (input) => {
+        urls.push(input instanceof Request ? input.url : String(input));
+        return Response.json({
+          id: "msg_pin", type: "message", role: "assistant", model: "m",
+          content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        });
+      },
+    });
+    const run = (baseUrl: string, providerTrustedBaseUrl?: string) =>
+      generate(execution.bindModel({
+        providerId: "fixture",
+        modelId: "m",
+        providerConfig: apiKeyProvider("anthropic-messages", baseUrl, "key"),
+        ...(providerTrustedBaseUrl ? { providerTrustedBaseUrl } : {}),
+        supportsJsonSchemaOutput: false,
+        optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      }).resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 16 } }));
+    try {
+      // 无模板自定义供应商：自建 https 地址直达 transport。
+      await run("https://example.com/api");
+      // 内置 OpenRouter 不需要 env pin。
+      await run("https://openrouter.ai/api", "https://openrouter.ai/api");
+      expect(urls).toHaveLength(2);
+      // 模板绑定的供应商被改指到别的 origin（即使是另一家 canonical）：拒绝。
+      await expect(run("https://openrouter.ai/api", "https://api.anthropic.com")).rejects.toThrow(/canonical origin/);
+      await expect(run("https://example.com/api", "https://api.anthropic.com")).rejects.toThrow(/canonical origin/);
+      // Cloudflare 按路径分租户：模板绑定仍要求本机 env pin。
+      const gateway = "https://gateway.ai.cloudflare.com/v1/acct/gw/anthropic";
+      await expect(run(gateway, gateway)).rejects.toThrow(/canonical origin/);
+      expect(urls).toHaveLength(2);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = gateway;
+      await run(gateway, gateway);
+      expect(urls).toHaveLength(3);
     } finally {
       if (previous === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
       else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = previous;

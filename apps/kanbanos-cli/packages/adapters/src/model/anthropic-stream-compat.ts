@@ -21,7 +21,8 @@ async function readBoundedRequestText(stream: ReadableStream<Uint8Array> | null)
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      if (total > MAX_ANTHROPIC_REQUEST_BYTES) { await reader.cancel().catch(() => undefined); return undefined; }
+      // 根因：读的常是 request.clone() 的 tee 分支，其 cancel 要等另一分支也取消才 resolve，await 会永久挂起。
+      if (total > MAX_ANTHROPIC_REQUEST_BYTES) { void reader.cancel().catch(() => undefined); return undefined; }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -83,9 +84,10 @@ async function applyAnthropicRequestBodyCompatibility(
     ...init,
     body: JSON.stringify(restoredSystemBody),
   };
-  if (hasRequestHeaders || init.headers !== undefined) {
+  // 根因修复：SDK 只传 Request（无 init）时，读取 init.headers 会抛 TypeError。
+  if (hasRequestHeaders || init?.headers !== undefined) {
     const headers = new Headers(hasRequestHeaders ? input.headers : undefined);
-    if (init.headers !== undefined) {
+    if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
     }
     headers.delete("content-length");

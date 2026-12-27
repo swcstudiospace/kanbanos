@@ -96,6 +96,8 @@ export class TestProviderConfigFixture {
     if (!source) throw new Error(`Unknown test provider: ${resolvedSelection.providerId}`);
     const bound = this.execution.bindModel({
       ...resolved,
+      // 旧夹具的 baseURL 扮演发布模板角色。
+      providerTrustedBaseUrl: resolved.providerConfig.api.baseUrl,
       supportsJsonSchemaOutput: false,
       optionSpecs: defaultOptionSpecs(resolved.providerConfig.api.type),
     });
@@ -144,6 +146,7 @@ export class TestAiSdkModelAdapter extends ProductionAiSdkModelAdapter {
     return super.createModel({
       ...resolved,
       providerConfig: resolved.providerConfig,
+      providerTrustedBaseUrl: resolved.providerConfig.api.baseUrl,
       modelConfig,
       ...(options.displayName ? { displayName: options.displayName } : {}),
       options: {

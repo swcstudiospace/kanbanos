@@ -1,7 +1,7 @@
 import http, { type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { generateText, jsonSchema, Output } from "ai";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAnthropicCompatFetch } from "../src/model/anthropic-stream-compat.js";
 import {
   ProviderBusinessError,
@@ -11,6 +11,12 @@ import {
 import { TestProviderConfigFixture } from "./test-provider-config.js";
 
 describe("AI SDK Provider execution", () => {
+  // 本机 http 上游带凭据时，目的地守卫只认本机操作者的 env pin。
+  const savedAnthropicPin = process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+  afterEach(() => {
+    if (savedAnthropicPin === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+    else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = savedAnthropicPin;
+  });
   it("旁路观测包装实际网络出口，不替换响应内容", async () => {
     const requests: string[] = [];
     const server = http.createServer((request, response) => {
@@ -31,6 +37,7 @@ describe("AI SDK Provider execution", () => {
     });
     try {
       const baseURL = await listenServer(server);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = baseURL;
       const fixture = new TestProviderConfigFixture(
         { env: {}, providers: { example: { kind: "anthropic", baseURL, apiKey: "test" } } },
         {
@@ -114,6 +121,7 @@ describe("AI SDK Provider execution", () => {
 
     try {
       const baseURL = await listenServer(server);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = baseURL;
       const registry = new TestProviderConfigFixture({
         endpointRoutingPort,
         env: {},
@@ -163,6 +171,7 @@ describe("AI SDK Provider execution", () => {
 
     try {
       const baseURL = await listenServer(server);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = baseURL;
       const registry = new TestProviderConfigFixture({
         env: {},
         providers: {

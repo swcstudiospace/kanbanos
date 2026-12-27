@@ -1039,7 +1039,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(seen?.cache).toBe("no-store");
     expect(seen?.redirect).toBe("error");
     expect(seen?.signal.aborted).toBe(false);
-    expect(seen?.headers.get("authorization")).toBe("Bearer [REDACTED]");
+    expect(seen?.headers.get("authorization")).toBe("Bearer ksk_test");
     expect(await seen?.text()).toContain("GenerateAssistantResponse".length ? "userInputMessage" : "");
   });
 
@@ -1342,7 +1342,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     bytes.set(frames[0]!);
     const okShim = createKiroFetch(vi.fn<typeof fetch>(async (input, init) => { seenAuth = new Request(input, init).headers.get("authorization"); return new Response(bytes.slice()); }), { apiKey: JSON.stringify({ token: "ksk_trimmed" }) });
     await okShim("https://runtime.us-east-1.kiro.dev/", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) });
-    expect(seenAuth).toBe("Bearer [REDACTED]");
+    expect(seenAuth).toBe("Bearer ksk_trimmed");
   });
 
   it("vertex token-exchange error never echoes the raw token-endpoint response body", async () => {

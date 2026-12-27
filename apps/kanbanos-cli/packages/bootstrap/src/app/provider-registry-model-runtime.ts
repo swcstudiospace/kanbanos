@@ -75,6 +75,8 @@ export class ApiProviderModelRuntime {
       providerId: provider.providerId,
       modelId: registryModel.modelId,
       providerConfig: provider.config,
+      providerTemplateId: provider.templateId,
+      providerTrustedBaseUrl: provider.trustedBaseUrl,
       modelConfig: config,
       // Off-Peak 与 Highspeed 都靠执行作用域的动态 requestAuth（JWT / 计划 Key / 卡 ID header）
       // 发送，必须把承载它的 source 透传给 adapter。此门禁与 runner.ts 的 requestAuthRequired

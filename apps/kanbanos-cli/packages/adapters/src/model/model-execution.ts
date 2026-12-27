@@ -41,6 +41,7 @@ import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./requ
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
 import { createModelOptionMapFetch, type RawRequestBodyCapture } from "./model-option-map-fetch.js";
 import { createNetworkProxyFetch } from "../network/proxy-fetch.js";
+import { loadTlsCaCertificates } from "../network/http-config.js";
 import { createProviderEndpointRoutingFetch } from "./provider-endpoint-routing-fetch.js";
 import { normalizeModelTlsFailure } from "./failure-tls.js";
 import {
@@ -67,6 +68,8 @@ interface AiSdkProviderConfig {
   headers?: Record<string, string>;
   providerOptions?: Record<string, unknown>;
   name?: string;
+  /** 发布内容里的 baseUrl（非 Personal 配置），目的地固定的信任锚。 */
+  trustedBaseUrl?: string;
 }
 
 export interface AiSdkModelExecutionConfig {
@@ -187,6 +190,21 @@ const PROVIDER_BUSINESS_ERROR_WRAPPER_CODE = "PROVIDER_BUSINESS_ERROR";
 const SSE_FRAME_SEPARATOR_PATTERN = /\r\n\r\n|\n\n|\r\r/;
 const AUTHORIZATION_HEADER_NAME = "Authorization";
 
+// Literal specifier so bundlers/static checks resolve undici at build time
+// (declared dependency). Dispatcher Agent and fetch come from the same
+// cached module instance.
+const loadUndici = () =>
+  import("undici") as unknown as Promise<{
+    Agent: new (options: unknown) => unknown;
+    fetch: (input: string, init?: RequestInit) => Promise<Response>;
+  }>;
+
+/** 缺省底层出口：带钉住 dispatcher 的请求必须用同源 undici（global fetch 不认 npm 版 Agent）。 */
+const pinAwareFetch: ProviderFetch = async (input, init) =>
+  (init as { dispatcher?: unknown } | undefined)?.dispatcher !== undefined
+    ? (await loadUndici()).fetch(input as string, init)
+    : globalThis.fetch(input, init);
+
 export class AiSdkModelExecution {
   private readonly env: EnvRecord;
   private readonly defaultHeaders: Record<string, string>;
@@ -221,6 +239,7 @@ export class AiSdkModelExecution {
     readonly providerId: string;
     readonly modelId: string;
     readonly providerConfig: RegistryProviderConfig;
+    readonly providerTrustedBaseUrl?: string;
     readonly supportsJsonSchemaOutput: boolean;
     readonly optionSpecs: {
       readonly reasoningLevel: { readonly map: string };
@@ -241,9 +260,11 @@ export class AiSdkModelExecution {
     readonly providerId: string;
     readonly modelId: string;
     readonly providerConfig: RegistryProviderConfig;
+    readonly providerTrustedBaseUrl?: string;
     readonly supportsJsonSchemaOutput: boolean;
   }): AiSdkModelSnapshot {
     const configuredProvider = toAiSdkProviderConfig(input.providerId, input.providerConfig);
+    configuredProvider.trustedBaseUrl = input.providerTrustedBaseUrl;
     // 重构后模型 SDK 曾只接到用户 Header，漏掉版本和站点归因；在公共绑定边界恢复，
     // 不依赖签名成功，不给各业务重复补头，也不修改 Provider 或已绑定 Model 的配置。
     configuredProvider.headers = mergeModelRequestHeaders(
@@ -635,6 +656,21 @@ export class AiSdkModelExecution {
         pinnedOrigin !== undefined &&
         pinnedOrigin === duoConfiguredOrigin &&
         duoConfiguredOrigin === "https://gitlab.com";
+      // 根因：Bedrock shim 按本机 KANBANOS_BEDROCK_REGION pin 改写区域 host，配置里的
+      // baseUrl 仍是模板默认区域，按 origin 全等比较会拒掉合法请求。只放行 canonical
+      // Bedrock -> pin 区域 canonical host 的 converse-stream 路径。
+      const bedrockPinRegion = process.env["KANBANOS_BEDROCK_REGION"]?.trim();
+      const isBedrockRegionRepoint =
+        providerConfig.kind === "openai-compatible" &&
+        providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream" &&
+        bedrockPinRegion !== undefined &&
+        /^[a-z0-9-]+$/.test(bedrockPinRegion) &&
+        pinnedOrigin !== undefined &&
+        /^https:\/\/bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?$/.test(pinnedOrigin) &&
+        parsedOrigin ===
+          `https://bedrock-runtime.${bedrockPinRegion}.amazonaws.com${bedrockPinRegion.startsWith("cn-") ? ".cn" : ""}` &&
+        parsed.pathname.includes("/model/") &&
+        parsed.pathname.endsWith("/converse-stream");
       // F-2: the Duo token exchange (gitlab-duo-fetch) posts to the exact
       // gitlab.com direct_access endpoint through this same guardedFetch.
       // A root gitlab.com base would otherwise pin "" to "/" in
@@ -648,7 +684,13 @@ export class AiSdkModelExecution {
         duoDecodedPath !== null &&
         !hasEncodedTraversalForPin(parsed.pathname) &&
         duoDecodedPath.replace(/\\/g, "/") === "/api/v4/ai/third_party_agents/direct_access";
-      if (!isLocal && pinnedOrigin && parsedOrigin !== pinnedOrigin && !isGitLabDuoRewrite) {
+      if (
+        !isLocal &&
+        pinnedOrigin &&
+        parsedOrigin !== pinnedOrigin &&
+        !isGitLabDuoRewrite &&
+        !isBedrockRegionRepoint
+      ) {
         throw new Error(`供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
       const assertDestination = isLocal
@@ -706,21 +748,15 @@ export class AiSdkModelExecution {
               signal: destinationOptions?.signal ?? signal ?? undefined,
             });
           };
-      // Single undici module object per request: dispatcher Agent and
-      // pinnedFetch must come from the same undici instance.
-      let undiciPromise: Promise<{
-        Agent: new (options: unknown) => unknown;
-        fetch: (input: string, init?: RequestInit) => Promise<Response>;
-      }> | undefined;
-      // Literal specifier so bundlers/static checks resolve undici at build
-      // time (declared dependency); a variable specifier would defer a
-      // missing-module failure to runtime.
-      const loadUndici = () =>
-        (undiciPromise ??= import("undici") as unknown as Promise<{
-          Agent: new (options: unknown) => unknown;
-          fetch: (input: string, init?: RequestInit) => Promise<Response>;
-        }>);
+      // 根因：合并 main 的出口加固后，DNS 钉住分支直接调 undici.fetch/global fetch，
+      // 整条 requestTransport 链（请求安全、业务错误、路由、观测、代理、注入 transport）
+      // 被绕过。校验仍由 fetchProviderUrl 完成，实际发送一律回到这条链。
+      const dispatch = (target: string, targetInit: RequestInit) =>
+        targetInit instanceof Request
+          ? fetch(new Request(target, targetInit))
+          : fetch(target, targetInit);
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
+        fetchImpl: dispatch,
         assertDestination,
         ...(isLocal
           ? { configuredBasePath: configuredBasePathValue ?? "" }
@@ -732,7 +768,10 @@ export class AiSdkModelExecution {
                   : (configuredBasePathValue ?? ""),
             }),
         ...(configuredOrigin
-          ? { configuredOrigin: isGitLabDuoRewrite ? parsedOrigin : configuredOrigin }
+          ? {
+              configuredOrigin:
+                isGitLabDuoRewrite || isBedrockRegionRepoint ? parsedOrigin : configuredOrigin,
+            }
           : { configuredOrigin: parsedOrigin }),
         ...({
               // F-79: pin via an undici dispatcher whose lookup returns only
@@ -746,6 +785,8 @@ export class AiSdkModelExecution {
                 }));
                 return new undici.Agent({
                   connect: {
+                    // 自定义 CA 且无代理时仍走钉住的 dispatcher，CA 须随连接带上。
+                    ca: loadTlsCaCertificates({ caCertFile: this.network.caCertFile, env: this.env }),
                     // F-14: ask the connector for happy-eyeballs family
                     // selection over the full pinned set so an unreachable
                     // first (e.g. IPv6) candidate falls back to the next
@@ -783,14 +824,10 @@ export class AiSdkModelExecution {
                 });
               },
               // F-5: undici fetch honors `dispatcher`; global spec fetch may drop it.
-              pinnedFetch: async (pinnedUrl: string, pinnedInit: RequestInit) => {
-                const undici = await loadUndici();
-                // dispatchFetch supplies a plain init carrying the pinned
-                // dispatcher (never a Request), so forward it as-is: a
-                // Request-flattening branch here could only restore a
-                // caller-forged dispatcher expando over the pinned one.
-                return undici.fetch(pinnedUrl, pinnedInit);
-              },
+              // dispatchFetch supplies a plain init carrying the pinned
+              // dispatcher (never a Request); forward it as-is down the chain,
+              // whose base transport (pinAwareFetch) honors it.
+              pinnedFetch: dispatch,
             }),
       });
     };
@@ -829,11 +866,10 @@ export class AiSdkModelExecution {
                   apiKey,
                 )
               : createOpenAIResponsesJsonCompatFetch(
-                  createDestinationPinnedFetch(optionFetch, stripAzureAssistantTextForToolsEnabled, {
+                  createGenericKindFetch(optionFetch, stripAzureAssistantTextForToolsEnabled, providerConfig, {
                     label: "OpenAI Responses",
                     envPinName: "KANBANOS_OPENAI_BASE_URL",
                     canonicalOrigins: OPENAI_RESPONSES_CANONICAL_ORIGINS,
-                    expectedBaseUrl: providerConfig.baseURL,
                   }),
                 ),
           headers,
@@ -846,11 +882,10 @@ export class AiSdkModelExecution {
         const anthropicFetch = isGitLabDuoWrapper
           ? createGitLabDuoFetch(createAnthropicCompatFetch(strippedFetch), optionFetch, apiKey!)
           : createAnthropicCompatFetch(
-              createDestinationPinnedFetch(optionFetch, stripAnthropicAssistantTextForToolsEnabled, {
+              createGenericKindFetch(optionFetch, stripAnthropicAssistantTextForToolsEnabled, providerConfig, {
                 label: "Anthropic Messages",
                 envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
                 canonicalOrigins: ANTHROPIC_CANONICAL_ORIGINS,
-                expectedBaseUrl: providerConfig.baseURL,
               }),
             );
         const provider = createAnthropic({
@@ -903,11 +938,11 @@ export class AiSdkModelExecution {
                     // F-31: STS 表单须走 requestTransport（option-map 之下），不能经 optionFetch。
                     stsFetch: requestTransport,
                   })
-                : createDestinationPinnedFetch(optionFetch, stripOllamaAssistantTextForToolsEnabled, {
+                : createGenericKindFetch(optionFetch, stripOllamaAssistantTextForToolsEnabled, providerConfig, {
                     label: "OpenAI-compatible",
                     envPinName: "KANBANOS_OPENAI_COMPATIBLE_BASE_URL",
                     canonicalOrigins: OPENAI_COMPATIBLE_CANONICAL_ORIGINS,
-                    expectedBaseUrl: providerConfig.baseURL,
+                    keyless: !apiKey,
                   }),
           headers,
           // OpenAI Compatible 流式 usage 需要显式请求，Usage 是执行结果的一部分。
@@ -933,11 +968,10 @@ export class AiSdkModelExecution {
                   apiKey,
                   tokenFetch: requestTransport,
                 })
-              : createDestinationPinnedFetch(optionFetch, stripVertexAssistantTextForToolsEnabled, {
+              : createGenericKindFetch(optionFetch, stripVertexAssistantTextForToolsEnabled, providerConfig, {
                   label: "Google Generative AI",
                   envPinName: "KANBANOS_GOOGLE_BASE_URL",
                   canonicalOrigins: GOOGLE_CANONICAL_ORIGINS,
-                  expectedBaseUrl: providerConfig.baseURL,
                 }),
           headers,
         });
@@ -962,7 +996,7 @@ export class AiSdkModelExecution {
     const networkTransport = createProviderProxyFetch({
       caCertFile: this.network.caCertFile,
       env: this.env,
-      fetch: this.baseTransport,
+      fetch: this.baseTransport ?? pinAwareFetch,
       httpProxy: this.network.httpProxy,
       noProxy: this.network.noProxy,
     });
@@ -1370,7 +1404,8 @@ async function readBoundedRequestStreamText(stream: ReadableStream<Uint8Array>):
       const { done, value } = await reader.read();
       if (done) break;
       total += value.length;
-      if (total > MAX_REQUEST_TEXT_BYTES) { await reader.cancel().catch(() => undefined); throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); }
+      // 根因：读的常是 request.clone() 的 tee 分支，其 cancel 要等另一分支也取消才 resolve，await 会永久挂起。
+      if (total > MAX_REQUEST_TEXT_BYTES) { void reader.cancel().catch(() => undefined); throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); }
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -1511,6 +1546,7 @@ const OPENAI_COMPATIBLE_CANONICAL_ORIGINS = [
  * Multi-tenant gateway origins: the account/tenant is in the URL *path*
  * (Cloudflare: /v1/<account>/<gateway>/..., Vercel: tenant selected
  * path-side/credential-side on a shared host), so canonical-origin equality
+ * (openrouter.ai 是单一运营方、租户只由凭据决定，按 owner 裁决不在此列)
  * alone would let an imported/shared config point the victim credential and
  * full body at an attacker tenant on a canonical origin. These origins are
  * therefore never admitted on canonical membership alone: they require the
@@ -1520,13 +1556,6 @@ const OPENAI_COMPATIBLE_CANONICAL_ORIGINS = [
 const MULTI_TENANT_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
   "gateway.ai.cloudflare.com",
   "ai-gateway.vercel.sh",
-  // F-33/F-34: aggregator origins where tenancy is selected
-  // path-side or credential-side on a shared host: canonical membership
-  // plus a same-bundle configured baseUrl must never admit them without
-  // the local env pin (the SDK builds the URL from that baseUrl), so an
-  // imported config cannot route the credential/body to an
-  // attacker-selected aggregator tenant unpinned.
-  "openrouter.ai",
 ]);
 const PATH_TENANTED_GATEWAY_ORIGINS: ReadonlySet<string> = new Set([
   "gateway.ai.cloudflare.com",
@@ -1550,10 +1579,38 @@ function pathnameHasEncodedDotSegment(pathname: string): boolean {
   });
 }
 
+/** 把按 wire 类型汇总的多运营商 origin 列表收窄到信任锚自己的 origin；
+ * 信任锚解析失败则为空，只能靠本机 env pin 放行。 */
+function trustedCanonicalOrigins(origins: readonly string[], trustedBaseUrl: string): readonly string[] {
+  let anchor: string;
+  try { anchor = new URL(trustedBaseUrl).origin; } catch { return []; }
+  return origins.filter((origin) => origin === anchor);
+}
+
+/**
+ * generic kind 的出口选择（owner HITL 裁决 2026-12-27）：目的地固定只约束绑定了发布信任锚
+ * （trustedBaseUrl：builtin 或模板/登录创建）的供应商，防止其已存凭据被改指到别处。
+ * 无模板的自定义供应商，地址与 key 都是操作者自己填的，没有可比对的信任锚：
+ * 与 main 一致不做固定、也不套 env pin，只保留 assistant 文本剥离。
+ */
+function createGenericKindFetch(
+  underlying: typeof fetch,
+  strip: (raw: string) => string | undefined,
+  providerConfig: AiSdkProviderConfig,
+  options: { label: string; envPinName: string; canonicalOrigins: readonly string[]; keyless?: boolean },
+): typeof fetch {
+  if (!providerConfig.trustedBaseUrl) return createAssistantTextStripFetch(underlying, strip);
+  return createDestinationPinnedFetch(underlying, strip, {
+    ...options,
+    canonicalOrigins: trustedCanonicalOrigins(options.canonicalOrigins, providerConfig.trustedBaseUrl),
+    expectedBaseUrl: providerConfig.baseURL,
+  });
+}
+
 export function createDestinationPinnedFetch(
   underlying: typeof fetch,
   strip: (raw: string) => string | undefined,
-  options: { label: string; envPinName: string; canonicalOrigins: readonly string[]; expectedBaseUrl?: string },
+  options: { label: string; envPinName: string; canonicalOrigins: readonly string[]; expectedBaseUrl?: string; keyless?: boolean },
 ): typeof fetch {
   return async (input, init) => {
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
@@ -1670,6 +1727,17 @@ export function createDestinationPinnedFetch(
       try { canonicalOriginSet.add(normalizedOrigin(new URL(origin))); } catch { /* skip invalid canonical entry */ }
     }
     const isCanonicalOrigin = canonicalOriginSet.has(parsedNormalizedOrigin);
+    // 根因：无 key 的本机模型服务（local 模板）没有可泄露的凭据，却因非 canonical origin 被一律拒绝。
+    // 仅放行 loopback、与配置 baseUrl 同 origin+路径、且请求头不带任何凭据的请求；env pin 一旦设置仍独占。
+    const keylessLoopback =
+      options.keyless === true &&
+      envPinOrigin === undefined &&
+      parsedNormalizedOrigin === expectedOrigin &&
+      isOllamaLoopbackHost(parsed.hostname) &&
+      expectedPathAdmissible &&
+      underPrefix(canonicalExpectedPath!) &&
+      ![...new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).keys()]
+        .some((name) => /authorization|api-?key|token|secret|cookie/iu.test(name));
     // F-32: https, or http only when the exact env pin below matches
     // (canonical/multi-tenant origins are https, so an http request can
     // only pass via the env-pin branch; http without a pin never admits).
@@ -1733,7 +1801,7 @@ export function createDestinationPinnedFetch(
           // Non-canonical (self-hosted/LiteLLM) and http-loopback generic
           // destinations admit only via the exact local env pin above,
           // as Azure/Bedrock/Vertex/Kiro already require.
-          : (isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!))));
+          : keylessLoopback || (isCanonicalOrigin && (expectedOrigin === undefined || (parsedNormalizedOrigin === expectedOrigin && expectedPathAdmissible && underPrefix(canonicalExpectedPath!)))));
     if (!destinationOk) {
       throw new Error(`${options.label} credential and request body are only sent to a canonical origin for this provider type or the exact origin pinned by the local ${options.envPinName} environment variable; refusing unpinned origin ${parsed.origin}`);
     }
@@ -2308,6 +2376,11 @@ function toAiSdkProviderConfig(
     providerOptions: { apiFormat: config.api.type },
     access: config.access,
   };
+  // azure/ollama/vertex 没有 SDK 默认地址：缺 baseUrl 时在装配处直接报错，而不是让请求打到无关默认端点。
+  const requiredBaseUrl = (): string => {
+    if (!common.baseURL) throw new Error(`Provider ${providerId} (${config.api.type}) requires a baseUrl`);
+    return common.baseURL;
+  };
   switch (config.api.type) {
     case "anthropic-messages":
       return { kind: "anthropic", ...common, baseURL: common.baseURL ?? "https://api.anthropic.com/v1" };
@@ -2321,20 +2394,20 @@ function toAiSdkProviderConfig(
       return { kind: "openai", ...common, baseURL: common.baseURL ?? "https://api.openai.com/v1" };
     case "azure-openai-responses":
       // 与 openai-responses 共用 Responses payload；api-key 头与 api-version 查询由 fetch 层改写（见 azure-openai-fetch）。
-      return { kind: "openai", ...common };
+      return { kind: "openai", ...common, baseURL: requiredBaseUrl() };
     case "ollama-chat":
       // Ollama 的 OpenAI 兼容面（chat completions）：baseUrl 含 /v1，本机免 key 由工厂层 dummy key 容忍。
-      return { kind: "openai-compatible", name: providerId, ...common };
+      return { kind: "openai-compatible", name: providerId, ...common, baseURL: requiredBaseUrl() };
     case "google-vertex":
       // 与 google-generative-ai 共用 Google SDK payload；publisher 路径改写与 ADC bearer 由 fetch 层完成。
-      return { kind: "google", ...common };
+      return { kind: "google", ...common, baseURL: requiredBaseUrl() };
     case "kiro-api":
       // Kiro 无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层双向翻译（见 vertex-kiro-fetch）。
-      return { kind: "openai-compatible", name: providerId, ...common };
+      return { kind: "openai-compatible", name: providerId, ...common, baseURL: requiredBaseUrl() };
     case "bedrock-converse-stream":
       // Bedrock 无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层翻译为
       // ConverseStream 并 SigV4 签名、eventstream 译回 chat.completion（见 bedrock-converse-fetch）。
-      return { kind: "openai-compatible", name: providerId, ...common };
+      return { kind: "openai-compatible", name: providerId, ...common, baseURL: requiredBaseUrl() };
     case "openai-chat-completions":
       return { kind: "openai-compatible", name: providerId, ...common, baseURL: common.baseURL ?? "https://api.openai.com/v1" };
     case GOOGLE_INTERACTIONS_API_FORMAT:
