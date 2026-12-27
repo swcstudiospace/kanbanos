@@ -595,7 +595,7 @@ export function resolveEffectiveMcpConfiguration(input: {
           // single-element tuple to the client.
           if (Array.isArray(item) && item.length >= 2 && typeof item[0] === "string" && Array.isArray(r.value) && r.value.length < item.length) { changed = true; lost = true; continue; }
           // headers/env pair whose value leaf was scrubbed: drop the pair.
-          if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && ((("name" in (item as Record<string, unknown>)) || ("key" in (item as Record<string, unknown>))) && (("value" in (item as Record<string, unknown>)) || ("val" in (item as Record<string, unknown>)))) || (r.lost && r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))))) { changed = true; lost = true; continue; }
+          if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && ((("name" in (item as Record<string, unknown>)) || ("key" in (item as Record<string, unknown>))) && (("value" in (item as Record<string, unknown>)) || ("val" in (item as Record<string, unknown>)))) || (r.lost && r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>)))) { changed = true; lost = true; continue; }
           out.push(r.value);
           changed ||= r.changed;
           lost ||= r.lost;
