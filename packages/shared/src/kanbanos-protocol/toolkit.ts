@@ -129,16 +129,38 @@ export const kanbanosSwarmRosterEntrySchema = z
   .strict();
 export type KanbanOSSwarmRosterEntry = z.infer<typeof kanbanosSwarmRosterEntrySchema>;
 
+const SWARM_DOWN_REASONS = [
+  "already-running",
+  "bearer_rejected",
+  "runtime-exit",
+  "not-bundled",
+  "preflight-failed",
+] as const;
+const SWARM_STOPPED_REASONS = ["drained", "drain-timeout", "cancelled"] as const;
+
 export const kanbanosSwarmHealthSchema = z
   .object({
-    status: z.enum(["down", "starting", "ok", "port-collision", "draining"]),
-    /** Phoenix 回环端口（127.0.0.1）；未监听时缺席。 */
+    status: z.enum(["down", "starting", "ok", "port-collision", "draining", "stopped"]),
+    /** 仅 `down`/`stopped` 携带；首次启动之前的 `down` 没有原因。 */
+    reason: z.enum([...SWARM_DOWN_REASONS, ...SWARM_STOPPED_REASONS]).optional(),
+    /** Phoenix 回环端口（127.0.0.1）；未分配端口时缺席。 */
     port: z.number().int().min(1).max(65535).optional(),
+    /** 监督 episode 计数；消费方丢弃比已应用值更旧的消息。 */
+    generation: z.number().int().nonnegative(),
     roster: z.array(kanbanosSwarmRosterEntrySchema),
     /** 名册中被隔离的畸形条目（id 或原因），不会让整个名册失败。 */
     quarantined: z.array(z.object({ id: z.string(), reason: nonEmptyString }).strict()),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ status, reason }) => {
+      if (status === "stopped")
+        return (SWARM_STOPPED_REASONS as readonly string[]).includes(reason ?? "");
+      if (reason === undefined) return true;
+      return status === "down" && (SWARM_DOWN_REASONS as readonly string[]).includes(reason);
+    },
+    { message: "swarm health reason does not match status", path: ["reason"] },
+  );
 export type KanbanOSSwarmHealth = z.infer<typeof kanbanosSwarmHealthSchema>;
 
 // ── Substrate 会话接入与 Live Session Steering ──
