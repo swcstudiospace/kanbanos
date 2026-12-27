@@ -33,6 +33,7 @@ import {
   type KanbanOSProviderValidateParams,
   type KanbanOSProviderValidateResult,
   type KanbanOSSubstrateAttachStatus,
+  type KanbanOSSwarmHealth,
   type KanbanOSMuseBridgeConnectParams,
   type KanbanOSMuseBridgeConnectResult,
   type KanbanOSMuseBridgeStatus,
@@ -193,6 +194,11 @@ export interface KanbanOSProtocolToolkitPort {
   toggle(id: ConnectorId, enabled: boolean, source: string): Promise<ConnectorSnapshot | undefined>;
 }
 
+export interface KanbanOSProtocolSwarmPort {
+  /** `swarm/health`：supervisor 状态与名册的投影，不含 bearer。 */
+  health(): Promise<KanbanOSSwarmHealth>;
+}
+
 export interface KanbanOSProtocolProviderLoginPort {
   /** 登录目录：每个需要登录的 live provider 及其 auth kind 与当前可执行性。 */
   catalog(): Promise<KanbanOSProviderLoginCatalogResult>;
@@ -208,6 +214,8 @@ export interface KanbanOSProtocolSubstratePort {
    * 缺省返回注册表中的全部会话。同步本地读，不发起网络请求。
    */
   attachStatus(sessionId?: string): readonly KanbanOSSubstrateAttachStatus[];
+  /** 是否持有任何 Substrate 凭据；toolkit 快照据此报 `credentials-missing`。 */
+  hasCredential?(): boolean;
   /**
    * `substrate/steeringPause`：未知会话抛注册表的 typed unknown-session 错误，
    * handler 将其映射为协议错误且不新建任何状态。
@@ -247,6 +255,8 @@ export interface KanbanOSProtocolMuseBridgePort {
 export interface KanbanOSProtocolAgentServerContext {
   /** See KanbanOSProtocolAgentDependencies.toolkit. */
   toolkit?: KanbanOSProtocolToolkitPort;
+  /** See KanbanOSProtocolAgentDependencies.swarm. */
+  swarm?: KanbanOSProtocolSwarmPort;
   /** See KanbanOSProtocolAgentDependencies.providerLogin. */
   providerLogin?: KanbanOSProtocolProviderLoginPort;
   /** See KanbanOSProtocolAgentDependencies.museBridge. */

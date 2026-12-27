@@ -129,6 +129,7 @@ import type { BashTimeoutPolicy } from "../tool/bash-timeout-policy.js";
 import type { PresentationSurface } from "../context/types.js";
 import type { WorkspaceHookRuntimeAdmissionPort } from "../hooks/workspace-hook-runtime-admission.js";
 import type { HookRegistration } from "../hooks/types.js";
+import type { ToolEntry } from "../tool/types.js";
 
 // -----------------------------------------------
 // Agent Runtime
@@ -409,6 +410,8 @@ export interface AgentRuntimeDeps {
   permissionBroker?: PermissionBrokerPort;
   toolScheduler?: ToolScheduler;
   toolRegistry?: ToolRegistry;
+  /** 宿主提供的会话工具（如 swarm_*）；与内置工具受同一 allow/deny 名单，并传给子代理。 */
+  hostTools?: readonly ToolEntry[];
   toolExecutor?: ToolExecutor;
   hookRunner?: HookRunner;
   workspaceHookAdmission?: WorkspaceHookRuntimeAdmissionPort;

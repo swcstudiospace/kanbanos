@@ -1,10 +1,20 @@
 // 五个内置工具的状态快照与开关（specs/five-tools-boot-runtime.md）。
 // 工具 id 就是内置 connector id，状态唯一来源是 ConnectorBootHandle 的快照；这里只做映射与严格校验，
 // 不持有状态、不持久化（持久化归 Host 偏好，Host 启动时用 toolkit/toggle 重放）。
-import { isProvablyLiveSubstrateMcpEntry, SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
+import {
+  isProvablyLiveSubstrateMcpEntry,
+  SubstrateUnknownSessionError,
+  toolkitEntriesFromSnapshot,
+  type ConnectorId,
+  type ConnectorSnapshot,
+  type ToolkitToolEntry,
+} from "@kanbanos/connectors";
 import { entryUrls, isSubstrateBearerEntry, urlTargets7410, urlTargetsLoopback7410 } from "@kanbanos/shared/substrate-mcp-entry";
 import {
+  kanbanosProtocolEmptyResultSchema,
   kanbanosProtocolErrorCodes,
+  kanbanosSwarmHealthSchema,
+  type KanbanOSSwarmHealth,
   kanbanosSteeringPauseParamsSchema,
   kanbanosSteeringPauseResultSchema,
   kanbanosSteeringReceiveResultSchema,
@@ -36,9 +46,42 @@ export async function getToolkitSnapshot(
   const now = new Date();
   const snapshot = await context.toolkit?.snapshot();
   return kanbanosToolkitSnapshotSchema.parse({
-    tools: toolkitEntriesFromSnapshot(snapshot, now),
+    tools: toolkitEntries(context, snapshot, now),
     generatedAt: now.toISOString(),
   });
+}
+
+/**
+ * 根因：connector 探测只看检出与运行时，Substrate 没有任何凭据时快照仍报 `ready`，
+ * 用户看不出会话根本接不上。可用但无凭据 → `unavailable(credentials-missing)`。
+ */
+function toolkitEntries(
+  context: KanbanOSProtocolAgentServerContext,
+  snapshot: ConnectorSnapshot | undefined,
+  now: Date,
+): Record<ConnectorId, ToolkitToolEntry> {
+  const entries = toolkitEntriesFromSnapshot(snapshot, now);
+  if (entries.substrate.status.state !== "ready" || context.substrate?.hasCredential?.() !== false) {
+    return entries;
+  }
+  return {
+    ...entries,
+    substrate: {
+      ...entries.substrate,
+      status: { state: "unavailable", reason: "credentials-missing" },
+    },
+  };
+}
+
+/** `swarm/health`：没有 swarm 端口（嵌入/测试装配）时如实报 `down` 和空名册。 */
+export async function getSwarmHealth(
+  context: KanbanOSProtocolAgentServerContext,
+  rawParams: unknown,
+): Promise<KanbanOSSwarmHealth> {
+  parseParams(kanbanosProtocolEmptyResultSchema, rawParams);
+  return kanbanosSwarmHealthSchema.parse(
+    (await context.swarm?.health()) ?? { status: "down", roster: [], quarantined: [] },
+  );
 }
 
 /**
@@ -286,7 +329,7 @@ export async function toggleToolkitTool(
 ): Promise<KanbanOSToolkitToggleResult> {
   const params = parseParams(kanbanosToolkitToggleParamsSchema, rawParams);
   const snapshot = await context.toolkit?.toggle(params.tool, params.enabled, params.source);
-  const entry = toolkitEntriesFromSnapshot(snapshot, new Date())[params.tool];
+  const entry = toolkitEntries(context, snapshot, new Date())[params.tool];
   context.logger?.info("Toolkit tool toggled", {
     enabled: params.enabled,
     event: "kanbanos_protocol.toolkit.toggle",

@@ -11,6 +11,7 @@ import {
 import type { HookRunner, SessionId, ToolExecutor, TraceContext } from "../deps.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import type { AgentRuntimeDeps } from "../types.js";
+import { createToolRuleNameSet } from "../../tool/tool-visibility.js";
 import { resolveRuntimeEmbeddedSearchEnabled } from "../methods/embedded-search-branch.js";
 import { getSessionShellSelectionFromConfig } from "../methods/session-shell-environment.js";
 import { createRuntimeSessionModePort } from "../session-mode-port.js";
@@ -105,6 +106,19 @@ function registerRuntimeBuiltInTools(runtime: AgentRuntimeInternal, deps: AgentR
     // 里与 turn 级名单合并，见 tool-allowlist.ts 的根因注释。
     disallowedTools: resolveRuntimeDisallowedTools(runtime.config),
   });
+  registerHostTools(runtime, deps);
+}
+
+/** 宿主工具与内置工具走同一 allow/deny 名单，子代理的工具面限制对它们同样成立。 */
+function registerHostTools(runtime: AgentRuntimeInternal, deps: AgentRuntimeDeps): void {
+  if (!deps.hostTools?.length) return;
+  const allowed = resolveBuiltInToolAllowlist(runtime.config);
+  const disallowed = createToolRuleNameSet(resolveRuntimeDisallowedTools(runtime.config));
+  for (const entry of deps.hostTools) {
+    const { name } = entry.metadata;
+    if ((allowed && !allowed.includes(name)) || disallowed?.has(name)) continue;
+    runtime.registry.register(entry);
+  }
 }
 
 function createRuntimeHookRunner(

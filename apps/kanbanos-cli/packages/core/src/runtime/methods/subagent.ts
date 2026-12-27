@@ -440,6 +440,7 @@ export function createDefaultSubagentPort(
             // 会话内授权都不生效。所有子会话（含 Explore）都继承父会话的权限服务。
             permissionService: this.permissionService,
             toolScheduler: deps.toolScheduler ?? defaultScheduler,
+            hostTools: deps.hostTools,
             executionPort: deps.executionPort,
             fileSystemPort: deps.fileSystemPort,
             // Explore 子运行时会暴露 WebFetch，但之前没有继承主 runtime 的
