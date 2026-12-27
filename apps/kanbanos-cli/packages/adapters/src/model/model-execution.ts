@@ -29,7 +29,11 @@ import {
   type RegistryProviderConfig,
 } from "@kanbanos/provider";
 import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
-import { getBlockedHostnameReason } from "../http/public-egress-policy.js";
+import {
+  assertPublicEgressDestination,
+  defaultPublicDnsLookup,
+  getBlockedHostnameReason,
+} from "../http/public-egress-policy.js";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
@@ -37,7 +41,10 @@ import { createModelRequestSecurityState } from "./request-security-edition/inde
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
 import { createModelOptionMapFetch, type RawRequestBodyCapture } from "./model-option-map-fetch.js";
-import { createNetworkProxyFetch } from "../network/proxy-fetch.js";
+import {
+  createNetworkProxyFetch,
+  registerPinnedDispatcherAddresses,
+} from "../network/proxy-fetch.js";
 import { loadTlsCaCertificates } from "../network/http-config.js";
 import {
   createProviderEndpointRoutingFetch,
@@ -366,12 +373,76 @@ export class AiSdkModelExecution {
       this.logger,
       providerId,
     );
+    // F-79: pin via an undici dispatcher whose lookup returns only
+    // the validated addresses, keeping the original hostname for
+    // TLS SNI/certificate verification and virtual-host routing.
+    const createPinnedDispatcher = async (
+      _target: URL,
+      addresses: readonly { address: string; family: number }[],
+    ) => {
+      const undici = await loadUndici();
+      const pinned = addresses.map((entry) => ({
+        address: entry.address,
+        family: entry.family,
+      }));
+      const dispatcher = new undici.Agent({
+        connect: {
+          // 自定义 CA 且无代理时仍走钉住的 dispatcher，CA 须随连接带上。
+          // 未配置 CA 时 loadTlsCaCertificates 返回 undefined（不是 []），沿用默认根证书。
+          ca: loadTlsCaCertificates({ caCertFile: this.network.caCertFile, env: this.env }),
+          // F-14: ask the connector for happy-eyeballs family
+          // selection over the full pinned set so an unreachable
+          // first (e.g. IPv6) candidate falls back to the next
+          // pinned address instead of a single-address timeout.
+          autoSelectFamily: true,
+          lookup: (
+            _hostname: string,
+            lookupOptions: { all?: boolean; family?: number; hints?: number },
+            callback: (...args: unknown[]) => void,
+          ) => {
+            // Round-2 F-3: honor the requested family — a
+            // dual-stack pinned set must not hand an IPv4
+            // address to an IPv6-constrained lookup (or vice
+            // versa). `hints` alone is not a family constraint.
+            // F-7: numeric family overload (lookup(host, 4, cb)).
+            const numericFamily = lookupOptions as unknown;
+            const wantedFamily =
+              numericFamily === 4 || numericFamily === 6
+                ? numericFamily
+                : lookupOptions?.family === 4 || lookupOptions?.family === 6
+                  ? lookupOptions.family
+                  : undefined;
+            const candidates = wantedFamily
+              ? pinned.filter((entry) => entry.family === wantedFamily)
+              : pinned;
+            const firstPinned = candidates[0];
+            if (!firstPinned) {
+              callback(new Error("供应商请求 DNS 未钉住校验地址"));
+              return;
+            }
+            if (lookupOptions?.all) callback(null, candidates);
+            else callback(null, firstPinned.address, firstPinned.family);
+          },
+        },
+      });
+      // 配置代理时由代理建连，登记校验地址后代理路径才能连到同一钉住地址（见 proxy-fetch）。
+      registerPinnedDispatcherAddresses(dispatcher as object, pinned);
+      return dispatcher;
+    };
     // ID 属于当前 attempt，不能放入按 Provider 缓存的 transport，避免切换账号后串用。
     const providerTransport = this.endpointRoutingPort
       ? createProviderEndpointRoutingFetch({
           fetch: networkTransport,
           routingPort: this.endpointRoutingPort,
           apiKeyId,
+          // 跨 host 改路由的新目标只对原 URL 校验过：按公网出口策略重新校验并钉住新 host。
+          pinRoutedDestination: async (target, routedSignal) =>
+            createPinnedDispatcher(
+              target,
+              await assertPublicEgressDestination(target, defaultPublicDnsLookup(), {
+                signal: routedSignal,
+              }),
+            ),
         })
       : networkTransport;
     const requestTransport = this.requestSecurity.protectTransport({
@@ -761,56 +832,7 @@ export class AiSdkModelExecution {
           ? { configuredOrigin: isGitLabDuoRewrite ? parsedOrigin : configuredOrigin }
           : { configuredOrigin: parsedOrigin }),
         ...({
-              // F-79: pin via an undici dispatcher whose lookup returns only
-              // the validated addresses, keeping the original hostname for
-              // TLS SNI/certificate verification and virtual-host routing.
-              createPinnedDispatcher: async (_target: URL, addresses: readonly { address: string; family: number }[]) => {
-                const undici = await loadUndici();
-                const pinned = addresses.map((entry) => ({
-                  address: entry.address,
-                  family: entry.family,
-                }));
-                return new undici.Agent({
-                  connect: {
-                    // 自定义 CA 且无代理时仍走钉住的 dispatcher，CA 须随连接带上。
-                    // 未配置 CA 时 loadTlsCaCertificates 返回 undefined（不是 []），沿用默认根证书。
-                    ca: loadTlsCaCertificates({ caCertFile: this.network.caCertFile, env: this.env }),
-                    // F-14: ask the connector for happy-eyeballs family
-                    // selection over the full pinned set so an unreachable
-                    // first (e.g. IPv6) candidate falls back to the next
-                    // pinned address instead of a single-address timeout.
-                    autoSelectFamily: true,
-                    lookup: (
-                      _hostname: string,
-                      lookupOptions: { all?: boolean; family?: number; hints?: number },
-                      callback: (...args: unknown[]) => void,
-                    ) => {
-                      // Round-2 F-3: honor the requested family — a
-                      // dual-stack pinned set must not hand an IPv4
-                      // address to an IPv6-constrained lookup (or vice
-                      // versa). `hints` alone is not a family constraint.
-                      // F-7: numeric family overload (lookup(host, 4, cb)).
-                      const numericFamily = lookupOptions as unknown;
-                      const wantedFamily =
-                        numericFamily === 4 || numericFamily === 6
-                          ? numericFamily
-                          : lookupOptions?.family === 4 || lookupOptions?.family === 6
-                            ? lookupOptions.family
-                            : undefined;
-                      const candidates = wantedFamily
-                        ? pinned.filter((entry) => entry.family === wantedFamily)
-                        : pinned;
-                      const firstPinned = candidates[0];
-                      if (!firstPinned) {
-                        callback(new Error("供应商请求 DNS 未钉住校验地址"));
-                        return;
-                      }
-                      if (lookupOptions?.all) callback(null, candidates);
-                      else callback(null, firstPinned.address, firstPinned.family);
-                    },
-                  },
-                });
-              },
+              createPinnedDispatcher,
               // F-5: undici fetch honors `dispatcher`; global spec fetch may drop it.
               // dispatchFetch supplies a plain init carrying the pinned
               // dispatcher (never a Request); it goes through requestChainFetch

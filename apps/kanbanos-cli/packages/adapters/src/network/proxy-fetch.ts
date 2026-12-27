@@ -26,6 +26,22 @@ interface NormalizedFetchRequest {
   url: URL;
 }
 
+interface PinnedDispatcherAddress {
+  address: string;
+  family: number;
+}
+
+/** 钉住 dispatcher → 出口校验过的地址；经代理发送时据此连到校验地址，而不是交给代理重新解析 host。 */
+const pinnedDispatcherAddresses = new WeakMap<object, readonly PinnedDispatcherAddress[]>();
+
+/** 创建 DNS 钉住 dispatcher 的一方登记其校验地址，代理路径才能兑现同一钉住。 */
+export function registerPinnedDispatcherAddresses(
+  dispatcher: object,
+  addresses: readonly PinnedDispatcherAddress[],
+): void {
+  pinnedDispatcherAddresses.set(dispatcher, addresses);
+}
+
 export function createNetworkProxyFetch(options: NetworkProxyFetchOptions): NetworkFetch {
   const directFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   if (!hasNetworkFetchPolicy(options)) {
@@ -53,16 +69,22 @@ export function createNetworkProxyFetch(options: NetworkProxyFetchOptions): Netw
     const caCertFile = resolveTlsCaCertFile(options);
     // 带 DNS 钉住 dispatcher 的直连请求不能改走自建 Agent（会重新解析 DNS）；
     // 创建 dispatcher 的一方负责把自定义 CA 带进连接参数。
-    // 配置了代理时刻意丢弃钉住：目标 host 由代理解析并建连，本地钉住的地址约束不了代理出口；
-    // 请求仍按代理策略发出，不绕过代理直连。
-    const pinned = (init as { dispatcher?: unknown } | undefined)?.dispatcher !== undefined;
+    const dispatcher = (init as { dispatcher?: unknown } | undefined)?.dispatcher;
+    const pinned = dispatcher !== undefined;
     if (!proxyUrl && (pinned || !caCertFile)) {
       return directFetch(input, init);
     }
 
+    // 根因：此前配置代理时直接丢弃钉住，代理按域名重新解析并建连，出口校验与实际连接之间可被
+    // DNS rebinding 绕过。修复：经代理隧道连到出口校验过的地址（TLS SNI/证书仍用原 host），
+    // 兑现不了钉住时失败关闭，不退回未钉住的代理请求。
+    const pinnedAddress = pinned
+      ? resolveProxyPinnedAddress(dispatcher, requestUrl, proxyUrl)
+      : undefined;
     const request = await normalizeFetchRequest(input, init);
     return fetchWithAgent(request, {
       ca: caCertFile ? getTlsCaCertificates() : undefined,
+      pinnedAddress,
       proxyUrl,
     });
   };
@@ -70,6 +92,25 @@ export function createNetworkProxyFetch(options: NetworkProxyFetchOptions): Netw
 
 function hasNetworkFetchPolicy(options: NetworkProxyFetchOptions): boolean {
   return Boolean(options.caCertFile || options.env || options.httpProxy || options.noProxy);
+}
+
+function resolveProxyPinnedAddress(
+  dispatcher: unknown,
+  url: URL,
+  proxyUrl: string | undefined,
+): string {
+  const address =
+    typeof dispatcher === "object" && dispatcher !== null
+      ? pinnedDispatcherAddresses.get(dispatcher)?.[0]?.address
+      : undefined;
+  // http(s) 代理转发明文 http 请求时按 Host 头拼绝对 URI，由代理解析域名，无法连到钉住地址。
+  const proxyProtocol = proxyUrl ? new URL(proxyUrl).protocol : undefined;
+  const proxyResolvesHost =
+    url.protocol === "http:" && (proxyProtocol === "http:" || proxyProtocol === "https:");
+  if (!address || proxyResolvesHost) {
+    throw new Error(`代理无法兑现供应商请求 DNS 钉住: ${url.protocol}//${url.host}`);
+  }
+  return address;
 }
 
 function readFetchInputUrl(input: Parameters<NetworkFetch>[0]): URL | undefined {
@@ -113,7 +154,7 @@ async function normalizeFetchRequest(
 
 function fetchWithAgent(
   request: NormalizedFetchRequest,
-  options: { ca?: Buffer; proxyUrl?: string },
+  options: { ca?: Buffer; pinnedAddress?: string; proxyUrl?: string },
 ): Promise<Response> {
   const transport = request.url.protocol === "https:" ? https : http;
 
@@ -165,8 +206,13 @@ function fetchWithAgent(
     clientRequest = transport.request(
       {
         agent: createRequestAgent(request.url, { ...options, signal }),
-        headers: headersToOutgoing(request.headers),
-        hostname: request.url.hostname,
+        // 钉住时连接目标换成校验地址，Host 头与 TLS servername 保持原 host（虚拟主机与证书校验）。
+        headers: {
+          ...(options.pinnedAddress ? { host: request.url.host } : {}),
+          ...headersToOutgoing(request.headers),
+        },
+        hostname: options.pinnedAddress ?? request.url.hostname,
+        ...(options.pinnedAddress ? { servername: request.url.hostname } : {}),
         method: request.method,
         path: `${request.url.pathname}${request.url.search}`,
         port: request.url.port || undefined,
