@@ -364,6 +364,10 @@ export function createTestPorts(
         record("setSessionPinned", ctx, input, grant);
         return applied(input.requestId);
       },
+      async setSessionLinkedIssues(ctx, input, grant) {
+        record("setSessionLinkedIssues", ctx, input, grant);
+        return applied(input.requestId);
+      },
     },
     navigation: {
       async openSession(ctx, input, grant) {

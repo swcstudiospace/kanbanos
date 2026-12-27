@@ -45,7 +45,11 @@ import type {
 import { KANBANOS_AGENT_RUNTIME_UNAVAILABLE_CODE } from "./kanbanosAgent.js";
 import { formatTaskMetaModelSelectionFromSnapshot } from "./kanbanosConfigOptions.js";
 
-import { createTaskFacts, type TaskFactMutation } from "#src/task-facts/index.js";
+import {
+  createTaskFacts,
+  kickoffIssueLinks,
+  type TaskFactMutation,
+} from "#src/task-facts/index.js";
 import {
   assertV4CommandAckOk,
   createHostCommandEnvelope,
@@ -722,6 +726,9 @@ export function createKanbanOSTaskIndexSyncer(
       void mirrorSummary(target, next)
         .then((meta) => {
           if (meta) emitWorkspaceTaskListChanged(broadcastTargetFrom(target), meta, "task_created");
+          // 开工即回源一次读首条提示词做 Issue 关联，不等首轮结束。
+          if (meta && meta.linkedIssues === undefined && !isTerminalPhase(next.phase))
+            void resyncTaskIndexRowFromAgent(target, "task.admitted");
         })
         .catch((error) => logger.warn(undefined, "同步新会话事实失败", error));
       return;
@@ -1758,7 +1765,7 @@ export function createKanbanOSTaskIndexSyncer(
     // Bugfix: 同时把 snapshot.messages 里可见的聊天正文索引下去，
     // 让 TaskSearchDialog 正文搜索能命中；旧 sqlite 行下次到这里时自然回填。
     const searchableText = buildSearchableTextFromSnapshot(snapshot);
-    const persisted = await taskIndexRepo.updateTaskPresentation({
+    let persisted = await taskIndexRepo.updateTaskPresentation({
       ...target,
       presentation,
       searchableText,
@@ -1773,6 +1780,12 @@ export function createKanbanOSTaskIndexSyncer(
         updatedAt: snapshot.session.updatedAt,
         ...presentation,
       };
+    const linked = await linkFirstPromptIssues(snapshot, persisted);
+    if (linked) {
+      persisted = linked;
+      // linkedIssues 只在 meta_json：与手动关联一样广播 task_meta_changed 让各端重拉。
+      emitWorkspaceTaskListChanged(target, linked, "task_meta_changed");
+    }
     // 空草稿不是持久会话，不能提前制造列表行或任务变更广播。
     if (!hasUserVisibleContent(snapshot) || options.broadcastReason === null) return persisted;
     emitWorkspaceTaskListChanged(
@@ -1786,6 +1799,27 @@ export function createKanbanOSTaskIndexSyncer(
       options.unreadSignal ? { unreadSignal: options.unreadSignal } : undefined,
     );
     return persisted;
+  }
+
+  async function linkFirstPromptIssues(
+    snapshot: KanbanOSSessionStateSnapshot,
+    meta: KanbanOSTaskMeta,
+  ): Promise<KanbanOSTaskMeta | null> {
+    if (meta.linkedIssues !== undefined) return null;
+    const first = snapshot.messages.find(
+      (message) =>
+        message.info.role === "user" && !isKanbanOSModelOnlySyntheticUserMessage(message),
+    );
+    const linkedIssues = kickoffIssueLinks(
+      first?.parts.map((part) => (part.type === "text" ? part.text : "")).join("\n") ?? "",
+    );
+    if (linkedIssues.length === 0) return null;
+    return taskIndexRepo.linkKickoffIssues({
+      workspacePath: meta.workspacePath,
+      workspaceIdentity: meta.workspaceIdentity,
+      taskId: meta.taskId,
+      linkedIssues,
+    });
   }
 
   async function syncTaskModel(

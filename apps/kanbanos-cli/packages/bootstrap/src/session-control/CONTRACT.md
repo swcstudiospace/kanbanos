@@ -1,6 +1,6 @@
 # App 会话控制反向客户端
 
-`createAppSessionControlBinding` 在可信协议启动边界绑定根 session 和 workspace。它实现核心 `AppSessionControl`，只把十二个有限动作映射到 shared `appControlProtocol`，不在 CLI 建立 App runtime、产品队列或缓存。
+`createAppSessionControlBinding` 在可信协议启动边界绑定根 session 和 workspace。它实现核心 `AppSessionControl`，只把十三个有限动作映射到 shared `appControlProtocol`，不在 CLI 建立 App runtime、产品队列或缓存。
 
 ```text
 根工具 → shared 严格 RPC schema → existing requestClient → Host 连接校验 → App owner
