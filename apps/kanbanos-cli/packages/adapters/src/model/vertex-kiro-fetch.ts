@@ -1011,12 +1011,14 @@ export function createGoogleVertexFetch(
       throw new Error(`Google Vertex action :${match[2]} is not allowed; only generateContent/streamGenerateContent are sent with the ADC bearer`);
     }
     assertNoVertexDotSegment(match[1]!);
-    // F-36: read/refuse the body BEFORE resolving the ADC credential,
-    // destination project/location, or minting a token, so a malformed
-    // body cannot trigger credential parsing, destination resolution, an
-    // ADC file read, or a token exchange (network call with the ADC secret).
-    const rawBodyText = await readVertexRequestText(input, init);
+    // The credential shape decode is pure (no IO), so a missing/placeholder
+    // credential refuses before the body is buffered (like Azure/Bedrock).
     const adcCredential = resolveAdcCredential(options.apiKey);
+    // F-36: read/refuse the body BEFORE resolving the destination
+    // project/location or minting a token, so a malformed body cannot
+    // trigger destination resolution, an ADC file read, or a token
+    // exchange (network call with the ADC secret).
+    const rawBodyText = await readVertexRequestText(input, init);
     if (options.tokenFetch === undefined) {
       throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
     }

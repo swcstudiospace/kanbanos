@@ -852,6 +852,12 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect((error as Error).message).toMatch(/not an ADC/i);
     expect(tokenFetch).not.toHaveBeenCalled();
     expect(underlying).not.toHaveBeenCalled();
+    // A placeholder credential refuses before the request body is read.
+    const pull = vi.fn();
+    const unread = new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 });
+    const placeholderShim = createGoogleVertexFetch(underlying, { apiKey: "vertex-adc", tokenFetch });
+    await expect(placeholderShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: unread, duplex: "half" } as RequestInit)).rejects.toThrow(/credential is missing/);
+    expect(pull).not.toHaveBeenCalled();
     const slashSecret = "AIzaSecret/WithSlashValue123456";
     const slashShim = createGoogleVertexFetch(underlying, { apiKey: slashSecret, tokenFetch });
     const slashError = await slashShim("https://aiplatform.googleapis.com/v1/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}" }).catch((e: unknown) => e);
