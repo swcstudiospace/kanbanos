@@ -447,11 +447,11 @@ export async function createAppMcpConfigurationSource(input: {
       // F-8: never mutate the cached `effective` on memo hits — configured
       // entries were cloned once when the cache entry was created (below,
       // on miss only); mutating per read broke entry identity for holders.
-      // 契约中 trustedOfficialCuaServerNames 为可选：缺失时保持缺失（由消费方按契约处理），不伪造空列表掩盖上游缺字段；存在时才复制。
+      // 返回给消费方的 trustedOfficialCuaServerNames 始终是数组（上游缺失时为空列表），保持既有返回契约；同时复制一份，避免泄漏缓存引用。
       return {
         ...mcp,
         servers: handedOutServers,
-        ...(mcp.trustedOfficialCuaServerNames === undefined ? {} : { trustedOfficialCuaServerNames: [...mcp.trustedOfficialCuaServerNames] }),
+        trustedOfficialCuaServerNames: [...(mcp.trustedOfficialCuaServerNames ?? [])],
       };
     },
     // F-3: revision must also cover loader-owned servers/pluginServers (+enabled) — they can mutate/reload in place under the same loaded reference.
