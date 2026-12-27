@@ -73,6 +73,7 @@ import { createMuseBridgePortFromEnv } from "./muse-bridge-port.js";
 import {
   createLoginProviderOriginsFromEnv,
   createProviderLoginPortFromEnv,
+  createTemplateProbeTargetResolver,
   materializeLoginProvider,
 } from "./provider-login-port.js";
 import {
@@ -2241,6 +2242,7 @@ export async function runKanbanOSProtocolAgent(
       ...(providerConfigService === undefined
         ? {}
         : {
+            probeTarget: createTemplateProbeTargetResolver(providerConfigService),
             materialize: async (entry, accessToken, endpoint) => {
               const createdProviderIds = await materializeLoginProvider(providerConfigService, {
                 providerId: entry.id,

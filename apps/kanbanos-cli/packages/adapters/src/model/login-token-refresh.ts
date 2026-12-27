@@ -15,7 +15,7 @@ interface LoginRefreshSpec {
   readonly loginProviderId: string;
   /** 缺省时用登录落盘的 client_id。 */
   readonly clientId?: string;
-  /** 缺省仅限 xAI（OIDC discovery）：用登录落盘的 token_endpoint，且主机必须属于 x.ai。 */
+  /** 缺省仅限 xAI（OIDC discovery）：用登录落盘的 token_endpoint，且主机必须是 auth.x.ai。 */
   readonly tokenEndpoint?: (endpoint: string | undefined) => string;
   /** 模板也供用户手填 API key：只有静态 key 就是登录签发的 token 时才接管。 */
   readonly sharedTemplate?: boolean;
@@ -104,9 +104,8 @@ function xaiTokenEndpoint(endpoint: string | null | undefined): string | undefin
   try {
     const url = new URL(endpoint);
     const host = url.hostname.toLowerCase();
-    return url.protocol === "https:" && (host === "x.ai" || host.endsWith(".x.ai"))
-      ? endpoint
-      : undefined;
+    // 根因（PR #125 F-23）：任意 *.x.ai 子域都被接受；只认登录时 OIDC discovery 的主机。
+    return url.protocol === "https:" && host === "auth.x.ai" ? endpoint : undefined;
   } catch {
     return undefined;
   }
@@ -135,7 +134,10 @@ export async function resolveFreshLoginAccessToken(
   let stored = await deps.store.loadMany(keys);
   const accessKey = `${prefix}:access_token`;
   const refreshKey = `${prefix}:refresh_token`;
-  if (spec.sharedTemplate && deps.staticFallback !== stored[`${prefix}:login_access_token`]) {
+  // 根因（PR #125 F-19）：旧登录没有 login_access_token，闸门恒不相等，过期 token 被永远返回且
+  // 不提示重新登录。旧数据里 access_token 就是登录签发的 token（旧版对这些模板不做刷新）。
+  const loginIssued = stored[`${prefix}:login_access_token`] ?? stored[accessKey];
+  if (spec.sharedTemplate && deps.staticFallback !== loginIssued) {
     return deps.staticFallback;
   }
   if (stored[accessKey] && isFresh(stored, prefix, deps.now())) {
@@ -145,8 +147,9 @@ export async function resolveFreshLoginAccessToken(
   if (!refreshToken) {
     // 库内从未登录过（无 access 也无 refresh）时回退配置静态 key，不硬断；
     // 有条目但 refresh 缺失（真登录态损坏）仍走 undefined 重新登录。
+    // 根因（PR #125 F-21）：共享模板走到这里时静态 key 就是那枚过期的登录 token，不能回退给它。
     const hadEntry = stored[accessKey] !== null && stored[accessKey] !== undefined;
-    return hadEntry && !spec.sharedTemplate ? undefined : deps.staticFallback;
+    return hadEntry ? undefined : deps.staticFallback;
   }
   if (spec.loginProviderId === "snowflake" && !isSnowflakeEndpoint(stored[`${prefix}:endpoint`])) {
     return undefined;

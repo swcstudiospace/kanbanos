@@ -1,4 +1,5 @@
-import { request } from "node:http";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { boundedFetch } from "#auth/oauth/http";
 import { ProviderLoginEngine } from "#auth/provider-login";
@@ -884,6 +885,7 @@ describe("ProviderLoginEngine — openai-codex-profile", () => {
     tokenEndpoint: "https://auth.openai.com/oauth/token",
     scopes: ["openid", "offline_access"],
     redirectUri: "http://localhost:1455/auth/callback",
+    portFallback: true,
     afterExchange: "openai-codex-profile",
   };
   const build = (accessToken: string) => {
@@ -1275,5 +1277,66 @@ describe("boundedFetch", () => {
     await expect(
       boundedFetch(stalled, "https://idp.test/poll", { method: "GET" }, { timeoutMs: 20 }),
     ).rejects.toMatchObject({ code: "offline" });
+  });
+});
+
+async function occupyPort(): Promise<{ port: number; release: () => Promise<unknown> }> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    port: (server.address() as AddressInfo).port,
+    release: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+describe("ProviderLoginEngine — loopback redirect", () => {
+  const engineWithToken = () => {
+    const { fn } = fakeFetch(() => jsonResponse(200, tokenBody));
+    return new ProviderLoginEngine({ fetch: fn, now: Date.now });
+  };
+
+  it("binds the rule's localhost redirectUri so a GET completes the login", async () => {
+    const free = await occupyPort();
+    await free.release();
+    const engine = engineWithToken();
+    const redirectUri = `http://localhost:${free.port}/auth/callback`;
+    const begin = await engine.begin({ ...loopbackFlow, redirectUri });
+    const authorize = new URL(begin.verificationUri);
+    expect(authorize.searchParams.get("redirect_uri")).toBe(redirectUri);
+    const state = authorize.searchParams.get("state");
+    const reply = await httpGet(
+      `http://127.0.0.1:${free.port}/auth/callback?code=c-1&state=${state}`,
+    );
+    expect(reply.status).toBe(200);
+    await expect(engine.poll({ loginId: begin.loginId })).resolves.toMatchObject({
+      status: "complete",
+    });
+  });
+
+  it("uses the registered fallback port, then an ephemeral one, when the fixed port is busy", async () => {
+    const busy = await occupyPort();
+    const spare = await occupyPort();
+    await spare.release();
+    const engine = engineWithToken();
+    try {
+      const redirectOf = async (extra: Partial<ProviderOAuthCodeFlow>) => {
+        const begin = await engine.begin({
+          ...loopbackFlow,
+          callbackHost: "localhost",
+          callbackPort: busy.port,
+          ...extra,
+        });
+        const redirect = new URL(begin.verificationUri).searchParams.get("redirect_uri")!;
+        await engine.cancel(begin.loginId);
+        return new URL(redirect);
+      };
+      expect((await redirectOf({ fallbackPort: spare.port })).port).toBe(String(spare.port));
+      const ephemeral = await redirectOf({ portFallback: true });
+      expect(ephemeral.hostname).toBe("localhost");
+      expect(ephemeral.port).not.toBe(String(busy.port));
+      await expect(redirectOf({})).rejects.toMatchObject({ code: "protocol_error" });
+    } finally {
+      await busy.release();
+    }
   });
 });

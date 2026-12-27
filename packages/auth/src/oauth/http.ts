@@ -134,10 +134,21 @@ export async function boundedFetch(
   } finally {
     cleanup();
   }
-  return new Response(text === "" ? null : text, {
+  // 根因（PR #125 F-20）：重建 Response 丢了 statusText/url/redirected，且沿用了只描述原始传输体的
+  // content-encoding/content-length；按解码后的缓冲体清掉传输头并保留响应元数据。
+  const headers = new Headers(response.headers);
+  headers.delete("content-encoding");
+  headers.delete("content-length");
+  const buffered = new Response(text === "" ? null : text, {
     status: response.status,
-    headers: response.headers,
+    statusText: response.statusText,
+    headers,
   });
+  Object.defineProperties(buffered, {
+    url: { value: response.url },
+    redirected: { value: response.redirected },
+  });
+  return buffered;
 }
 
 export interface PostFormOptions {

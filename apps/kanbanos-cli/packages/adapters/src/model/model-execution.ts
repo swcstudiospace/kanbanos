@@ -31,7 +31,11 @@ import {
 import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
 import { getBlockedHostnameReason } from "../http/public-egress-policy.js";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
-import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
+import {
+  createGitLabDuoFetch,
+  createGitLabDuoProxyFetch,
+  isGitLabDuoProxyBaseUrl,
+} from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
@@ -333,6 +337,7 @@ export class AiSdkModelExecution {
       providerConfig.kind === "anthropic" &&
       providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
       !!apiKey;
+    const isGitLabDuoProxy = !!apiKey && isGitLabDuoProxyBaseUrl(providerConfig.baseURL);
     // SDK 会合并 factory 默认 header；必须在这里去掉静态来源，才能保证缺失时真正省略。
     const headers = withoutContextOwnedModelHeaders(providerConfig.headers);
     const networkTransport = observeProviderFetch(
@@ -637,15 +642,21 @@ export class AiSdkModelExecution {
       // A root gitlab.com base would otherwise pin "" to "/" in
       // fetchProviderUrl and reject the non-inference exchange path.
       const isGitLabDuoExchange =
-        isGitLabDuoWrapper &&
-        pinnedOrigin !== undefined &&
-        pinnedOrigin === duoConfiguredOrigin &&
-        duoConfiguredOrigin === "https://gitlab.com" &&
+        ((isGitLabDuoWrapper &&
+          pinnedOrigin === duoConfiguredOrigin &&
+          duoConfiguredOrigin === "https://gitlab.com") ||
+          (isGitLabDuoProxy && pinnedOrigin === "https://cloud.gitlab.com")) &&
         parsedOrigin === "https://gitlab.com" &&
         duoDecodedPath !== null &&
         !hasEncodedTraversalForPin(parsed.pathname) &&
         duoDecodedPath.replace(/\\/g, "/") === "/api/v4/ai/third_party_agents/direct_access";
-      if (!isLocal && pinnedOrigin && parsedOrigin !== pinnedOrigin && !isGitLabDuoRewrite) {
+      if (
+        !isLocal &&
+        pinnedOrigin &&
+        parsedOrigin !== pinnedOrigin &&
+        !isGitLabDuoRewrite &&
+        !isGitLabDuoExchange
+      ) {
         throw new Error(`供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
       const assertDestination = isLocal
@@ -729,7 +740,10 @@ export class AiSdkModelExecution {
                   : (configuredBasePathValue ?? ""),
             }),
         ...(configuredOrigin
-          ? { configuredOrigin: isGitLabDuoRewrite ? parsedOrigin : configuredOrigin }
+          ? {
+              configuredOrigin:
+                isGitLabDuoRewrite || isGitLabDuoExchange ? parsedOrigin : configuredOrigin,
+            }
           : { configuredOrigin: parsedOrigin }),
         ...({
               // F-79: pin via an undici dispatcher whose lookup returns only
@@ -800,6 +814,9 @@ export class AiSdkModelExecution {
             values: optionValues,
           })
         : guardedFetch;
+    // exchange 走 guardedFetch：模型 option 映射不能改写 direct_access 的请求体。
+    const withDuoProxyAuth = (underlying: ProviderFetch): ProviderFetch =>
+      isGitLabDuoProxy ? createGitLabDuoProxyFetch(underlying, guardedFetch, apiKey!) : underlying;
 
     switch (providerConfig.kind) {
       case "openai": {
@@ -811,7 +828,7 @@ export class AiSdkModelExecution {
             apiKey &&
             isChatGptBaseUrl(providerConfig.baseURL)
               ? createOpenAICodexFetch(createOpenAIResponsesJsonCompatFetch(optionFetch), apiKey)
-              : createOpenAIResponsesJsonCompatFetch(optionFetch),
+              : withDuoProxyAuth(createOpenAIResponsesJsonCompatFetch(optionFetch)),
           headers,
         });
         return provider.responses as LanguageModelFactory;
@@ -819,8 +836,8 @@ export class AiSdkModelExecution {
 
       case "anthropic": {
         const anthropicFetch = isGitLabDuoWrapper
-          ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), optionFetch, apiKey!)
-            : createAnthropicCompatFetch(optionFetch);
+          ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), guardedFetch, apiKey!)
+          : withDuoProxyAuth(createAnthropicCompatFetch(optionFetch));
         const provider = createAnthropic({
           apiKey,
           baseURL: normalizeAnthropicBaseURL(providerConfig.baseURL),
@@ -835,7 +852,7 @@ export class AiSdkModelExecution {
           name: providerConfig.name ?? providerId,
           baseURL: providerConfig.baseURL,
           apiKey,
-          fetch: optionFetch,
+          fetch: withDuoProxyAuth(optionFetch),
           headers,
           // OpenAI Compatible 流式 usage 需要显式请求，Usage 是执行结果的一部分。
           includeUsage: true,

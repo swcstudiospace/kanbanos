@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  createNodeHttpClientAdapter,
   createSharedKanbanOSCredentialStore,
   type SharedKanbanOSCredentialStore,
 } from "@kanbanos/adapters";
@@ -20,6 +21,8 @@ import {
 import { KANBANOS_BUILTIN_PROVIDER_CONFIG_FILE_ENV } from "@kanbanos/provider-node";
 import {
   ApiKeyAccessConfig,
+  assertValidPersistedLocalBaseUrl,
+  fetchProviderUrl,
   ProviderApiConfig,
   ProviderConfig,
   type ProviderConfigService,
@@ -84,7 +87,7 @@ export async function loadProviderLoginRules(
 
 /**
  * 本地字段完整性校验：空值字段进入 missingFields；没有任何字段时把通用必填字段 apiKey 视为缺失。
- * 供应商侧的拒绝（rejected/network）由各登录流程与后续 validate 探测负责。
+ * 供应商侧的结论（rejected/network/unsupported）由 probeProviderCredentials 给出。
  */
 export function validateProviderFields(
   params: KanbanOSProviderValidateParams,
@@ -94,6 +97,166 @@ export function validateProviderFields(
   const missing = keys.filter((key) => (params.fields[key] ?? "").trim().length === 0).sort();
   if (missing.length > 0) return { status: "partial", missingFields: missing };
   return { status: "configured" };
+}
+
+/** validate 探测的目标端点。 */
+export interface ProviderProbeTarget {
+  readonly apiFormat: string;
+  readonly baseUrl: string;
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+export type ProviderProbeTargetResolver = (
+  providerId: string,
+) => Promise<ProviderProbeTarget | undefined>;
+
+const PROBE_TIMEOUT_MS = 10_000;
+
+/** 目录供应商的探测端点取自 Built-in 模板。 */
+export function createTemplateProbeTargetResolver(
+  configService: Pick<ProviderConfigService, "read">,
+): ProviderProbeTargetResolver {
+  return async (providerId) => {
+    const templates = (await configService.read()).kanbanosBuiltinProviderTemplates;
+    const api = (templates.get(providerId) ?? templates.get(`omp-${providerId}`))?.config.api;
+    if (!api?.type || !api.baseUrl) return undefined;
+    return {
+      apiFormat: api.type,
+      baseUrl: api.baseUrl,
+      ...(api.headers ? { headers: api.headers } : {}),
+    };
+  };
+}
+
+/** 按协议拼出带鉴权的只读探测请求；没有可用探测路由时返回 undefined。 */
+function probeRequest(
+  target: ProviderProbeTarget,
+  apiKey: string,
+): { url: string; base: URL; headers: Record<string, string> } | undefined {
+  const baseUrl = target.baseUrl.trim().replace(/\/+$/, "");
+  // 占位端点（<account>/{region}/snowflake 占位主机）只有登录后才可知。
+  if (/[<>{}]/.test(baseUrl) || baseUrl.startsWith(SNOWFLAKE_PLACEHOLDER_ORIGIN)) return undefined;
+  if (!URL.canParse(baseUrl)) return undefined;
+  const base = new URL(baseUrl);
+  if (base.protocol !== "https:" && base.protocol !== "http:") return undefined;
+  if (base.username || base.password || base.search || base.hash) return undefined;
+  // GitLab Duo proxy 只认换取来的 duo token，直接拿 PAT 探测会误判 rejected。
+  if (base.hostname === "cloud.gitlab.com") return undefined;
+  const headers: Record<string, string> = { ...target.headers, accept: "application/json" };
+  switch (target.apiFormat) {
+    case "openai-chat-completions":
+    case "openai-responses":
+      headers.authorization = `Bearer ${apiKey}`;
+      // OpenRouter 的 /models 不鉴权，任何 key 都会 200。
+      return {
+        url: `${baseUrl}/${base.hostname === "openrouter.ai" ? "key" : "models"}`,
+        base,
+        headers,
+      };
+    case "anthropic-messages":
+      headers.authorization = `Bearer ${apiKey}`;
+      headers["x-api-key"] = apiKey;
+      headers["anthropic-version"] = "2023-06-01";
+      return {
+        url: `${baseUrl}${baseUrl.endsWith("/v1") ? "" : "/v1"}/models`,
+        base,
+        headers,
+      };
+    case "google-generative-ai":
+    case "google-interactions":
+      headers["x-goog-api-key"] = apiKey;
+      return { url: `${baseUrl}/models`, base, headers };
+    default:
+      return undefined;
+  }
+}
+
+function isLocalBaseUrl(url: URL): boolean {
+  try {
+    assertValidPersistedLocalBaseUrl(url.href);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 向供应商发一次鉴权探测。本机端点走 provider 的 local 策略（与 runtime 一致），其余走公网
+ * SSRF egress（DNS 校验并钉住、不跟随重定向）。错误对象与响应体不外带，避免带出凭据。
+ */
+export async function probeProviderCredentials(
+  params: KanbanOSProviderValidateParams,
+  resolveTarget?: ProviderProbeTargetResolver,
+  env: Readonly<Record<string, string | undefined>> = {},
+): Promise<KanbanOSProviderValidateResult> {
+  const unsupported = { status: "invalid", reason: "unsupported" } as const;
+  const custom = params.providerId === "custom";
+  const local = validateProviderFields(params);
+  if (local.status !== "configured") return local;
+  const apiKey = params.fields.apiKey?.trim();
+  const baseUrl = params.fields.baseUrl?.trim();
+  const apiFormat = params.fields.apiFormat?.trim();
+  if (custom) {
+    const missingFields = [
+      ...(apiFormat ? [] : ["apiFormat"]),
+      ...(apiKey ? [] : ["apiKey"]),
+      ...(baseUrl ? [] : ["baseUrl"]),
+    ];
+    if (missingFields.length > 0) return { status: "partial", missingFields };
+  }
+  const resolved = custom
+    ? { apiFormat: apiFormat!, baseUrl: baseUrl! }
+    : await resolveTarget?.(params.providerId);
+  if (resolved === undefined || !apiKey) return unsupported;
+  const request = probeRequest(
+    baseUrl ? { ...resolved, baseUrl } : resolved,
+    apiKey,
+  );
+  if (request === undefined) return unsupported;
+
+  const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
+  let status: number;
+  try {
+    if (isLocalBaseUrl(request.base)) {
+      const response = await fetchProviderUrl(
+        "local",
+        request.url,
+        { method: "GET", headers: request.headers, redirect: "manual", signal },
+        {
+          configuredOrigin: request.base.origin,
+          configuredBasePath: request.base.pathname.replace(/\/+$/, ""),
+        },
+      );
+      status = response.status;
+      await response.body?.cancel();
+    } else {
+      const response = await createNodeHttpClientAdapter({ env: { ...env } }).request({
+        url: request.url,
+        method: "GET",
+        headers: request.headers,
+        egressPolicy: "public",
+        timeoutMs: PROBE_TIMEOUT_MS,
+      });
+      status = response.status;
+    }
+  } catch (error) {
+    // 策略拒绝（私网目标、代理下无法校验、路径越界）不是网络故障：如实报告无法探测。
+    const code = (error as { code?: unknown }).code;
+    const blocked =
+      code === "egress_blocked" ||
+      (code === undefined &&
+        !signal.aborted &&
+        error instanceof Error &&
+        error.constructor === Error &&
+        error.cause === undefined);
+    return blocked ? unsupported : { status: "invalid", reason: "network" };
+  }
+  // 429 说明鉴权已通过、只是限流。Google 对无效 key 回 400。
+  if ((status >= 200 && status < 300) || status === 429) return { status: "configured" };
+  if (status === 401 || status === 403 || (status === 400 && "x-goog-api-key" in request.headers)) {
+    return { status: "invalid", reason: "rejected" };
+  }
+  return status >= 500 ? { status: "invalid", reason: "network" } : unsupported;
 }
 
 /** 共享凭据库写入：access/refresh token、过期时间与 scopes 按 provider 命名空间保存。 */
@@ -133,7 +296,7 @@ function unsupportedLoginMessage(
   }
 }
 
-/** 记录某个登录供应商建过哪些 Personal Provider（templateId -> providerId）。 */
+/** 记录某个登录供应商建过哪些 Personal Provider（templateId -> providerId，`@baseUrl` 为写入的端点）。 */
 export interface LoginProviderOrigins {
   load(loginProviderId: string): Promise<Readonly<Record<string, string>>>;
   save(loginProviderId: string, origins: Readonly<Record<string, string>>): Promise<void>;
@@ -226,7 +389,7 @@ function substituteEndpointTokens(
 export async function materializeLoginProvider(
   configService: Pick<
     ProviderConfigService,
-    "read" | "createPersonalProvider" | "savePersonalProviderOverlay"
+    "read" | "createPersonalProvider" | "savePersonalProviderOverlay" | "deletePersonalProvider"
   >,
   input: {
     readonly providerId: string;
@@ -257,7 +420,9 @@ export async function materializeLoginProvider(
   const providerIds: string[] = [];
   for (const templateId of templateIds) {
     const template = templates.get(templateId);
-    const templateBaseUrl = template?.api?.baseUrl;
+    // 根因：模板端点在 template.config.api；此前读 template.api 恒为 undefined，端点替换从不生效。
+    const templateApi = template?.config.api;
+    const templateBaseUrl = templateApi?.baseUrl;
     const substitutedBaseUrl =
       templateBaseUrl === undefined
         ? undefined
@@ -265,7 +430,7 @@ export async function materializeLoginProvider(
     const apiOverride =
       substitutedBaseUrl === undefined
         ? undefined
-        : new ProviderApiConfig({ type: template!.api!.type, baseUrl: substitutedBaseUrl });
+        : new ProviderApiConfig({ type: templateApi!.type, baseUrl: substitutedBaseUrl });
     const loginConfig = new ProviderConfig({
       access: new ApiKeyAccessConfig({ apiKey: input.accessToken }),
       ...(apiOverride === undefined ? {} : { api: apiOverride }),
@@ -279,7 +444,20 @@ export async function materializeLoginProvider(
       existing !== undefined &&
       snapshot.personalProviders.getRule(recorded)?.templateId === templateId
     ) {
-      await configService.savePersonalProviderOverlay(recorded, existing.overlay(loginConfig));
+      // 根因（PR #125 F-24）：重新登录会覆盖用户手改过的端点。只有端点仍是登录上次写入的值才更新。
+      const currentBaseUrl = existing.api?.baseUrl;
+      const userEdited =
+        currentBaseUrl !== undefined && currentBaseUrl !== origins[`${templateId}@baseUrl`];
+      await configService.savePersonalProviderOverlay(
+        recorded,
+        existing.overlay(
+          userEdited ? new ProviderConfig({ access: loginConfig.access }) : loginConfig,
+        ),
+      );
+      if (!userEdited && substitutedBaseUrl !== undefined) {
+        origins = { ...origins, [`${templateId}@baseUrl`]: substitutedBaseUrl };
+        await input.origins?.save(input.providerId, origins);
+      }
       providerIds.push(recorded);
       continue;
     }
@@ -288,9 +466,21 @@ export async function materializeLoginProvider(
       providerName: input.providerName,
       initialConfig: loginConfig,
     });
+    origins = {
+      ...origins,
+      [templateId]: created.providerId,
+      ...(substitutedBaseUrl === undefined
+        ? {}
+        : { [`${templateId}@baseUrl`]: substitutedBaseUrl }),
+    };
+    try {
+      await input.origins?.save(input.providerId, origins);
+    } catch (error) {
+      // 根因（PR #125 F-22）：记录写失败会留下孤儿 provider，下次登录再建一个；撤销本次创建。
+      await configService.deletePersonalProvider(created.providerId);
+      throw error;
+    }
     providerIds.push(created.providerId);
-    origins = { ...origins, [templateId]: created.providerId };
-    await input.origins?.save(input.providerId, origins);
   }
   return providerIds;
 }
@@ -307,6 +497,10 @@ export interface CreateProviderLoginPortOptions {
   /** 可选的 Personal Provider 物化（登录完成后让 runtime 能用该供应商）。 */
   readonly materialize?: ProviderLoginMaterializer;
   readonly fetchFn?: (input: string, init?: RequestInit) => Promise<Response>;
+  /** validate 探测的目录供应商端点；缺省时目录供应商报 unsupported。 */
+  readonly probeTarget?: ProviderProbeTargetResolver;
+  /** 公网探测读取代理 / CA 设置的环境。 */
+  readonly env?: Readonly<Record<string, string | undefined>>;
   readonly now?: () => number;
   readonly randomBytes?: (size: number) => Buffer;
 }
@@ -482,7 +676,7 @@ export function createProviderLoginPort(
     async validate(
       params: KanbanOSProviderValidateParams,
     ): Promise<KanbanOSProviderValidateResult> {
-      return validateProviderFields(params);
+      return probeProviderCredentials(params, options.probeTarget, options.env);
     },
   };
 }
@@ -491,6 +685,7 @@ export function createProviderLoginPort(
 export async function createProviderLoginPortFromEnv(options: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly materialize?: ProviderLoginMaterializer;
+  readonly probeTarget?: ProviderProbeTargetResolver;
 }): Promise<KanbanOSProtocolProviderLoginPort | undefined> {
   const rulesPath = resolveProviderLoginRulesPath(options.env);
   if (rulesPath === undefined) return undefined;
@@ -501,6 +696,8 @@ export async function createProviderLoginPortFromEnv(options: {
     rules,
     onCredential: createSharedCredentialSink(store),
     ...(options.materialize === undefined ? {} : { materialize: options.materialize }),
+    ...(options.probeTarget === undefined ? {} : { probeTarget: options.probeTarget }),
+    env: options.env,
   });
 }
 

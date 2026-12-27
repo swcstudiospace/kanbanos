@@ -14,7 +14,7 @@ import {
 } from "#auth/oauth/device";
 import type { DeviceAuthorization, DeviceFlowConfig } from "#auth/oauth/device";
 import { startLoopbackServer } from "#auth/oauth/loopback";
-import type { LoopbackSession } from "#auth/oauth/loopback";
+import type { LoopbackOptions, LoopbackSession } from "#auth/oauth/loopback";
 import { createPkcePair } from "#auth/oauth/pkce";
 import type { PkcePair } from "#auth/oauth/pkce";
 import { generateState, statesMatch } from "#auth/oauth/state";
@@ -130,6 +130,38 @@ type Session =
   | MistralSession
   | CursorSession
   | CredentialEntrySession;
+
+/**
+ * Where to bind the receiver, or undefined for a manual-paste redirect (custom scheme).
+ * 根因：规则带 http loopback redirectUri（openai-codex 的 localhost:1455）时此前没有任何监听，
+ * UI 对 http 回调又不给粘贴框，登录只能等到超时。
+ */
+function loopbackTarget(
+  flow: ProviderOAuthCodeFlow,
+): Omit<LoopbackOptions, "expectedState" | "timeoutMs"> | undefined {
+  let port = flow.callbackPort;
+  let path = flow.callbackPath ?? LOOPBACK_PATH;
+  let host = flow.callbackHost;
+  if (flow.redirectUri !== undefined) {
+    const url = URL.canParse(flow.redirectUri) ? new URL(flow.redirectUri) : undefined;
+    const hostname = url?.hostname;
+    if (url?.protocol !== "http:" || url.port === "") return undefined;
+    if (hostname !== "localhost" && hostname !== "127.0.0.1") return undefined;
+    port = Number(url.port);
+    path = url.pathname;
+    host = hostname;
+  }
+  const fallbackPorts = [
+    ...(flow.fallbackPort === undefined ? [] : [flow.fallbackPort]),
+    ...(flow.portFallback === true ? [0] : []),
+  ];
+  return {
+    path,
+    fallbackPorts,
+    ...(port === undefined ? {} : { port }),
+    ...(host === undefined ? {} : { redirectHost: host }),
+  };
+}
 
 function parseCallbackUrl(raw: string): CallbackOutcome {
   let url: URL;
@@ -307,13 +339,11 @@ export class ProviderLoginEngine {
       pkce,
       redirectUri: effectiveFlow.redirectUri ?? "",
     };
-    if (effectiveFlow.redirectUri === undefined) {
-      const loopback = await startLoopbackServer({
-        expectedState: state,
-        timeoutMs,
-        path: effectiveFlow.callbackPath ?? LOOPBACK_PATH,
-        ...(effectiveFlow.callbackPort === undefined ? {} : { port: effectiveFlow.callbackPort }),
-      });
+    const target = loopbackTarget(effectiveFlow);
+    if (target !== undefined) {
+      // 重新发起同一供应商的登录时先释放上一次的接收器，否则固定端口被自己占用。
+      await this.supersede(flow.providerId);
+      const loopback = await startLoopbackServer({ ...target, expectedState: state, timeoutMs });
       // The receiver starts its own timeout clock at server start; measure the session deadline
       // from the same point so the two clocks agree.
       deadlineAt = this.deps.now() + timeoutMs;
@@ -695,6 +725,15 @@ export class ProviderLoginEngine {
     // The credential is already won; a loopback shutdown failure must not drop it.
     await this.closeLoopback(session).catch(() => undefined);
     return result;
+  }
+
+  private async supersede(providerId: string): Promise<void> {
+    for (const session of this.sessions.values()) {
+      if (session.kind !== "oauth-code" || session.providerId !== providerId) continue;
+      if (session.loopback === undefined || this.inFlight.has(session.loginId)) continue;
+      this.finish(session, { status: "cancelled" });
+      await this.dispose(session);
+    }
   }
 
   private async dispose(session: Session): Promise<void> {

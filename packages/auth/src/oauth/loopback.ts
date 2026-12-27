@@ -12,6 +12,10 @@ export interface LoopbackOptions {
   readonly path?: string;
   /** Port to bind; default 0 (ephemeral). */
   readonly port?: number;
+  /** Ports tried in order when the previous one is busy (0 = ephemeral). */
+  readonly fallbackPorts?: readonly number[];
+  /** Host written into the redirect URI; the socket always binds 127.0.0.1. Default "127.0.0.1". */
+  readonly redirectHost?: "localhost" | "127.0.0.1";
 }
 
 export interface LoopbackResult {
@@ -185,10 +189,9 @@ export function startLoopbackServer(options: LoopbackOptions): Promise<LoopbackS
     });
   });
 
+  const candidates = [options.port ?? 0, ...(options.fallbackPorts ?? [])];
   return new Promise<LoopbackSession>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen({ host: "127.0.0.1", port: options.port ?? 0 }, () => {
-      server.off("error", reject);
+    const onListening = (): void => {
       const address = server.address();
       if (address === null || typeof address === "string") {
         void shutdown(true).then(() =>
@@ -228,7 +231,7 @@ export function startLoopbackServer(options: LoopbackOptions): Promise<LoopbackS
         }
       }
       resolve({
-        redirectUri: `http://127.0.0.1:${port}${path}`,
+        redirectUri: `http://${options.redirectHost ?? "127.0.0.1"}:${port}${path}`,
         port,
         result,
         close: async () => {
@@ -236,6 +239,28 @@ export function startLoopbackServer(options: LoopbackOptions): Promise<LoopbackS
           await shutdown(true);
         },
       });
-    });
+    };
+    // 根因：固定端口被占用时 begin 直接抛原始 listen 错误，规则声明的回退端口从未使用。
+    const listen = (index: number): void => {
+      const candidate = candidates[index]!;
+      const onError = (error: NodeJS.ErrnoException): void => {
+        server.off("listening", ready);
+        if (error.code !== "EADDRINUSE") reject(error);
+        else if (index + 1 < candidates.length) listen(index + 1);
+        else {
+          reject(
+            new AuthError("protocol_error", `OAuth callback port ${candidate} is already in use`),
+          );
+        }
+      };
+      const ready = (): void => {
+        server.off("error", onError);
+        onListening();
+      };
+      server.once("error", onError);
+      server.once("listening", ready);
+      server.listen({ host: "127.0.0.1", port: candidate });
+    };
+    listen(0);
   });
 }

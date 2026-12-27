@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   declarativeProviderLoginFlow,
@@ -227,10 +229,7 @@ describe("provider login port", () => {
             "omp-snowflake-messages",
             {
               templateId: "omp-snowflake-messages",
-              api: {
-                type: "anthropic-messages",
-                baseUrl: "https://snowflake-account.invalid/api/v2/cortex",
-              },
+              config: { api: { type: "anthropic-messages", baseUrl: "https://snowflake-account.invalid/api/v2/cortex" } },
             },
           ],
         ]),
@@ -298,10 +297,7 @@ describe("provider login port", () => {
             "omp-cloudflare-ai-gateway-messages",
             {
               templateId: "omp-cloudflare-ai-gateway-messages",
-              api: {
-                type: "anthropic-messages",
-                baseUrl: "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic",
-              },
+              config: { api: { type: "anthropic-messages", baseUrl: "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic" } },
             },
           ],
         ]),
@@ -334,10 +330,7 @@ describe("provider login port", () => {
             "omp-bedrock-mantle",
             {
               templateId: "omp-bedrock-mantle",
-              api: {
-                type: "openai-responses",
-                baseUrl: "https://bedrock-mantle.{region}.api.aws/openai/v1",
-              },
+              config: { api: { type: "openai-responses", baseUrl: "https://bedrock-mantle.{region}.api.aws/openai/v1" } },
             },
           ],
         ]),
@@ -423,7 +416,7 @@ describe("provider login persistence", () => {
     const templateId = "omp-demo";
     const configService = {
       read: async () => ({
-        kanbanosBuiltinProviderTemplates: new Map([[templateId, {}]]),
+        kanbanosBuiltinProviderTemplates: new Map([[templateId, { config: {} }]]),
         personalProviders: {
           get: (id: string) => personal.get(id),
           getRule: (id: string) => (personal.has(id) ? { templateId } : undefined),
@@ -503,7 +496,7 @@ describe("provider login protocol handlers", () => {
         providerId: "demo-oauth",
         fields: { apiKey: "sk-1" },
       }),
-    ).resolves.toEqual({ status: "configured" });
+    ).resolves.toEqual({ status: "invalid", reason: "unsupported" });
   });
 });
 
@@ -547,5 +540,68 @@ describe("provider login template coverage (generated rules vs built-in template
       .map((entry) => entry.id)
       .sort();
     expect(withoutTemplate).toEqual(["github-copilot", "gitlab-duo-agent", "openai-codex", "stencil"]);
+  });
+});
+
+describe("provider/validate probe", () => {
+  const port = createProviderLoginPort({ rules, onCredential: async () => undefined });
+  const validate = (baseUrl: string) =>
+    port.validate({
+      providerId: "custom",
+      fields: { apiKey: "sk-1", baseUrl, apiFormat: "openai-chat-completions" },
+    });
+
+  it("maps 2xx to configured, 401 to rejected and a refused connection to network", async () => {
+    const server = createServer((req, res) => {
+      res.statusCode =
+        req.url === "/v1/models" && req.headers.authorization === "Bearer sk-1" ? 200 : 401;
+      res.end("{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    try {
+      await expect(validate(baseUrl)).resolves.toEqual({ status: "configured" });
+      await expect(
+        port.validate({
+          providerId: "custom",
+          fields: { apiKey: "wrong", baseUrl, apiFormat: "openai-chat-completions" },
+        }),
+      ).resolves.toEqual({ status: "invalid", reason: "rejected" });
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    await expect(validate(baseUrl)).resolves.toEqual({ status: "invalid", reason: "network" });
+  });
+
+  it("reports unsupported without a probe route and never dials a private address", async () => {
+    await expect(validate("http://169.254.169.254/v1")).resolves.toEqual({
+      status: "invalid",
+      reason: "unsupported",
+    });
+    await expect(
+      port.validate({ providerId: "nobody", fields: { apiKey: "sk-1" } }),
+    ).resolves.toEqual({ status: "invalid", reason: "unsupported" });
+  });
+});
+
+describe("generated rule redirect URIs", () => {
+  it("sends the registered localhost host for gitlab-duo", async () => {
+    const generated = providerLoginRulesFileSchema.parse(
+      JSON.parse(
+        readFileSync(
+          new URL(
+            "../../../../../config/provider/omp-provider-login.generated.json",
+            import.meta.url,
+          ),
+          "utf8",
+        ),
+      ),
+    );
+    const port = createProviderLoginPort({ rules: generated, onCredential: async () => undefined });
+    const started = await port.begin({ providerId: "gitlab-duo", authKind: "oauth-code" });
+    const redirect = new URL(new URL(started.verificationUri).searchParams.get("redirect_uri")!);
+    await port.cancel({ loginId: started.loginId });
+    expect(redirect.hostname).toBe("localhost");
+    expect(redirect.pathname).toBe("/callback");
   });
 });

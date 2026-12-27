@@ -28,9 +28,9 @@ export interface ProviderDeviceCodeFlow {
 }
 
 /**
- * Declarative authorization-code rule. With `redirectUri` the provider redirects to a custom scheme
- * (manual paste: the user copies the callback URL back; `poll({ callbackUrl })` completes).
- * Without it the engine binds a loopback receiver on 127.0.0.1 and completes on the callback itself.
+ * Declarative authorization-code rule. With a custom-scheme `redirectUri` the user copies the callback
+ * URL back (`poll({ callbackUrl })` completes). Without `redirectUri`, or with an http loopback one,
+ * the engine binds a receiver on 127.0.0.1 and completes on the callback itself.
  */
 export interface ProviderOAuthCodeFlow {
   readonly kind: "oauth-code";
@@ -46,6 +46,12 @@ export interface ProviderOAuthCodeFlow {
   readonly callbackPort?: number;
   /** Callback path for the loopback receiver (default "/callback"). */
   readonly callbackPath?: string;
+  /** Host written into the loopback redirect URI (the registered one; default "127.0.0.1"). */
+  readonly callbackHost?: "localhost" | "127.0.0.1";
+  /** Registered alternative port, tried when the fixed port is busy. */
+  readonly fallbackPort?: number;
+  /** When true an ephemeral port is used as the last resort. */
+  readonly portFallback?: boolean;
   /** When set, copied onto the completed credential as `endpoint` (e.g. Snowflake account URL). */
   readonly credentialEndpoint?: string;
   /** Native post-exchange step: JWT identity validation, or identity enrichment (Devin: skipped by design, see provider-login-devin). */
