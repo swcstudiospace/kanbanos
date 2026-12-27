@@ -972,6 +972,62 @@ describe("assistant-text provenance stripping (tools-enabled turns)", () => {
     }
   });
 
+  it("destination pin: placeholder template hosts admit only hosts of the template shape", async () => {
+    const envNames = ["KANBANOS_ANTHROPIC_BASE_URL", "KANBANOS_OPENAI_COMPATIBLE_BASE_URL"] as const;
+    const previous = envNames.map((name) => process.env[name]);
+    for (const name of envNames) delete process.env[name];
+    const urls: string[] = [];
+    const execution = new AiSdkModelExecution({ env: {} }, {
+      transport: async (input) => {
+        urls.push(input instanceof Request ? input.url : String(input));
+        return Response.json({ error: { message: "captured" } }, { status: 400 });
+      },
+    });
+    const sent = async (type: ProviderApiType, trusted: string, baseUrl: string) => {
+      urls.length = 0;
+      const bound = execution.bindModel({
+        providerId: "p",
+        modelId: "m",
+        providerConfig: apiKeyProvider(type, baseUrl, "test-key"),
+        providerTrustedBaseUrl: trusted,
+        supportsJsonSchemaOutput: false,
+        optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      });
+      await generate(bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } })).catch(() => undefined);
+      return urls.length > 0;
+    };
+    const mantle = "https://bedrock-mantle.{region}.api.aws/openai/v1";
+    const messages = "https://snowflake-account.invalid/api/v2/cortex";
+    const chat = `${messages}/v1`;
+    try {
+      expect(await sent("openai-chat-completions", mantle, "https://bedrock-mantle.eu-west-1.api.aws/openai/v1")).toBe(true);
+      expect(await sent("anthropic-messages", messages, "https://myorg-acct.snowflakecomputing.com/api/v2/cortex")).toBe(true);
+      expect(await sent("openai-chat-completions", chat, "https://xy1.us-east-1.aws.snowflakecomputing.com/api/v2/cortex/v1")).toBe(true);
+      for (const baseUrl of [
+        "https://bedrock-mantle.us.api.aws.attacker.io/openai/v1",
+        "https://bedrock-mantle.a.b.api.aws/openai/v1",
+        "http://bedrock-mantle.eu-west-1.api.aws/openai/v1",
+      ]) {
+        expect(await sent("openai-chat-completions", mantle, baseUrl)).toBe(false);
+      }
+      for (const host of ["evil-snowflakecomputing.com", "acct.snowflakecomputing.com.attacker.io", "acct.snowflakecomputing.cn"]) {
+        expect(await sent("openai-chat-completions", chat, `https://${host}/api/v2/cortex/v1`)).toBe(false);
+      }
+    } finally {
+      envNames.forEach((name, index) => {
+        const value = previous[index];
+        if (value !== undefined) process.env[name] = value;
+      });
+    }
+  });
+
+  it("an unreadable request body is refused with the read error as cause (F-34)", async () => {
+    const failure = new Error("disk gone");
+    const body = new ReadableStream<Uint8Array>({ pull(controller) { controller.error(failure); } });
+    const guarded = createAssistantTextStripFetch(async () => Response.json({}), () => undefined);
+    await expect(guarded("https://api.example.com/v1", { method: "POST", body })).rejects.toMatchObject({ cause: failure });
+  });
+
   it("destination pin: only template-bound providers are pinned (owner ruling 2026-12-27)", async () => {
     const previous = process.env["KANBANOS_ANTHROPIC_BASE_URL"];
     delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];

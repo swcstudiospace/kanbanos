@@ -622,7 +622,7 @@ async function readVertexRequestText(input: RequestInfo | URL, init?: RequestIni
     if (input instanceof Request) { const cloned = input.clone(); if (cloned.body !== null) return await readBoundedVertexStreamText(cloned.body); return ""; }
   } catch (error) {
     if (error instanceof Error && /unsupported|size limit/.test(error.message)) throw error;
-    throw new Error("Google Vertex request body could not be read; refusing to send an unstripped request");
+    throw new Error("Google Vertex request body could not be read; refusing to send an unstripped request", { cause: error });
   }
   return undefined;
 }

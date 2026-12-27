@@ -1434,7 +1434,7 @@ async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestIni
     if (input instanceof Request) { if (input.body === null) return undefined; const cloned = input.clone(); if (cloned.body !== null) return await readBoundedRequestStreamText(cloned.body); return undefined; }
   } catch (error) {
     if (error instanceof Error && /unsupported|exceeds the 16MiB size limit/.test(error.message)) throw error;
-    throw new Error("request body could not be read; refusing to send an unstripped request");
+    throw new Error("request body could not be read; refusing to send an unstripped request", { cause: error });
   }
   return undefined;
 }
@@ -1579,9 +1579,39 @@ function pathnameHasEncodedDotSegment(pathname: string): boolean {
   });
 }
 
-/** 把按 wire 类型汇总的多运营商 origin 列表收窄到信任锚自己的 origin；
+/**
+ * 根因：部分模板发布的 baseUrl 主机只是占位（bedrock-mantle 的 {region}、Snowflake 的
+ * snowflake-account.invalid），真实主机在登录时才物化，与信任锚按 origin 全等比较永远不成立，
+ * 这些供应商一律被固定拒绝。占位锚点改为按模板主机形状匹配配置 origin（仅 https、默认端口）。
+ * 只看主机占位；路径占位（Cloudflare）不在此列，仍只能靠 env pin。
+ * 返回 undefined 表示锚点不是主机占位。
+ */
+function placeholderHostPattern(trustedBaseUrl: string): RegExp | undefined {
+  const host = /^https:\/\/([^/?#]+)/u.exec(trustedBaseUrl)?.[1]?.toLowerCase();
+  if (host === undefined) return undefined;
+  // Snowflake 账号主机可含多级标签（<account>.<region>.<cloud>）；.cn 不放行。
+  if (host === "snowflake-account.invalid") return /^(?:[a-z0-9_-]+\.)+snowflakecomputing\.com$/u;
+  if (!/\{[^{}]+\}/u.test(host)) return undefined;
+  // 每个 {token} 只代表一个 DNS 标签，其余部分逐字匹配。
+  const source = host
+    .split(/\{[^{}]+\}/u)
+    .map((literal) => literal.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
+    .join("[a-z0-9-]+");
+  return new RegExp(`^${source}$`, "u");
+}
+
+/** 把按 wire 类型汇总的多运营商 origin 列表收窄到信任锚自己的 origin；占位锚点则只认
+ * 匹配模板主机形状的配置 origin（路径前缀限制照旧）。
  * 信任锚解析失败则为空，只能靠本机 env pin 放行。 */
-function trustedCanonicalOrigins(origins: readonly string[], trustedBaseUrl: string): readonly string[] {
+function trustedCanonicalOrigins(origins: readonly string[], trustedBaseUrl: string, configuredBaseUrl: string): readonly string[] {
+  const hostPattern = placeholderHostPattern(trustedBaseUrl);
+  if (hostPattern) {
+    let configured: URL;
+    try { configured = new URL(configuredBaseUrl); } catch { return []; }
+    return configured.protocol === "https:" && configured.port === "" && hostPattern.test(configured.hostname)
+      ? [configured.origin]
+      : [];
+  }
   let anchor: string;
   try { anchor = new URL(trustedBaseUrl).origin; } catch { return []; }
   return origins.filter((origin) => origin === anchor);
@@ -1602,7 +1632,7 @@ function createGenericKindFetch(
   if (!providerConfig.trustedBaseUrl) return createAssistantTextStripFetch(underlying, strip);
   return createDestinationPinnedFetch(underlying, strip, {
     ...options,
-    canonicalOrigins: trustedCanonicalOrigins(options.canonicalOrigins, providerConfig.trustedBaseUrl),
+    canonicalOrigins: trustedCanonicalOrigins(options.canonicalOrigins, providerConfig.trustedBaseUrl, providerConfig.baseURL),
     expectedBaseUrl: providerConfig.baseURL,
   });
 }

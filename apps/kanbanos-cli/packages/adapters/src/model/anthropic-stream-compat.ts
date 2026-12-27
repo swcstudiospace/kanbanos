@@ -64,7 +64,7 @@ async function applyAnthropicRequestBodyCompatibility(
     const ct = (init?.headers !== undefined ? new Headers(init.headers).get("content-type") : null) ?? input.headers.get("content-type") ?? "";
     const ctBase = ct.toLowerCase().split(";")[0]?.trim() ?? "";
     if (ctBase !== "" && !ctBase.includes("json") && !ctBase.startsWith("text/")) return init;
-    try { bodyText = await readBoundedRequestText(input.clone().body); } catch { throw new Error("Anthropic request body could not be read; refusing to forward it un-rewritten"); }
+    try { bodyText = await readBoundedRequestText(input.clone().body); } catch (error) { throw new Error("Anthropic request body could not be read; refusing to forward it un-rewritten", { cause: error }); }
     if (bodyText === undefined) return init;
   }
   if (bodyText === undefined) return init;

@@ -217,7 +217,7 @@ async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit
     if (input instanceof Request) { const cloned = input.clone(); if (cloned.body !== null) return await readBoundedAzureStreamText(cloned.body); return undefined; }
   } catch (error) {
     if (error instanceof Error && /unsupported|size limit/.test(error.message)) throw error;
-    throw new Error("Azure OpenAI request body could not be read; refusing to send an unstripped request");
+    throw new Error("Azure OpenAI request body could not be read; refusing to send an unstripped request", { cause: error });
   }
   return undefined;
 }
