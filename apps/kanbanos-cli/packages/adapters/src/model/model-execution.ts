@@ -186,13 +186,20 @@ const SSE_FRAME_SEPARATOR_PATTERN = /\r\n\r\n|\n\n|\r\r/;
 const AUTHORIZATION_HEADER_NAME = "Authorization";
 
 // Literal specifier so bundlers/static checks resolve undici at build time
-// (declared dependency). Dispatcher Agent and fetch come from the same
-// cached module instance.
+// (declared dependency). The promise is cached so the pinned dispatcher Agent
+// (createPinnedDispatcher) and the fetch that honors it (pinAwareFetch) always
+// come from one undici module instance.
+let undiciModule:
+  | Promise<{
+      Agent: new (options: unknown) => unknown;
+      fetch: (input: string, init?: RequestInit) => Promise<Response>;
+    }>
+  | undefined;
 const loadUndici = () =>
-  import("undici") as unknown as Promise<{
+  (undiciModule ??= import("undici") as unknown as Promise<{
     Agent: new (options: unknown) => unknown;
     fetch: (input: string, init?: RequestInit) => Promise<Response>;
-  }>;
+  }>);
 
 /** 缺省底层出口：带钉住 dispatcher 的请求必须用同源 undici（global fetch 不认 npm 版 Agent）。 */
 const pinAwareFetch: ProviderFetch = async (input, init) =>
@@ -369,7 +376,9 @@ export class AiSdkModelExecution {
       providerConfig,
       transport: providerTransport,
     });
-    const fetch = createProviderBusinessErrorFetch({
+    // 请求链出口（业务错误 → 请求安全 → 路由 → 观测 → 代理 → 底层 transport）；
+    // 刻意不命名为 fetch，避免与 global fetch 混淆。
+    const requestChainFetch = createProviderBusinessErrorFetch({
       fetch: requestTransport,
       providerId,
       providerKind: providerConfig.kind,
@@ -724,8 +733,8 @@ export class AiSdkModelExecution {
       // 被绕过。校验仍由 fetchProviderUrl 完成，实际发送一律回到这条链。
       const dispatch = (target: string, targetInit: RequestInit) =>
         targetInit instanceof Request
-          ? fetch(new Request(target, targetInit))
-          : fetch(target, targetInit);
+          ? requestChainFetch(new Request(target, targetInit))
+          : requestChainFetch(target, targetInit);
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
         fetchImpl: dispatch,
         assertDestination,
@@ -793,8 +802,11 @@ export class AiSdkModelExecution {
               },
               // F-5: undici fetch honors `dispatcher`; global spec fetch may drop it.
               // dispatchFetch supplies a plain init carrying the pinned
-              // dispatcher (never a Request); forward it as-is down the chain,
-              // whose base transport (pinAwareFetch) honors it.
+              // dispatcher (never a Request); it goes through requestChainFetch
+              // (not global fetch), whose default base transport pinAwareFetch
+              // sends dispatcher-bearing requests with undici.fetch from the
+              // same cached module that built the Agent. An injected transport
+              // receives the dispatcher and must honor it.
               pinnedFetch: dispatch,
             }),
       });
