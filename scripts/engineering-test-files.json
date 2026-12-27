@@ -177,6 +177,8 @@
   "packages/shared/test/boardKeyboardMove.test.ts",
   "packages/shared/test/deriveBoardColumns.test.ts",
   "packages/shared/test/taskIssueLinks.test.ts",
+  "packages/ui/test/linearMoveTrust.test.ts",
+  "packages/ui/test/linearMoveControl.test.tsx",
   "packages/shared/test/toolkitProtocol.test.ts",
   "packages/shared/test/museBridgeProtocol.test.ts",
   "packages/web/test/viteConfigLoad.test.ts",

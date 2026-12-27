@@ -5,6 +5,7 @@ import { buildBoardView, taskLastAssistantPreview } from "@/board/boardModel.js"
 import type { BoardColumnId } from "@kanbanos/shared";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { TaskWindow } from "@/board/TaskWindow.js";
+import { linearColumnStateScopeKey } from "@/board/linearColumnStatePreference.js";
 
 /** 陈旧标记随时间推进：一分钟一次足够，卡片本身只在任务变化时重渲染。 */
 const NOW_TICK_MS = 60_000;
@@ -17,7 +18,12 @@ export interface BoardMainViewProps {
   readonly onMoveTask?: (
     task: KanbanOSTaskMeta,
     column: BoardColumnId,
-  ) => Promise<{ readonly ok: boolean; readonly messageId: string }>;
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly messageId: string;
+    readonly cancelled?: boolean;
+    readonly partial?: boolean;
+  }>;
 }
 
 function useNowMs(): number {
@@ -57,25 +63,150 @@ export const BoardMainView = memo(function BoardMainView({
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<BoardColumnId | null>(null);
   const [moveFeedback, setMoveFeedback] = useState<{ ok: boolean; messageId: string } | null>(null);
-  // 每个任务同一时刻只允许一个移动请求在途（按任务记录，不用单一槽位）：按住按键不会用陈旧的列重复发起移动。
-  const moveInFlightRef = useRef<Set<string>>(new Set());
+  // F-3 (review round 2): ok AND partial both landed writes — bump the
+  // TaskWindow key so its issue list refetches instead of staying stale.
+  // BoardPage forwards partial unchanged (attemptLinearColumnMove), so
+  // this is the drag/keyboard path's refresh for partial writes.
+  const [issueRefreshTick, setIssueRefreshTick] = useState(0);
+  // 同一时刻只允许一个移动请求在途（不限任务）：拖拽/键盘路径绕过
+  // LinearMoveControl 的 scope guard，若按任务放行，两个不同任务的移动会
+  // 用同一用户 token 并发发出。generation 只让最新一次移动的结算写反馈，
+  // 陈旧结算不得清掉/覆盖新移动的反馈。
+  const moveInFlightRef = useRef<number | null>(null);
+  // F-5: generation whose settle handler has already queued its real
+  // feedback (incl. cancelled→null) but whose finally has not freed the
+  // slot yet. A second attempt in that window must not overwrite the
+  // just-settled message with the phantom inFlight message.
+  const moveSettledRef = useRef<number | null>(null);
+  // F-4: generation that owns the visible inFlight phantom (if any), so a
+  // cancelled settle / old finally never leaves or clears another move's phantom.
+  const movePhantomGenerationRef = useRef<number | null>(null);
+  const moveGenerationRef = useRef(0);
+  // Mounted guard (mirrors LinearMoveControl): a move queued before
+  // unmount must not issue its Linear mutation from the finally drain,
+  // and a late settle must not update feedback/refresh on the dead
+  // instance. Pending moves are dropped on unmount.
+  const isMountedRef = useRef(true);
+  // F-3: latest onMoveTask/tasks for the finally drain — moveCard below is
+  // stable (no onMoveTask dep), so a queued move drained after the prop
+  // changed invokes the current callback with the freshest task snapshot
+  // (by taskId) instead of the closure captured when the first move began.
+  const onMoveTaskRef = useRef(onMoveTask);
+  const tasksRef = useRef(tasks);
+  // F-8: only bump refresh tick when the moved task is the open one.
+  const selectedTaskIdRef = useRef(selectedTaskId);
+  // F-8 (review): sync latest refs after commit, not during render — a
+  // discarded/concurrent render must not leak its props into the drain.
+  useEffect(() => {
+    onMoveTaskRef.current = onMoveTask;
+    tasksRef.current = tasks;
+    selectedTaskIdRef.current = selectedTaskId;
+  });
+  // Moves for a different task arriving while one is in flight are queued
+  // (latest per task) and drained on settle, not dropped.
+  const pendingMovesRef = useRef(
+    new Map<string, { task: KanbanOSTaskMeta; column: BoardColumnId }>(),
+  );
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      pendingMovesRef.current.clear();
+    };
+  }, []);
   const moveCard = useCallback(
-    (task: KanbanOSTaskMeta, column: BoardColumnId) => {
-      if (onMoveTask === undefined) return;
-      const inFlight = moveInFlightRef.current;
-      if (inFlight.has(task.taskId)) {
-        setMoveFeedback({ ok: false, messageId: "board.move.inFlight" });
+    (task: KanbanOSTaskMeta, column: BoardColumnId, preserveFeedback = false) => {
+      if (!isMountedRef.current) return;
+      const latestOnMoveTask = onMoveTaskRef.current;
+      if (latestOnMoveTask === undefined) return;
+      if (moveInFlightRef.current !== null) {
+        pendingMovesRef.current.set(task.taskId, { task, column });
+        // F-6: do NOT bump the generation — that would make the in-flight
+        // move's settle discard its real result (incl. failures/partial)
+        // with no feedback. Show inFlight now; the original settle still
+        // overwrites it with its real outcome (its finally only clears a
+        // still-phantom inFlight message when freeing the slot).
+        // F-5: unless that move already settled (its feedback is queued
+        // but unpainted and the slot not yet freed) — then preserve it.
+        if (moveSettledRef.current !== moveInFlightRef.current) {
+          movePhantomGenerationRef.current = moveInFlightRef.current;
+          setMoveFeedback({ ok: false, messageId: "board.move.inFlight" });
+        }
         return;
       }
-      inFlight.add(task.taskId);
-      setMoveFeedback(null);
+      const generation = ++moveGenerationRef.current;
+      moveInFlightRef.current = generation;
+      moveSettledRef.current = null;
+      // F-2: a drained move must not erase the just-settled (esp. failed)
+      // feedback of the previous move in the same tick.
+      if (!preserveFeedback) setMoveFeedback(null);
+      let settledFeedback: { ok: boolean; messageId: string } | null = null;
       // 用 Promise 链包住调用：同步抛错也转成拒绝，不会把任务留在在途集合里。
       void Promise.resolve()
-        .then(() => onMoveTask(task, column))
-        .then(setMoveFeedback, () => setMoveFeedback({ ok: false, messageId: "board.move.failed" }))
-        .finally(() => inFlight.delete(task.taskId));
+        .then(() => latestOnMoveTask(task, column))
+        .then(
+          (result) => {
+            if (generation !== moveGenerationRef.current || !isMountedRef.current) return;
+            // F-5: mark settled before queueing feedback, so a second
+            // attempt racing this settle cannot overwrite it (above).
+            moveSettledRef.current = generation;
+            if (movePhantomGenerationRef.current === generation)
+              movePhantomGenerationRef.current = null;
+            // cancelled（零写入）静默清反馈；partial（部分写入）必须展示。
+            settledFeedback = result.cancelled ? null : result;
+            setMoveFeedback(result.cancelled ? null : result);
+            if ((result.ok || result.partial) && selectedTaskIdRef.current === task.taskId)
+              setIssueRefreshTick((tick) => tick + 1);
+          },
+          () => {
+            if (generation !== moveGenerationRef.current || !isMountedRef.current) return;
+            moveSettledRef.current = generation;
+            if (movePhantomGenerationRef.current === generation)
+              movePhantomGenerationRef.current = null;
+            settledFeedback = { ok: false, messageId: "board.move.failed" };
+            setMoveFeedback(settledFeedback);
+          },
+        )
+        .finally(() => {
+          // Capture BEFORE nulling any ref (and before touching feedback):
+          // phase ownership + currency must be read from the pre-finally
+          // state, otherwise the phantom check below can never be true.
+          const isCurrentGeneration = generation === moveGenerationRef.current;
+          const ownsPhantom = movePhantomGenerationRef.current === generation;
+          const ownsSlot = moveInFlightRef.current === generation;
+          const isSettled = moveSettledRef.current === generation;
+          if (ownsSlot) {
+            moveInFlightRef.current = null;
+            if (moveSettledRef.current === generation) moveSettledRef.current = null;
+          }
+          if (ownsPhantom) movePhantomGenerationRef.current = null;
+          if (!isMountedRef.current) {
+            pendingMovesRef.current.clear();
+            return;
+          }
+          // F-1/F-2: only a still-current generation may clear its own
+          // phantom. A stale settle (a newer move bumped the generation)
+          // must not clear/strand the newer move's feedback; a phantom
+          // owned by a newer generation is likewise untouched here.
+          if (ownsSlot && isCurrentGeneration && ownsPhantom && !isSettled) {
+            setMoveFeedback((prev) => (prev?.messageId === "board.move.inFlight" ? null : prev));
+          }
+          if (ownsSlot && pendingMovesRef.current.size > 0) {
+            const next = pendingMovesRef.current.values().next().value;
+            if (next) {
+              pendingMovesRef.current.delete(next.task.taskId);
+              // F-3: execute the queued column intent with the latest task
+              // snapshot for that id (linkedIssues may have changed while
+              // queued); this stable moveCard reads the latest onMoveTask.
+              const freshTask =
+                tasksRef.current.find((candidate) => candidate.taskId === next.task.taskId) ??
+                next.task;
+              moveCard(freshTask, next.column, settledFeedback !== null);
+            }
+          }
+        });
     },
-    [onMoveTask],
+    [],
   );
   const visibleMobileColumn = view.columns.some((entry) => entry.column === mobileColumn)
     ? mobileColumn
@@ -286,6 +417,10 @@ export const BoardMainView = memo(function BoardMainView({
       </div>
       {selectedTask ? (
         <TaskWindow
+          // 按任务+workspace 定键：切换任务整体重挂载，窗口内派生状态（含列映射覆盖）
+          // 不会带着上一任务的值先渲染一帧（F-2）。
+          key={`${selectedTask.taskId}\0${linearColumnStateScopeKey(selectedTask.workspacePath, selectedTask.workspaceIdentity)}`}
+          issueRefreshTick={issueRefreshTick}
           task={selectedTask}
           column={
             view.columns.find((entry) =>

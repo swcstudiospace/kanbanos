@@ -263,7 +263,8 @@ function buildRuntime(
 const requestText = (messages: readonly ModelInputMessage[]) =>
   messages.map((message) => modelMessageContentToText(message.content)).join("\n");
 
-const NOTICE_HEADLINE = "The previous KanbanOS runtime process for this workspace exited unexpectedly";
+const NOTICE_HEADLINE =
+  "The previous KanbanOS runtime process for this workspace exited unexpectedly";
 const RUNTIME_EXIT_REASON = "the KanbanOS runtime process exited before it finished";
 
 /** 恢复后跑一轮，返回这一轮发给模型的文本。 */
@@ -685,5 +686,78 @@ describe("previous runtime reconciliation of Agent parts with structured launch 
     expect(text).toContain(`<output-file>${oldOutputFile}</output-file>`);
     expect(text).toContain("<task-id>agent_new_part</task-id>");
     expect(text).toContain(`<output-file>${newOutputFile}</output-file>`);
+  });
+});
+
+describe("undelivered background notifications after restart", () => {
+  /** 账本里上一代进程入账、尚未投递的记录；只实现恢复与投递会用到的三个端口。 */
+  async function storeWithAdmittedInputs(records: { id: string; kind: string; text: string }[]) {
+    const status = new Map(records.map((record) => [record.id, "admitted"]));
+    const store = Object.assign(await seedStore([]), {
+      async listSessionInputs() {
+        return records
+          .filter((record) => status.get(record.id) === "admitted")
+          .map((record, index) => ({
+            id: record.id,
+            sessionID: PARENT_ID,
+            kind: record.kind,
+            delivery: "queue",
+            payload: { text: record.text },
+            admittedSequence: index,
+            status: "admitted",
+            time: { created: OLD.childUpdated, updated: OLD.childUpdated },
+          }));
+      },
+      async settleSessionInput(input: { id: string; status: string }) {
+        status.set(input.id, input.status);
+      },
+      async markSessionInputPromoted(input: { id: string }) {
+        status.set(input.id, "promoted");
+      },
+    });
+    return { store, status };
+  }
+
+  const RESULT =
+    "<task-notification>\n<task-id>task-held</task-id>\n<status>completed</status>\n</task-notification>";
+
+  it("delivers them once with the next turn and still discards user input", async () => {
+    const { store, status } = await storeWithAdmittedInputs([
+      { id: "wake", kind: "backgroundNotification", text: RESULT },
+      { id: "typed", kind: "sendText", text: "queued before the crash" },
+    ]);
+    const requests: ModelInputMessage[][] = [];
+
+    const first = buildRuntime(store, requests);
+    await first.resumeFromStore();
+    expect(requests).toHaveLength(0);
+    expect(status.get("wake")).toBe("admitted");
+    expect(status.get("typed")).toBe("discarded");
+
+    await first.executeTurn("first turn after crash");
+    expect(requestText(requests[0]!)).toContain("<task-id>task-held</task-id>");
+    expect(requestText(requests[0]!)).not.toContain("queued before the crash");
+    expect(status.get("wake")).toBe("promoted");
+
+    const second = buildRuntime(store, requests);
+    await second.resumeFromStore();
+    await second.executeTurn("second turn");
+    expect(requestText(requests.at(-1)!).match(/<task-id>task-held<\/task-id>/g)).toHaveLength(1);
+  });
+
+  it("delivers them even when discarding an earlier user input fails", async () => {
+    const { store } = await storeWithAdmittedInputs([
+      { id: "typed", kind: "sendText", text: "queued before the crash" },
+      { id: "wake", kind: "backgroundNotification", text: RESULT },
+    ]);
+    store.settleSessionInput = async () => {
+      throw new Error("ledger unavailable");
+    };
+    const requests: ModelInputMessage[][] = [];
+
+    const runtime = buildRuntime(store, requests);
+    await runtime.resumeFromStore();
+    await runtime.executeTurn("first turn after crash");
+    expect(requestText(requests[0]!)).toContain("<task-id>task-held</task-id>");
   });
 });

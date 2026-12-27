@@ -3280,6 +3280,55 @@ describe("AgentRuntime tool loop", () => {
     expect(requestOrder).toEqual(["verifier-fail", "continuation", "verifier-pass"]);
   });
 
+  it("holds the goal as paused when the verifier fails without a next action", async () => {
+    const sessionId = createSessionId("runtime-target-loop-verifier-held");
+    const eventStore = createTestSessionEventStore();
+    const sessionStore = new RecordingSessionStore();
+    let modelRequests = 0;
+
+    const runtime = createTestAgentRuntime(
+      sessionId,
+      { mode: "build", workingDirectory: "/tmp/kanbanos-runtime-target-held" },
+      {
+        eventStore,
+        modelFactory: createTestModelFactory({
+          async generateText() {
+            modelRequests += 1;
+            return {
+              finishReason: "stop",
+              providerMetadata: undefined,
+              text: JSON.stringify({ passed: false, reason: "Cannot tell." }),
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        } as never),
+        sessionStore,
+      },
+    );
+
+    await runtime.ensureSessionPersistedForExternalActivity("/goal Held");
+    await sessionStore.setTarget({ objective: "Hold when unverifiable", sessionID: sessionId });
+
+    const result = await runtime.continueActiveTargetLoop({
+      trigger: "manual",
+      verifyBeforeFirstContinue: true,
+    });
+
+    expect(result).toBeNull();
+    expect(modelRequests).toBe(1);
+    expect(await sessionStore.readTarget({ sessionID: sessionId })).toMatchObject({
+      pauseReason: "verifier_unavailable",
+      status: "paused",
+    });
+    const changes = (await eventStore.getEvents(sessionId)).filter(
+      (event) => event.type === SessionEventType.TargetChanged,
+    );
+    expect(changes.at(-1)?.payload).toMatchObject({
+      action: "status_updated",
+      target: { pauseReason: "verifier_unavailable", status: "paused" },
+    });
+  });
+
   it("prompt command can run post-turn active target loop when requested", async () => {
     const sessionId = createSessionId("runtime-target-loop-prompt-opt-in");
     const eventStore = createTestSessionEventStore();
@@ -17237,12 +17286,14 @@ class RecordingSessionStore implements SessionStorePort {
   async updateTargetStatus(input: {
     sessionID: SessionId;
     status: GoalStatus;
+    pauseReason?: SessionGoal["pauseReason"];
   }): Promise<SessionGoal | null> {
     const current = this.targets.get(input.sessionID);
     if (!current) return null;
     const next = {
       ...current,
       status: input.status,
+      pauseReason: input.pauseReason,
       time: { ...current.time, updated: 2 },
     };
     this.targets.set(input.sessionID, next);

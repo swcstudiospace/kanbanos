@@ -125,6 +125,9 @@ export function collectLoginRuleHooks(login: Readonly<Record<string, unknown>> |
   };
   add(login.hook);
   add(login.afterExchange);
+  // 修复依据：`headersHook`（如 kimi-fingerprint）在请求时附加规则无法表达的请求头，属于需要移植的 hook。
+  // 旧版漏掉它，kimi-code 被误判为声明式流程。
+  add(login.headersHook);
   for (const endpoint of ["authorizeUrl", "device", "token"]) {
     const block = login[endpoint];
     if (typeof block !== "object" || block === null || Array.isArray(block)) continue;
@@ -287,6 +290,32 @@ function nestedRecord(
     : undefined;
 }
 
+/**
+ * Expands the `{base}` and `{auth}` placeholders of a rule endpoint from the rule's own `baseUrl` and
+ * `authUrl` values (the environment overrides are not read here). An endpoint that still holds a
+ * placeholder after expansion is treated as missing, so the flow is refused instead of posting to a
+ * literal `{base}/...` URL.
+ * 修复依据：stencil 的 authorizeUrl/token 使用 `{auth}` 占位，旧映射原样保留，导致请求字面量 URL。
+ */
+function expandRuleEndpoint(
+  login: Readonly<Record<string, unknown>>,
+  raw: string | undefined,
+): string | undefined {
+  if (raw === undefined) return undefined;
+  let url = raw;
+  if (url.includes("{base}")) {
+    const base = ruleString(nestedRecord(login, "baseUrl")?.value);
+    if (base === undefined) return undefined;
+    url = url.replaceAll("{base}", base);
+  }
+  if (url.includes("{auth}")) {
+    const auth = ruleString(nestedRecord(login, "authUrl")?.value);
+    if (auth === undefined) return undefined;
+    url = url.replaceAll("{auth}", auth);
+  }
+  return /[{}]/.test(url) ? undefined : url;
+}
+
 function ruleString(...candidates: readonly unknown[]): string | undefined {
   for (const candidate of candidates) {
     const value = asString(candidate);
@@ -376,14 +405,20 @@ export function declarativeProviderLoginFlow(
     PROVIDER_LOGIN_NATIVE_TOKEN_ENDPOINT_HOOKS.has(rawTokenEndpointHook)
       ? "xai-token-endpoint"
       : undefined;
-  const tokenEndpoint = ruleString(nestedRecord(login, "token", "url")?.value);
+  const tokenEndpoint = expandRuleEndpoint(
+    login,
+    ruleString(nestedRecord(login, "token", "url")?.value),
+  );
   const scopes = stringList(login.scopes);
   const missing: string[] = [];
   if (clientId === undefined) missing.push("clientId");
   if (tokenEndpoint === undefined && tokenEndpointHook === undefined) missing.push("tokenEndpoint");
 
   if (kind === "device-code") {
-    const deviceAuthorizationEndpoint = ruleString(nestedRecord(login, "device", "url")?.value);
+    const deviceAuthorizationEndpoint = expandRuleEndpoint(
+      login,
+      ruleString(nestedRecord(login, "device", "url")?.value),
+    );
     if (deviceAuthorizationEndpoint === undefined) missing.push("deviceAuthorizationEndpoint");
     if (
       missing.length > 0 ||
@@ -419,7 +454,10 @@ export function declarativeProviderLoginFlow(
     };
   }
   if (kind === "oauth-code") {
-    const authorizationEndpoint = ruleString(nestedRecord(login, "authorizeUrl")?.value);
+    const authorizationEndpoint = expandRuleEndpoint(
+      login,
+      ruleString(nestedRecord(login, "authorizeUrl")?.value),
+    );
     if (authorizationEndpoint === undefined) missing.push("authorizationEndpoint");
     // Devin shape: JSON {code, code_verifier} exchange without client_id (standard=false)。
     const tokenRecord = nestedRecord(login, "token");

@@ -6,6 +6,7 @@ import {
 } from "@kanbanos/shared";
 import { Button } from "@/components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog.js";
+import type { LinearColumnStateOverrides } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { buildTaskIssueTree, type TaskIssueNode } from "@/board/taskIssueSource.js";
 import { useTaskIssues } from "@/board/useTaskIssues.js";
@@ -13,6 +14,12 @@ import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
 import { LinkedIssuesSection } from "@/board/LinkedIssuesSection.js";
 import { TrackerTokenForm } from "@/board/TrackerTokenForm.js";
 import { LinearMoveControl } from "@/board/LinearMoveControl.js";
+import {
+  linearColumnStateScopeKey,
+  useInvalidLinearColumnStateOverrides,
+  useLinearColumnStateOverrides,
+  writeLinearColumnStateOverrides,
+} from "@/board/linearColumnStatePreference.js";
 import { deriveSessionTimeline, type SessionTimelineEntry } from "@/board/sessionTimelineModel.js";
 import { useServices } from "@/hooks/useServices.js";
 import { getTaskListRowActivity, isTaskListRowRunning } from "@/v4/taskListRowActivity.js";
@@ -25,6 +32,8 @@ export interface TaskWindowProps {
   readonly childSessions: readonly KanbanOSTaskMeta[];
   readonly onClose: () => void;
   readonly onOpenSession: (task: KanbanOSTaskMeta) => void;
+  /** F-6: refetch issues without remounting (preserves in-session trust). */
+  readonly issueRefreshTick?: number;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -81,10 +90,31 @@ export function TaskWindow({
   childSessions,
   onClose,
   onOpenSession,
+  issueRefreshTick,
 }: TaskWindowProps) {
   const { intl, locale } = useKanbanOSIntl();
-  const { state: issues, retry } = useTaskIssues(task);
+  const { state: issues, retry } = useTaskIssues(task, issueRefreshTick ?? 0);
   const { kanbanosTaskService } = useServices();
+  // 按 workspace 同步派生覆盖：调用方按 task+workspace 给 TaskWindow key（切换
+  // 即重挂载），但 keying 不是正确性前提——workspace scope 变化时在渲染期重置
+  // （React 推荐的 render-adjustment 模式），复用同一实例也不会先渲染上一
+  // workspace 的覆盖、再用它发移动（F-2/F-3）。readSafeLocalStorage 在 SSR
+  // 返回 {}，故渲染期读一次（仅 scope 变化时）无 SSR/tear 风险。
+  // Overrides are derived synchronously from the current task/scope via
+  // useMemo (F-15): a scope change recomputes in the same render, so a
+  // reused instance (no key) never renders the previous workspace's map
+  // nor can execute a move with it. Call sites also key TaskWindow by
+  // task+scope (BoardMainView), so remount is the common path.
+  // overridesVersion bumps after a save so the memo re-reads storage.
+  // F-21: external store via useSyncExternalStore — other-tab/writer
+  // changes notify subscribers; scope changes resnapshot synchronously.
+  const columnOverrides = useLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity);
+  const invalidColumnOverrides = useInvalidLinearColumnStateOverrides(
+    task.workspacePath,
+    task.workspaceIdentity,
+  );
+  const saveColumnOverrides = (overrides: LinearColumnStateOverrides): boolean =>
+    writeLinearColumnStateOverrides(task.workspacePath, task.workspaceIdentity, overrides);
   const [timelineState, setTimelineState] = useState<
     | { readonly status: "loading" }
     | { readonly status: "error" }
@@ -387,7 +417,16 @@ export function TaskWindow({
           </div>
           {task.linkedIssues?.some((issue) => issue.source === "linear") ? (
             <div className="mt-2">
-              <LinearMoveControl task={task} onMoved={retry} />
+              <LinearMoveControl
+                // 按任务+workspace 定键：切换任务时草稿在挂载时即按新任务同步初始化，
+                // 不出现「新任务的窗口渲染着旧任务草稿」的中间帧（F-2）。
+                key={`${task.taskId}\0${linearColumnStateScopeKey(task.workspacePath, task.workspaceIdentity)}`}
+                task={task}
+                onMoved={retry}
+                columnStateOverrides={columnOverrides}
+                invalidColumnStateOverrides={invalidColumnOverrides}
+                onSaveColumnStateOverrides={saveColumnOverrides}
+              />
             </div>
           ) : null}
         </section>

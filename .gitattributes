@@ -33,3 +33,9 @@ apps/kanbanos-cli/packages/visualize-plugin/skills/visualize/assets/vendor/** -t
 apps/kanbanos-cli/packages/design-plugin/skills/design/design-resources/** -text -whitespace linguist-vendored=true
 apps/kanbanos-cli/packages/design-plugin/hooks/design-rules text eol=lf
 apps/kanbanos-cli/packages/design-plugin/hooks/run-hook.cmd text eol=lf
+
+# TS 源码始终按文本出 diff：基线中曾含原始 NUL 字节的测试源码（如
+# packages/shared/test/substrate-mcp-entry.test.ts，现已改为 \u0000 转义）会让
+# git 把整段改动显示为 "Binary files differ"，评审无法看到内容。
+*.ts diff
+*.tsx diff

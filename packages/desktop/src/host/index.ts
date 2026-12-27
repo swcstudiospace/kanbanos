@@ -742,7 +742,10 @@ async function dispatchOffPeakRun(request: OffPeakRunDispatchRequest): Promise<{
       ? {}
       : await runtime.buildRequestAuth(request.serverTicketId);
     // 先写 running 再唤醒 CLI；否则新请求立即过期产生的 requeue 会被迟到确认覆盖。
-    await offPeakTaskRepo.markRunning(request.offPeakTaskId, { startedAt: Date.now() });
+    await offPeakTaskRepo.markRunning(request.offPeakTaskId, {
+      startedAt: Date.now(),
+      keepRetryState: true,
+    });
     try {
       const resident = await runtime.service.residentExecutions.deliverTicket(
         request.offPeakTaskId,

@@ -156,7 +156,7 @@ queued ──服务端 ready 且被派发──▶ running ───────
 - 派发执行：新对话 = createTask + sendPrompt；续已有对话 = resume sessionId + sendPrompt。permissionMode 随派发下发。
 - 中断恢复：app 重启发现 running 残留（进程已死）→ 置回 queued 队首，授权后重新发起尝试并 resume 同一 session 续跑（"重启后自动续跑"文案的实现口径）。
 - provider：闲时任务启动后，运行时 `sessionModelSelection` 维护闲时续跑选择，后台 Agent、SendMessage 恢复及 Bash 完成唤起继承同一执行归属和动态票据；临时闲时选择不写入普通 `runtime/model_selection`。用户消息被 CLI 接纳时立即接管整项任务，按 admission 顺序更新 Session Selection；只改模型菜单不接管。正在执行的子 agent 保留本轮模型，后续唤起与恢复用用户模型。permission/elicitation 响应不属于新用户消息，不改变套餐归属。
-- 派发失败分类：网络、Agent 启动等未知或可自愈错误为 `transient`，保持 queued 并按 30s 起、15min 封顶退避；用户 workspace 无可用模型、idle plan 无可用模型或双凭证缺失属于确定性 `permanent`，必须直接转 `failed`、记录原因并停止重试/重取号，由用户修复配置后重新提交。禁止把确定性配置错误伪装成长期“等待闲时算力”。
+- 派发失败分类：网络、Agent 启动等未知或可自愈错误为 `transient`，保持 queued 并按 30s 起、15min 封顶退避；退避时间与连续失败次数落在 `off_peak_tasks`（`retry_at` / `attempt_count`），scheduler 重启后沿用；连续失败 12 次后转 `paused` 挂起并保留 `last_error`，不再自动派发，用户「Continue」（或任务成功进入 running、手动 Pause）清零计数。验收场景：① transient 失败后、退避到期前重启 scheduler，任务不被认领；② 第 12 次连续失败后任务为 `paused`；③ Continue 后立即可认领且计数从 0 开始。另外，用户 workspace 无可用模型、idle plan 无可用模型或双凭证缺失属于确定性 `permanent`，必须直接转 `failed`、记录原因并停止重试/重取号，由用户修复配置后重新提交。禁止把确定性配置错误伪装成长期“等待闲时算力”。
 
 正式 UI 回放的主页布局与额度置灰场景也必须准备账号控制面、有效登录和当前连接。取号网关 mock 不提供 Registry 模型事实；未准备账号时不应假定创建入口可见。
 

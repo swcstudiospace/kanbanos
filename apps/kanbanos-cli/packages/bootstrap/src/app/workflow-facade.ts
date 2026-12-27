@@ -15,6 +15,7 @@ import {
   AgentRuntime,
   ExpertWorkflowRuntime,
   createExpertWorkflowDefinition,
+  holdInterruptedWorkflowRuns,
   type AgentRuntimeConfig,
   type AgentRuntimeDeps,
   type PermissionService,
@@ -79,6 +80,21 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
   });
   const builtInExpertWorkflowDefinition = createExpertWorkflowDefinition();
   const workflowRuntimeCache = new Map<string, ExpertWorkflowRuntime>();
+  // At construction this session owns no live run, so any run still marked in
+  // flight was left behind by an earlier process. Every entry point below waits
+  // for this before touching runs.
+  const interruptedRunsHeld = holdInterruptedWorkflowRuns({
+    cwd: deps.workingDirectory,
+    onWorkflowEvent: deps.appOptions.onWorkflowEvent,
+    sessionId: deps.sessionId,
+    store: workflowStore,
+  }).catch((error: unknown) => {
+    deps.logger.warn("Interrupted workflow run reconciliation failed", {
+      errorMessage: error instanceof Error ? error.message : String(error),
+      event: "workflow.run.reconcile_failed",
+      module: "bootstrap.app",
+    });
+  });
   const workflowAgentRunner: WorkflowAgentRunner = {
     run: async (request) => {
       await deps.prepareUserExecutionBoundary({ traceContext: request.traceContext });
@@ -186,6 +202,7 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
     runId?: string;
     workflowKind?: string;
   }): Promise<ExpertWorkflowRuntime> => {
+    await interruptedRunsHeld;
     if (input?.runId) {
       const snapshot = await workflowStore.readRun(input.runId, { signal: input.abortSignal });
       if (snapshot) {
@@ -211,6 +228,7 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
   };
 
   const listWorkflowRuns: NonNullable<WorkflowFacade["listWorkflows"]> = async (options) => {
+    await interruptedRunsHeld;
     let workflowKind = options?.workflowKind;
     if (options?.definitionId) {
       const definition = await resolveWorkflowDefinition({
@@ -240,6 +258,7 @@ export function createWorkflowFacade(deps: CreateWorkflowFacadeDeps): WorkflowFa
     input: { definitionId?: string; task: string; workflowKind?: string },
     defaultKind?: string,
   ) => {
+    await interruptedRunsHeld;
     const definition = await resolveWorkflowDefinition({
       definitionId: input.definitionId,
       workflowKind: input.workflowKind ?? defaultKind,

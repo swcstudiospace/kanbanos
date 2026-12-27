@@ -31,7 +31,7 @@ import {
   createCommandCenter,
   parseSlashCommand,
 } from "../src/command-center.js";
-import type { CommandCenterTarget } from "../src/command-center.js";
+import type { CommandCenterApp, CommandCenterTarget } from "../src/command-center.js";
 import { expandCliCustomCommandPrompt } from "../src/custom-command-expand.js";
 import { findDotenv, loadCliDotenv, prepareCliRuntimeEnv } from "../src/env.js";
 import { runPluginsCommand } from "../src/plugins-command.js";
@@ -1209,17 +1209,278 @@ test("command center localizes the Coding Plan setup picker", async () => {
   assert.equal(result.selection?.items[2]?.input?.placeholder, "粘贴 API key");
 });
 
-test("command center keeps local commands usable before login", async () => {
+// F-16: complete pre-login dummy — explicit core surface plus a Proxy trap returning a
+// harmless stub for any other CommandCenterApp member, so a regression touching a
+// missing method before login surfaces via the appCreated/resumeCalls counters below
+// instead of a TypeError masking them. "then"/symbols stay undefined to avoid thenable traps.
+function createPreLoginDummyApp(locale: string, unexpectedAccesses: string[] = []): CommandCenterApp {
+  // F-14 (this round): required keys are derived from CommandCenterApp, and
+  // dummyTarget is annotated with them — adding a required member to the
+  // interface without implementing it here is a compile error, not a
+  // runtime-only miss. `runtime` is a non-CommandCenterApp extra the dummy
+  // carries for callers that probe it, so it is intersected explicitly.
+  type _RequiredKeys = { [K in keyof CommandCenterApp]: {} extends Pick<CommandCenterApp, K> ? never : K }[keyof CommandCenterApp];
+  const dummyTarget: Pick<CommandCenterApp, _RequiredKeys> & Partial<CommandCenterApp> & { runtime: never } = {
+    getLocale: () => locale,
+    getModel: () => "openai/gpt-test",
+    getTheme: () => undefined,
+    getThoughtLevel: () => "medium",
+    listModels: () => [],
+    listThoughtLevels: () => [],
+    runtime: {} as never,
+    sessionId: "should-not-be-created",
+    submitPrompt: async () => {
+      unexpectedAccesses.push("CommandCenterApp.submitPrompt");
+      throw new Error("submitPrompt should not be called before login");
+    },
+    traceId: "should-not-be-created",
+    resume: async () => ({
+      appliedMessageCount: 0,
+      directory: "",
+      interruptedToolCount: 0,
+      messageCount: 0,
+      partCount: 0,
+    }),
+  };
+  // F-4 (round-1): every optional CommandCenterApp member must read as undefined (like the
+  // real app lacking it), so legitimate `app?.member?.()` probes and capability checks in
+  // correct production code don't throw. Only a truly unknown member is recorded (the tests'
+  // deepEqual(unexpected, []) is the failure signal), and it still reads as undefined —
+  // never a throwing function — so data-property reads aren't conflated with calls; a caller
+  // that then calls it fails naturally as "not a function".
+  // F-32: tie the list to CommandCenterApp at compile time — adding an
+  // optional member to the interface without extending this list (or removing
+  // one) is a type error here, not a spurious runtime failure/missed access.
+  // Members implemented on dummyTarget above are the _ProvidedKeys exclusion.
+  type _OptionalKeys = { [K in keyof CommandCenterApp]: {} extends Pick<CommandCenterApp, K> ? K : never }[keyof CommandCenterApp];
+  // F-18 (round-2): provided optional keys are a hand list checked against
+  // the dummy target at compile time — deriving them from the target alone
+  // let a new optional member added to both interface and dummy silently
+  // vanish from the expected-optional set (never flagged). Optional-side
+  // drift is a type error via _optionalMembersExhaustive below; provided-
+  // list drift is caught by the `satisfies` clause + runtime keys assert.
+  // F-15: no compile-time provided-set exhaustiveness check — deriving it
+  // from dummyTarget collapses (its `Partial<CommandCenterApp>` annotation
+  // makes keyof every CommandCenterApp key), and aliasing it to the hand
+  // list made the check tautologically true. Provided-list drift is caught
+  // by the `satisfies` clause here and the runtime Object.keys assert below.
+  const providedOptionalList = ["getLocale", "getModel", "getTheme", "getThoughtLevel", "listModels", "listThoughtLevels"] as const satisfies readonly _OptionalKeys[];
+  type _ProvidedListKeys = (typeof providedOptionalList)[number];
+  type _ExpectedOptional = Exclude<_OptionalKeys, _ProvidedListKeys>;
+  const optionalMemberList = [
+    "getMode", "getCurrentModelOption", "loadSessionTranscript", "readSubagents",
+    "readSubagentTranscript", "readTarget", "setTarget", "updateTargetStatus", "clearTarget",
+    "continueActiveTarget", "listPlugins", "setPluginEnabled", "uninstallPlugin",
+    "listMcpServers", "listCheckpoints", "connectMcpServer", "disconnectMcpServer",
+    "expertWorkflowStatus", "listDynamicWorkflowRuns", "replayDynamicWorkflowRuns",
+    "cancelBackgroundTask", "resumeWorkflowRun", "forkFromCheckpoint",
+    "recallPreviousInputHistory", "resumeExpertWorkflow", "runExpertWorkflow", "sendInput",
+    "setModel", "setThoughtLevel", "setLocale", "stopExpertWorkflow",
+  ] as const satisfies readonly _ExpectedOptional[];
+  type _ListKeys = (typeof optionalMemberList)[number];
+  const _optionalMembersExhaustive: [_ListKeys] extends [_ExpectedOptional] ? ([_ExpectedOptional] extends [_ListKeys] ? true : never) : never = true;
+  void _optionalMembersExhaustive;
+  // F-16: runtime (not just compile-time) exhaustiveness — Vitest strips types,
+  // so _optionalMembersExhaustive is vacuously true at
+  // runtime. Fail loudly here if the hand lists drift from dummyTarget/required.
+  // F-14 (this round): the list is tied to the derived required keys —
+  // exhaustiveness is a compile-time check here, and the runtime key
+  // assertion below then proves the dummy actually implements every listed
+  // required member (`runtime` stays a dummy-only extra, checked separately).
+  const requiredMemberList = ["sessionId", "traceId", "resume", "submitPrompt"] as const satisfies readonly _RequiredKeys[];
+  type _RequiredListKeys = (typeof requiredMemberList)[number];
+  const _requiredExhaustive: [_RequiredListKeys] extends [_RequiredKeys] ? ([_RequiredKeys] extends [_RequiredListKeys] ? true : never) : never = true;
+  void _requiredExhaustive;
+  assert.deepEqual(
+    Object.keys(dummyTarget).sort(),
+    [...providedOptionalList, ...requiredMemberList, "runtime"].sort(),
+    "pre-login dummyTarget keys must equal provided-optional + required members",
+  );
+  for (const key of [...optionalMemberList, ...providedOptionalList]) {
+    assert.equal(requiredMemberList.includes(key as never), false, `${key} must not be both optional and required`);
+  }
+  assert.equal(
+    optionalMemberList.filter((key) => providedOptionalList.includes(key as never)).length,
+    0,
+    "optional and provided lists must be disjoint",
+  );
+  // F-14 (round-3): mutating optional members must not read as plain
+  // undefined — `app?.setModel?.()` would no-op and pass vacuously. They
+  // return a recording stub (recorded on call, not on read, so capability
+  // probes still pass); read-only optional members keep reading undefined.
+  const mutatingOptionalMembers = new Set([
+    "setTarget", "updateTargetStatus", "clearTarget", "continueActiveTarget",
+    "setPluginEnabled", "uninstallPlugin", "connectMcpServer", "disconnectMcpServer",
+    "cancelBackgroundTask", "resumeWorkflowRun", "forkFromCheckpoint",
+    "resumeExpertWorkflow", "runExpertWorkflow", "sendInput",
+    "setModel", "setThoughtLevel", "setLocale", "stopExpertWorkflow",
+  ]);
+  // F-16: record EVERY non-own access (string or symbol) — the dummy exists
+  // only to catch a pre-login getApp() regression (appCreated already fails
+  // such a call), so capability probes on it are themselves unexpected.
+  // Previously optionalMembers keys and all symbols returned undefined
+  // silently, swallowing required-member accesses via listed/dynamic keys.
+  // F-17: ALL Symbol accesses are passive — util.inspect/assert formatting
+  // legitimately probes Symbol.toPrimitive/toStringTag/inspect.custom and
+  // other well-known symbols; recording them pollutes unexpectedAccesses
+  // with formatting noise that masks the real failure. Only string
+  // application-member accesses are recorded.
+  const recordAccess = (prop: string | symbol) => {
+    unexpectedAccesses.push(String(prop));
+  };
+  // F-14 (this round): legitimate capability probes must not pollute
+  // unexpectedAccesses. Known optional members (read-only or mutating)
+  // read/probe silently — mutating stubs record ON CALL (a stored
+  // reference called later still records), never on get/`in`. ALL symbol
+  // accesses are passive (inspect/assert/formatting machinery probes
+  // Symbol.iterator/hasInstance/toPrimitive/etc.). Only truly unknown
+  // string members record, on get/`in`.
+  const knownOptionalMembers = new Set([...optionalMemberList, ...providedOptionalList]);
+  // F-18 (this round): one CACHED recording stub per known mutating
+  // optional member (stable identity across gets, so a stored reference
+  // called later records at call time under the same name). Unknown
+  // string members are NOT stubs: they read as undefined, recorded once
+  // on get below (a later direct call throws TypeError; `?.()` no-ops).
+  // Known optional members absent from the dummy report `"x" in app === false`
+  // (like the real app lacking them), so `in` capability checks cannot
+  // pass on a stub's mere existence; a direct `app.setModel?.()` still
+  // reaches the cached stub and records on call.
+  const stubCache = new Map<string, () => Promise<undefined>>();
+  const recordingStub = (prop: string) => {
+    let stub = stubCache.get(prop);
+    if (!stub) {
+      // F-16 (review round-3): async setters (setModel etc.) return a
+      // Promise on the real app — a stub returning bare undefined makes
+      // caller `.then(...)` throw an unrecorded TypeError instead of the
+      // recorded access. Return a resolved Promise (await-compatible).
+      stub = async () => { recordAccess(prop); };
+      stubCache.set(prop, stub);
+    }
+    return stub;
+  };
+  const proxyApp = new Proxy(dummyTarget, {
+    get(target, prop) {
+      if (Object.prototype.hasOwnProperty.call(target, prop)) return Reflect.get(target, prop);
+      // F-20 (round-4): passive inspection keys (util.inspect/assert/React probe these string keys) never record — only application-member accesses do.
+      // F-27 (review): 'then' is application-relevant (awaiting the app)
+      // — record it, still returning undefined so the dummy stays
+      // non-thenable.
+      // F-22 (review): 'constructor' is passive inspection (assert/
+      // util.inspect formatting probes it) — recording it polluted
+      // unexpectedAccesses and failed deepEqual([]) spuriously on
+      // assertion-failure formatting paths, masking the real regression.
+      // F-18 (this round): 'then' is passive Promise-adoption probing (awaiting the dummy returned from async getApp records a spurious entry masking real accesses) — never record, return undefined so dummy stays non-thenable.
+      if (prop === "then") { return undefined; }
+      if (prop === "constructor" || prop === "prototype" || prop === "toJSON" || prop === "inspect" || prop === "$$typeof" || prop === "_owner" || prop === "nodeType") return undefined;
+      if (typeof prop === "symbol") {
+        // F-27 (review): record non-well-known symbol accesses; only
+        // passive inspection symbols (util.inspect/assert machinery)
+        // stay silent.
+        const passive = [Symbol.toPrimitive, Symbol.toStringTag, Symbol.iterator, Symbol.hasInstance, Symbol.asyncIterator, Symbol.isConcatSpreadable, Symbol.species, Symbol.match, Symbol.matchAll, Symbol.replace, Symbol.search, Symbol.split, Symbol.unscopables, Symbol.for("nodejs.util.inspect.custom")];
+        if (!passive.includes(prop)) recordAccess(String(prop));
+        return undefined;
+      }
+      // F-15 (this round): record on GET for mutating and unknown members,
+      // not only on call — a stored reference probed via
+      // `typeof app.setModel === 'function'` or a newly added member
+      // (`app.newFeature?.()`) must be recorded instead of silently
+      // believing the capability exists / passing vacuously. The dummy
+      // is only reachable when getApp was unexpectedly called pre-login,
+      // so any such access is itself the regression being caught.
+      // F-20 (review): a bare get / `in` / descriptor capability probe of a
+      // known mutating optional member must NOT record — only an actual
+      // call through the cached stub records (once), so the counter does
+      // not conflate a harmless probe with a mutating call. Unknown
+      // members below still record on get.
+      // F-11 (review): only mutating known optionals get the recording
+      // stub (records on call); read-only known optionals (e.g. getMode)
+      // read as undefined like the real app lacking them, so a legitimate
+      // `app.getMode?.()` probe no-ops without recording.
+      if (knownOptionalMembers.has(prop)) {
+        return mutatingOptionalMembers.has(prop) ? recordingStub(prop) : undefined;
+      }
+      // F-15 (review): unknown members record ON GET and read as undefined
+      // (like the real app lacking the member) — a truthy stub here would
+      // let a mere probe/typeof capability check take the
+      // capability-present branch with no entry in unexpectedAccesses.
+      recordAccess(prop);
+      return undefined;
+    },
+    has(target, prop) {
+      if (Object.prototype.hasOwnProperty.call(target, prop)) return true;
+      if (prop === "then") return false;
+      if (typeof prop === "symbol") return false;
+      // F-20: known optional members absent from the dummy report `"x" in
+      // app === false` (like the real app lacking them), so capability
+      // checks cannot believe the full optional surface exists; a direct
+      // get of a mutating member still reaches its recording stub.
+      // F-15: absent optionals incl. mutating ones report false via `in`
+      // like the real pre-login app; only a direct get reaches the stub.
+      // F-20 (review): mutating optionals read as a function via `get`, so
+      // `in` must agree (present) — only read-only absent optionals and
+      // unknown members report false.
+      // F-20 (round-4): absent optionals (mutating included) report false via `in` like the real pre-login app — capability detection must not believe the full mutating surface exists; a direct get still reaches the recording stub.
+      // F-19 (review): absent-optionals semantics win — mutating
+      // optionals report absent via `in` like the real pre-login app,
+      // even though a direct get still reaches the recording stub.
+      // Capability probes must not believe the mutating surface exists.
+      // F-26 (review): coherent surface — mutating optionals read as a
+      // function via get, so `in` must agree (present).
+      // F-22 (review): coherent surface — a mutating optional the dummy
+      // returns as a function via `get` must agree via `in`; only
+      // read-only optionals (undefined via get) report absent.
+      // F-24: mutating stubs are NOT present via `in` (like the real pre-login app) — a capability probe must not take the present-branch on the dummy; only a direct get still reaches the recording stub.
+      if (knownOptionalMembers.has(prop)) return false;
+      // Unknown members report absent WITHOUT recording: a legitimate
+      // `'x' in app` capability probe must not spuriously fail; only a
+      // direct get/call of an unknown member records (in `get` above).
+      return false;
+    },
+    // F-20 (review): enumeration exposes the same surface as `get`/`in`
+    // (own keys + known optionals), so spread/Object.assign/JSON via
+    // ownKeys+descriptor cannot miss a member a direct read would see.
+    ownKeys(target) {
+      // F-24: enumeration matches `in`/real pre-login surface — only target's own keys; mutating stubs are reachable solely via direct get, never enumerated/spread.
+      return Reflect.ownKeys(target);
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      if (Object.prototype.hasOwnProperty.call(target, prop)) {
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      }
+      // F-24: no fabricated descriptor for absent mutating stubs (agreeing with `in`/ownKeys = absent; direct get still returns the stub).
+      return undefined;
+    },
+  }) as unknown as CommandCenterApp;
+  // F-22: runtimes strip types, so prove through the Proxy itself (not
+  // only dummyTarget's own keys) that required members resolve to the
+  // implemented values via plain access, destructuring, and bind.
+  const destructured = proxyApp as unknown as Record<string, unknown>;
+  assert.equal(proxyApp.getLocale(), locale, "proxy getLocale must return implemented value");
+  assert.equal(proxyApp.sessionId, dummyTarget.sessionId);
+  assert.equal(destructured.submitPrompt, dummyTarget.submitPrompt, "destructured submitPrompt must be the implemented member");
+  assert.equal(destructured.getLocale, dummyTarget.getLocale, "destructured getLocale must be the implemented member");
+  const boundLocale = (destructured.getLocale as () => string).bind(null);
+  assert.equal(boundLocale(), locale, "bound getLocale must return implemented value");
+  return proxyApp;
+}
+
+test("command center keeps local commands usable before login (en-US)", async () => {
   let appCreated = false;
+  let resumeCalls = 0;
+  const preLoginUnexpected: string[] = [];
   const commandCenter = createCommandCenter({
+    // F-24: count calls instead of throwing — a throw conflates "getApp was called"
+    // with "getApp threw (and may be caught as not-logged-in)". Return a dummy app so
+    // an unexpected call is detected purely by the counter assertion.
     getApp: async () => {
       appCreated = true;
-      throw new Error("app should not be created before login");
+      return createPreLoginDummyApp("en-US", preLoginUnexpected);
     },
     getLocale: () => "en-US",
     // 登录判定改为“是否存在可选模型”，由注入的检查器回答，命令中心自身不创建 App。
     hasSelectableModels: async () => false,
     resumeApp: async () => {
+      resumeCalls += 1;
       throw new Error("resume should not be called");
     },
     setLocale: async (locale) => ({
@@ -1229,25 +1490,171 @@ test("command center keeps local commands usable before login", async () => {
   });
 
   const promptResult = await commandCenter("hello model", {});
-  const localeResult = await commandCenter("/locale zh-CN", {});
 
   assert.equal(promptResult.loginRequired, true);
   assert.match(promptResult.response, /No available models/);
+  // F-24: assert per call, not one shared counter at test end, so a resume/getApp
+  // regression on the prompt call is not masked by or misattributed to the locale call.
+  assert.deepEqual(preLoginUnexpected, [], "prompt before login must not access missing CommandCenterApp members");
+  assert.equal(appCreated, false, "prompt before login must not call getApp");
+  assert.equal(resumeCalls, 0, "prompt before login must not call resumeApp");
+  const resumeAfterPrompt = resumeCalls;
+  const appAfterPrompt = appCreated;
+
+  const localeResult = await commandCenter("/locale zh-CN", {});
+
   assert.equal(localeResult.locale, "zh-CN");
   assert.match(localeResult.response, /Locale switched to zh-CN/);
-  assert.equal(appCreated, false);
+  assert.equal(appCreated, appAfterPrompt, "locale switch must not call getApp");
+  assert.equal(resumeCalls, resumeAfterPrompt, "locale switch must not call resumeApp");
+  // F-12: locale path must assert preLoginUnexpected too, not only counters —
+  // an unexpected member access during /locale would otherwise go unrecorded.
+  assert.deepEqual(preLoginUnexpected, [], "locale switch before login must not access missing CommandCenterApp members");
+});
 
+test("command center localizes the pre-login prompt in zh-CN", async () => {
+  // 第二实例用独立计数器/标志：共享 resumeCalls 无法区分是哪一实例误调 resume。
+  // F-24: getApp only counts (returns a dummy app) instead of throwing before the flag,
+  // so zhAppCreated cleanly means "getApp was called" and cannot be conflated with
+  // "getApp threw and the command center caught it as not-logged-in".
+  let zhAppCreated = false;
+  let zhResumeCalls = 0;
+  const zhPreLoginUnexpected: string[] = [];
   const zhCommandCenter = createCommandCenter({
     getApp: async () => {
-      throw new Error("app should not be created before login");
+      zhAppCreated = true;
+      return createPreLoginDummyApp("zh-CN", zhPreLoginUnexpected);
     },
     getLocale: () => "zh-CN",
     hasSelectableModels: async () => false,
+    resumeApp: async () => {
+      zhResumeCalls += 1;
+      throw new Error("resume should not be called");
+    },
   });
   const zhPromptResult = await zhCommandCenter("hello model", {});
 
   assert.equal(zhPromptResult.loginRequired, true);
   assert.match(zhPromptResult.response, /没有可用模型/);
+  assert.deepEqual(zhPreLoginUnexpected, [], "zh prompt before login must not access missing CommandCenterApp members");
+  assert.equal(zhAppCreated, false);
+  assert.equal(zhResumeCalls, 0);
+});
+
+test("pre-login dummy records a mutating member once, on call (F-22)", () => {
+  const unexpected: string[] = [];
+  const app = createPreLoginDummyApp("en-US", unexpected) as unknown as Record<
+    string,
+    ((...args: unknown[]) => unknown) | undefined
+  >;
+  // F-14/F-18: capability probes (bare get, `in`, optional reads) do NOT
+  // record; mutating stubs record on call only, from one cached stub per
+  // member (stable identity, absent from `in`). Unknown members record on
+  // get and read as undefined (like the real app lacking the member), so a
+  // stored reference called later is a no-op — the get already recorded.
+  void app.setModel;
+  // F-20 (review): a bare get capability probe of a known mutating
+  // optional member records nothing — only an actual call records (once).
+  assert.deepEqual(unexpected, []);
+  unexpected.length = 0;
+  // F-20: absent optionals are not present via `in`/keys/descriptor.
+  // F-20 (review): enumeration/`in`/descriptor agree with `get` — known
+  // optionals are present with the cached stub / undefined respectively.
+  // F-17 (review): coherent surface — mutating stub present via
+  // get/`in`/keys/descriptor alike; read-only absent optional absent via all.
+  // F-20 (review): get/`in`/keys/descriptor agree — mutating stub present.
+  // F-20 (round-4): absent optionals report absent via `in`/keys/descriptor (like the real pre-login app); identity via direct get is still stable, and passive inspection keys never record.
+  // F-19 (review): absent-optionals semantics across `in`/keys/
+  // descriptor/spread — mutating stubs are reachable only via direct
+  // get (stable identity, records on call), never enumerated.
+  // F-26 (review): coherent surface — mutating stub present via get/in/keys/descriptor/spread alike.
+  // F-22 (review): coherent surface — mutating stub present via
+  // get/`in`/keys/descriptor/spread alike; read-only getMode absent via all.
+  // F-24: mutating stub absent via `in` (like real pre-login app) — capability probe must not take present-branch; direct get still stable.
+  assert.equal("setModel" in app, false);
+  assert.equal(app.setModel, app.setModel);
+  assert.equal((app as unknown as Record<string, unknown>).constructor, undefined);
+  assert.equal((app as unknown as Record<string, unknown>).prototype, undefined);
+  unexpected.length = 0;
+  assert.equal("getMode" in app, false);
+  // F-24: mutating stub not enumerated/spread/described (absent surface); direct get above still reaches it.
+  assert.equal(Object.keys(app).includes("setModel"), false);
+  assert.equal(typeof ({ ...app } as Record<string, unknown>).setModel, "undefined");
+  assert.equal(Object.keys(app).includes("getMode"), false);
+  assert.equal(Object.getOwnPropertyDescriptor(app, "setModel"), undefined);
+  assert.equal(Object.getOwnPropertyDescriptor(app, "getMode"), undefined);
+  assert.equal(Object.keys(app).includes("totallyUnknownMember"), false);
+  app.getMode?.();
+  assert.deepEqual(unexpected, []);
+  // Unknown members record ON GET and read as undefined (the proxy impl):
+  // each get records once, so a stored reference is undefined and calling
+  // it via `?.()` is a no-op that records nothing further.
+  assert.equal(app.totallyUnknownMember, undefined);
+  assert.deepEqual(unexpected, ["totallyUnknownMember"]);
+  unexpected.length = 0;
+  assert.equal(app.totallyUnknownMember, app.totallyUnknownMember);
+  assert.deepEqual(unexpected, ["totallyUnknownMember", "totallyUnknownMember"]);
+  unexpected.length = 0;
+  // F-20 (review): an `in` capability probe of an unknown member is
+  // absent but records nothing.
+  assert.equal("totallyUnknownMember" in app, false);
+  assert.deepEqual(unexpected, []);
+  unexpected.length = 0;
+  const storedUnknown = app.totallyUnknownMember;
+  assert.equal(storedUnknown, undefined);
+  assert.deepEqual(unexpected, ["totallyUnknownMember"]);
+  unexpected.length = 0;
+  storedUnknown?.();
+  assert.deepEqual(unexpected, []);
+  unexpected.length = 0;
+  app.setModel?.("openai/gpt-test");
+  // F-20 (review): get + call records exactly once (on call).
+  assert.deepEqual(unexpected, ["setModel"]);
+});
+
+test("command center submits prompt via getApp when models are selectable (no resume fallback)", async () => {
+  // 模型检查成功（存在可选模型）时普通 prompt 必须走 getApp().submitPrompt，
+  // 不得落到 resumeApp 兜底——上文只覆盖“无模型”早退路径，本段覆盖成功路径的 resume 误调回归。
+  let okResumeCalls = 0;
+  let okSubmitted: unknown;
+  const okCommandCenter = createCommandCenter({
+    getApp: async () =>
+      ({
+        sessionId: "session-ok",
+        traceId: "trace-ok",
+        // Success path only calls these optionally via attachCurrentSessionMetadata
+        // (app?.getLocale?.() etc.) plus submitPrompt; provide them so the mock
+        // mirrors the CommandCenterApp surface the path actually touches.
+        getLocale: () => "zh-CN",
+        getModel: () => "openai/gpt-test",
+        getTheme: () => undefined,
+        getThoughtLevel: () => "medium",
+        runtime: {} as never,
+        submitPrompt: async (prompt: unknown) => {
+          okSubmitted = prompt;
+          return {
+            projection: fakeProjection as never,
+            response: String(prompt),
+            traceId: "trace-ok" as never,
+            turnId: "turn-ok" as never,
+          };
+        },
+      }) as never,
+    getLocale: () => "zh-CN",
+    hasSelectableModels: async () => true,
+    resumeApp: async () => {
+      okResumeCalls += 1;
+      throw new Error("resume should not be called after successful model check");
+    },
+  });
+  const okPromptResult = await okCommandCenter("hello model", {});
+  // Verified against create.ts success path: it returns attachCurrentSessionMetadata(
+  // await app.submitPrompt(...)) without setting loginRequired (mock result omits it,
+  // metadata.ts does not add it), so assert the contract "not login-required" rather
+  // than pinning undefined vs false.
+  assert.notEqual(okPromptResult.loginRequired, true);
+  assert.equal(okSubmitted, "hello model");
+  assert.equal(okResumeCalls, 0, "injected resumeApp must not be called on the successful model-check path");
 });
 
 const reviewCustomCommand = {

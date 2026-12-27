@@ -21,6 +21,12 @@ import {
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleParamsSchema,
   kanbanosToolkitToggleResultSchema,
+  kanbanosSubstrateAttachStatusParamsSchema,
+  kanbanosSubstrateAttachStatusResultSchema,
+  kanbanosSteeringPauseParamsSchema,
+  kanbanosSteeringPauseResultSchema,
+  kanbanosSteeringReceiveResultSchema,
+  kanbanosSteeringRequestSchema,
 } from "./toolkit.js";
 import {
   kanbanosMuseBridgeConnectParamsSchema,
@@ -4553,6 +4559,9 @@ export const kanbanosProtocolMethods = {
   // 五个内置工具（Core/Ultrathink/Substrate/Swarm/Realm）的状态快照与开关（specs/five-tools-boot-runtime.md）。
   toolkitSnapshot: "toolkit/snapshot",
   toolkitToggle: "toolkit/toggle",
+  substrateAttachStatus: "substrate/attachStatus",
+  substrateSteeringPause: "substrate/steeringPause",
+  substrateSteering: "substrate/steering",
   // Provider 登录会话（首次启动引导与设置共用；规格 specs/provider-onboarding.md）。
   providerLoginCatalog: "provider/loginCatalog",
   providerLoginBegin: "provider/loginBegin",
@@ -4722,6 +4731,18 @@ export const kanbanosProtocolSessionMethodContracts = {
   [kanbanosProtocolMethods.toolkitToggle]: {
     params: kanbanosToolkitToggleParamsSchema,
     result: kanbanosToolkitToggleResultSchema,
+  },
+  [kanbanosProtocolMethods.substrateAttachStatus]: {
+    params: kanbanosSubstrateAttachStatusParamsSchema,
+    result: kanbanosSubstrateAttachStatusResultSchema,
+  },
+  [kanbanosProtocolMethods.substrateSteeringPause]: {
+    params: kanbanosSteeringPauseParamsSchema,
+    result: kanbanosSteeringPauseResultSchema,
+  },
+  [kanbanosProtocolMethods.substrateSteering]: {
+    params: kanbanosSteeringRequestSchema,
+    result: kanbanosSteeringReceiveResultSchema,
   },
   [kanbanosProtocolMethods.providerLoginCatalog]: {
     params: kanbanosProviderLoginCatalogParamsSchema,

@@ -407,10 +407,22 @@ export const WorkflowRunSnapshotSchema = z.object({
   artifacts: z.array(WorkflowArtifactSchema),
   completedAt: z.string().optional(),
   createdAt: z.string(),
+  /** Final-critic evidence and attempt budget, keyed by critic phase. */
+  critics: z
+    .record(
+      z.string(),
+      z.object({
+        iterations: z.number().int().nonnegative(),
+        verdict: z.enum(["pass", "fail"]),
+      }),
+    )
+    .optional(),
   currentPhase: WorkflowPhaseIdSchema.optional(),
   cwd: z.string(),
   definitionId: z.string().min(1).optional(),
   definitionVersion: z.string().min(1).optional(),
+  /** Scheduler consecutive node error count, keyed by scheduled phase. */
+  errorStreaks: z.record(z.string(), z.number().int().nonnegative()).optional(),
   graph: WorkflowGraphSchema,
   kind: WorkflowKindSchema,
   phaseOrder: z.array(WorkflowPhaseIdSchema),

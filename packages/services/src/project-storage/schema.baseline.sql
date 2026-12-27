@@ -87,7 +87,7 @@ CREATE TABLE off_peak_tasks (
         last_error         TEXT,
         created_at         INTEGER NOT NULL,
         updated_at         INTEGER NOT NULL
-      , project_id TEXT, host_id TEXT, additional_directories TEXT);
+      , project_id TEXT, host_id TEXT, additional_directories TEXT, retry_at INTEGER);
 
 CREATE TABLE project_roots (
  project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,

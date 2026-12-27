@@ -40,6 +40,11 @@ export function BoardPage({
       ]),
     [credentialService],
   );
+  // 拖放/键盘路径不读持久化覆盖（F-6）：该路径没有目标状态展示/确认，
+  // 而覆盖仅按 trim(identity)||path 存于 localStorage、可被碰撞的
+  // workspace 身份共享，静默套用会以用户 token 把 issue 移到他人选定状态。
+  // 拖拽/键盘一律用列默认状态；自定义映射只在任务窗口（展示目标状态、
+  // 用户显式保存后移动）生效。
   const moveTask = useCallback(
     (task: KanbanOSTaskMeta, column: BoardColumnId) =>
       attemptLinearColumnMove({

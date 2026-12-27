@@ -262,6 +262,8 @@ export interface KanbanOSAppOptions {
     event: import("@kanbanos/shared").OffPeakLifecycleNotification,
   ) => void;
   env?: NodeJS.ProcessEnv;
+  /** Live verified-attach gate for substrate MCP preparation (F-2): a callback, not an env value, so cloning/spreading `env` cannot freeze the pre-attach "0". `undefined` = no substrate gate (non-entrypoint callers). */
+  substrateEnabled?: () => boolean | undefined;
   platform?: NodeJS.Platform | string;
   projectConfigPath?: string;
   skipUserConfig?: boolean;

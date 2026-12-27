@@ -51,9 +51,6 @@ const inFlight = new Map<string, InFlight>();
 
 // ---- 闲时任务（off-peak）----
 const offPeakRepo = new OffPeakTaskRepo();
-/** 进程内退避表：offPeakTaskId → 下次允许派发时间/已失败次数。scheduler 重启即重置，无害。 */
-const offPeakRetryAt = new Map<string, number>();
-const offPeakRetryAttempts = new Map<string, number>();
 /** 在途派发集合：仅用于退出时释放认领；迟到结果凭 offPeakTaskId 即可结算，不依赖它。 */
 const offPeakInFlight = new Set<string>();
 
@@ -236,16 +233,8 @@ async function reportOffPeakActiveCount(): Promise<void> {
 
 // ---- 闲时任务派发 ----
 
-/**
- * 认领后派发闲时任务。退避中的任务立即释放认领等下轮（进程内退避表；每轮 claim+release
- * 两次写，任务数小、WAL 下开销可忽略——若退避任务成规模再把退避下沉进 claimDue）。
- */
+/** 认领后派发闲时任务；退避中的任务由 claimDue 按 retry_at 过滤，不会到达这里。 */
 async function handleOffPeakClaimed(task: KanbanOSOffPeakTask, now: number): Promise<void> {
-  const retryAt = offPeakRetryAt.get(task.offPeakTaskId) ?? 0;
-  if (retryAt > now) {
-    await offPeakRepo.releaseClaim(task.offPeakTaskId, { now });
-    return;
-  }
   if (!task.modelSelection) {
     // 仓库只认领 schedulable=1 的任务，而清空 Selection 时会同步写 schedulable=0，
     // 所以这里理论上不可达；保留守卫是为了不把"待修复"任务派发成无模型的 run。
@@ -405,21 +394,14 @@ parentPort?.on("message", (event: Electron.MessageEvent) => {
   }
   if (msg.type === "offpeak-dispatch-result") {
     offPeakInFlight.delete(msg.offPeakTaskId);
-    void settleOffPeakDispatchResult(
-      {
-        repo: offPeakRepo,
-        retryAt: offPeakRetryAt,
-        retryAttempts: offPeakRetryAttempts,
-        now: Date.now,
-        log,
+    void settleOffPeakDispatchResult({ repo: offPeakRepo, now: Date.now, log }, msg).catch(
+      (error) => {
+        log(
+          "error",
+          `settle off-peak dispatch result failed task=${msg.offPeakTaskId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
       },
-      msg,
-    ).catch((error) => {
-      log(
-        "error",
-        `settle off-peak dispatch result failed task=${msg.offPeakTaskId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    });
+    );
     return;
   }
   if (msg.type === "scheduler-wake") {
