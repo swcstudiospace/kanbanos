@@ -335,7 +335,7 @@ export async function toggleToolkitTool(
         // observed via onLate so a late-completing reload that reconnects
         // the substrate entry triggers re-verification/eviction instead of
         // leaving the token-bearing entry live unobserved.
-        const boundedApp = async <T>(op: () => Promise<T> | T | undefined, ms: number, label: string, onLate?: (value: T) => void): Promise<T> => {
+        const boundedApp = async <T>(op: () => Promise<T> | T, ms: number, label: string, onLate?: (value: T) => void): Promise<T> => {
           let timer: ReturnType<typeof setTimeout> | undefined;
           let timedOut = false;
           const raw = Promise.resolve().then(op);

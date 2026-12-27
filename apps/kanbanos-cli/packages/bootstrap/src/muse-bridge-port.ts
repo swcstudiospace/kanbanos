@@ -22,7 +22,7 @@ const MUSE_BRIDGE_VERIFY_TIMEOUT_MS = 10_000;
 
 export interface MuseBridgeCredentialStore {
   loadMany(keys: readonly string[]): Promise<Record<string, string | null>>;
-  updateMany(entries: Readonly<Record<string, string | null>>): Promise<void>;
+  updateMany(entries: Readonly<Record<string, string | null>>): Promise<unknown>;
 }
 
 export type MuseBridgeFetch = (input: string, init?: RequestInit) => Promise<Response>;

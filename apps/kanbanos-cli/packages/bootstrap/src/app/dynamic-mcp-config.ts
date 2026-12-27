@@ -104,7 +104,7 @@ function identityMemoKey(value: unknown, cacheIdentity?: object): string | null 
       if (hitFn !== undefined) return hitFn;
       seen.add(v as object);
       try {
-        const props = ownDataEntries(v as Record<string, unknown>)
+        const props = ownDataEntries(v)
           .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
           .map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`)
           .join(",");
@@ -139,10 +139,10 @@ function identityMemoKey(value: unknown, cacheIdentity?: object): string | null 
       if (Array.isArray(v)) {
         fp = `[${v.map((item) => fingerprint(item, seen)).join(",")}]`;
       } else if (v instanceof Date) {
-        const props = Object.entries(v as Record<string, unknown>).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`).join(",");
+        const props = Object.entries(v).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`).join(",");
         fp = `#date(${v.getTime()}){${props}}`;
       } else if (v instanceof RegExp) {
-        const props = Object.entries(v as Record<string, unknown>).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`).join(",");
+        const props = Object.entries(v).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`).join(",");
         fp = `#regexp(${v.source}/${v.flags}){${props}}`;
       } else if (v instanceof Map) {
         const parts = [...v.entries()].map(([k, val]) => `${fingerprint(k, seen)}=${fingerprint(val, seen)}`).toSorted();
@@ -157,7 +157,7 @@ function identityMemoKey(value: unknown, cacheIdentity?: object): string | null 
         // stale prepared snapshot from the #id alone.
         const proto = Object.getPrototypeOf(v);
         const prefix = proto === null ? "#nullproto" : proto === Object.prototype ? "" : `#${memoRefId(v)}`;
-        const props = ownDataEntries(v as Record<string, unknown>)
+        const props = ownDataEntries(v)
           .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
           .map(([k, val]) => `${JSON.stringify(k)}=${fingerprint(val, seen)}`)
           .join(",");
@@ -214,7 +214,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
   try {
     if (Array.isArray(value)) {
       const out: unknown[] = [];
-      const entry = { value: out, nonPlain: false };
+      const entry: { value: unknown[]; nonPlain: boolean; done?: boolean } = { value: out, nonPlain: false };
       seen.set(value, entry);
       let nonPlain = false;
       for (let idx = 0; idx < value.length; idx += 1) { try { const d = Object.getOwnPropertyDescriptor(value, String(idx)); if (d === undefined) { out.length = idx + 1; nonPlain = true; } else if (!("value" in d)) throw new Error("accessor element"); else { const r = snapshotCallerInput(d.value, seen); out.push(r.value); nonPlain ||= r.nonPlain; } } catch { out.length = idx; out.push(undefined); nonPlain = true; } entry.nonPlain = nonPlain; }
@@ -245,7 +245,7 @@ function snapshotCallerInput(value: unknown, seen = new Map<object, { value: unk
       return { value, nonPlain: true };
     }
     const out: Record<string, unknown> = Object.create(proto) as Record<string, unknown>; // preserve a null prototype — {} would restore Object.prototype members the caller never had
-    const entry = { value: out, nonPlain: false };
+    const entry: { value: Record<string, unknown>; nonPlain: boolean; done?: boolean } = { value: out, nonPlain: false };
     seen.set(value, entry);
     let nonPlain = false;
     for (const k of Reflect.ownKeys(value)) {
@@ -439,14 +439,15 @@ export async function createAppMcpConfigurationSource(input: {
       // structuredClone of the whole snapshot throws DataCloneError on
       // function/class/live-instance entries (failing session creation) or
       // strips them to plain objects. Non-plain entries stay by reference.
-      const servers: Record<string, McpServerConfig> = {};
+      // 不能命名为 servers：与 prepare 的参数重复声明会让整个模块无法加载。
+      const handedOutServers: Record<string, McpServerConfig> = {};
       for (const [name, entry] of Object.entries(mcp.servers)) {
-        Object.defineProperty(servers, name, { value: isPlainData(entry) ? safeClone(entry) : entry, writable: true, enumerable: true, configurable: true });
+        Object.defineProperty(handedOutServers, name, { value: isPlainData(entry) ? safeClone(entry) : entry, writable: true, enumerable: true, configurable: true });
       }
       // F-8: never mutate the cached `effective` on memo hits — configured
       // entries were cloned once when the cache entry was created (below,
       // on miss only); mutating per read broke entry identity for holders.
-      return { ...mcp, servers, trustedOfficialCuaServerNames: [...mcp.trustedOfficialCuaServerNames] };
+      return { ...mcp, servers: handedOutServers, trustedOfficialCuaServerNames: [...(mcp.trustedOfficialCuaServerNames ?? [])] };
     },
     // F-3: revision must also cover loader-owned servers/pluginServers (+enabled) — they can mutate/reload in place under the same loaded reference.
     prepareRevision(servers?: Record<string, McpServerConfig>, pluginServers?: Record<string, McpServerConfig>, enabled?: boolean) {
@@ -475,7 +476,7 @@ export async function createAppMcpConfigurationSource(input: {
           if (seen.has(val as object)) return `#fn${memoRefId(val as object)}`;
           seen.add(val as object);
           try {
-            const props = Reflect.ownKeys(val as object).toSorted((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)).map((k) => { const d = Object.getOwnPropertyDescriptor(val, k); if (d !== undefined && !("value" in d)) return `${JSON.stringify(String(k))}=#accessor${d.get !== undefined && d.get !== null ? memoRefId(d.get as object) : 0}`; try { return `${JSON.stringify(String(k))}=${nonPlainFp(d !== undefined && "value" in d ? d.value : (val as Record<PropertyKey, unknown>)[k], seen)}`; } catch (e) { if (e === nonPlainFpBudgetError) throw e; return `${JSON.stringify(String(k))}=?`; } }).join(","); // F-5(rev): descriptor-based — never invoke accessors preserved by snapshotCallerInput; F-2: budget exhaustion propagates fail-closed
+            const props = Reflect.ownKeys(val as object).toSorted((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0)).map((k) => { const d = Object.getOwnPropertyDescriptor(val, k); if (d !== undefined && !("value" in d)) return `${JSON.stringify(String(k))}=#accessor${d.get !== undefined && d.get !== null ? memoRefId(d.get as object) : 0}`; try { return `${JSON.stringify(String(k))}=${nonPlainFp(d !== undefined && "value" in d ? d.value : (val as unknown as Record<PropertyKey, unknown>)[k], seen)}`; } catch (e) { if (e === nonPlainFpBudgetError) throw e; return `${JSON.stringify(String(k))}=?`; } }).join(","); // F-5(rev): descriptor-based — never invoke accessors preserved by snapshotCallerInput; F-2: budget exhaustion propagates fail-closed
             let protoPart = "";
             try {
               const proto = (val as { prototype?: unknown }).prototype;
