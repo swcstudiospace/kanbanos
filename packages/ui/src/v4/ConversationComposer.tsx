@@ -230,6 +230,7 @@ import {
   type ModelSelectionSource,
 } from "@/v4/composer/V4ComposerToolbar.js";
 import { ComposerStatusSlot } from "@/extension-slots/index.js";
+import { V4ComposerSubstrateControl } from "@/v4/composer/V4ComposerSubstrateControl.js";
 import {
   resolveV4ComposerConfigPickerState,
   type V4ComposerConfigPicker,
@@ -2789,6 +2790,11 @@ function ConversationComposerImpl({
               workspacePath={workspacePath}
               workspaceIdentity={workspaceIdentity}
               sessionId={pluginUiSessionId ?? null}
+            />
+            <V4ComposerSubstrateControl
+              workspacePath={workspacePath}
+              workspaceIdentity={workspaceIdentity}
+              sessionId={sessionId ?? null}
             />
             <V4ComposerModelControls
               workspacePath={workspacePath}

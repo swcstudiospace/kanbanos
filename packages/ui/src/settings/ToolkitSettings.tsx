@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   KANBANOS_TOOLKIT_TOOL_IDS,
+  type KanbanOSSwarmHealth,
   type KanbanOSToolkitSnapshot,
   type KanbanOSToolkitToolEntry,
   type KanbanOSToolkitToolId,
@@ -29,6 +30,33 @@ const HOST_PREFERENCES_SOURCE = "host:preferences";
 
 type Intl = ReturnType<typeof useKanbanOSIntl>["intl"];
 
+const SWARM_HEALTH_MESSAGE_IDS: Record<KanbanOSSwarmHealth["status"], string> = {
+  down: "settings.toolkit.swarm.down",
+  starting: "settings.toolkit.swarm.starting",
+  ok: "settings.toolkit.swarm.ok",
+  "port-collision": "settings.toolkit.swarm.portCollision",
+  draining: "settings.toolkit.swarm.draining",
+};
+
+function describeSwarmHealth(intl: Intl, health: KanbanOSSwarmHealth): string {
+  const parts = [intl.formatMessage({ id: SWARM_HEALTH_MESSAGE_IDS[health.status] })];
+  if (health.port !== undefined) {
+    parts.push(intl.formatMessage({ id: "settings.toolkit.swarm.port" }, { port: health.port }));
+  }
+  parts.push(
+    intl.formatMessage({ id: "settings.toolkit.swarm.agents" }, { count: health.roster.length }),
+  );
+  if (health.quarantined.length > 0) {
+    parts.push(
+      intl.formatMessage(
+        { id: "settings.toolkit.swarm.quarantined" },
+        { count: health.quarantined.length },
+      ),
+    );
+  }
+  return parts.join(" · ");
+}
+
 function describeStatus(intl: Intl, entry: KanbanOSToolkitToolEntry | undefined): string {
   if (!entry) return intl.formatMessage({ id: "settings.toolkit.state.loading" });
   const { status } = entry;
@@ -46,6 +74,9 @@ function describeStatus(intl: Intl, entry: KanbanOSToolkitToolEntry | undefined)
             { source: status.source },
           );
     case "unavailable":
+      if (status.reason === "credentials-missing") {
+        return intl.formatMessage({ id: "settings.toolkit.state.credentialsMissing" });
+      }
       if (status.reason === "not-bundled") {
         return intl.formatMessage({ id: "settings.toolkit.state.notBundled" });
       }
@@ -68,14 +99,26 @@ export function ToolkitSettings() {
   const { kanbanosAgentService } = services;
   const { settings, loading, update } = useSettings({ services });
   const [snapshot, setSnapshot] = useState<KanbanOSToolkitSnapshot | undefined>();
+  const [swarmHealth, setSwarmHealth] = useState<KanbanOSSwarmHealth | undefined>();
   const [saving, setSaving] = useState(false);
 
   const refresh = useCallback(async () => {
-    try {
-      setSnapshot(await kanbanosAgentService.getToolkitSnapshot());
-    } catch (error) {
-      logger.warn("[settings] 读取内置工具状态失败", { error: String(error) });
-    }
+    // 两个读取独立失败：健康查询出错不能连带清掉工具状态。
+    await Promise.all([
+      kanbanosAgentService
+        .getToolkitSnapshot()
+        .then(setSnapshot)
+        .catch((error: unknown) => {
+          logger.warn("[settings] 读取内置工具状态失败", { error: String(error) });
+        }),
+      kanbanosAgentService
+        .getSwarmHealth()
+        .then(setSwarmHealth)
+        .catch((error: unknown) => {
+          setSwarmHealth(undefined);
+          logger.warn("[settings] 读取 Swarm 健康状态失败", { error: String(error) });
+        }),
+    ]);
   }, [kanbanosAgentService]);
 
   useEffect(() => {
@@ -83,16 +126,18 @@ export function ToolkitSettings() {
   }, [refresh]);
 
   const anyStarting =
-    snapshot !== undefined &&
-    KANBANOS_TOOLKIT_TOOL_IDS.some((id) => {
-      const state = snapshot.tools[id].status.state;
-      return state === "starting" || state === "idle";
-    });
+    swarmHealth?.status === "starting" ||
+    swarmHealth?.status === "draining" ||
+    (snapshot !== undefined &&
+      KANBANOS_TOOLKIT_TOOL_IDS.some((id) => {
+        const state = snapshot.tools[id].status.state;
+        return state === "starting" || state === "idle";
+      }));
   useEffect(() => {
     if (!anyStarting) return undefined;
     const timer = setTimeout(() => void refresh(), STARTING_POLL_MS);
     return () => clearTimeout(timer);
-  }, [anyStarting, snapshot, refresh]);
+  }, [anyStarting, snapshot, swarmHealth, refresh]);
 
   const disabledTools = settings?.toolkitDisabledTools ?? [];
   const save = async (tool: KanbanOSToolkitToolId, enabled: boolean) => {
@@ -124,7 +169,11 @@ export function ToolkitSettings() {
             key={tool}
             controlLayout="wide"
             label={TOOL_LABELS[tool]}
-            description={describeStatus(intl, entry)}
+            description={
+              tool === "swarm" && swarmHealth && status?.state !== "disabled"
+                ? `${describeStatus(intl, entry)} · ${describeSwarmHealth(intl, swarmHealth)}`
+                : describeStatus(intl, entry)
+            }
             control={
               <Switch
                 data-testid={`settings-toolkit-${tool}`}

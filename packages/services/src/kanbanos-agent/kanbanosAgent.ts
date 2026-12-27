@@ -47,9 +47,8 @@ import type {
   KanbanOSMuseBridgeVerifyResult,
   KanbanOSToolkitSnapshot,
   KanbanOSToolkitToolId,
-  KanbanOSSteeringPauseParams,
   KanbanOSSteeringPauseResult,
-  KanbanOSSubstrateAttachStatusParams,
+  KanbanOSSwarmHealth,
   KanbanOSSubstrateAttachStatusResult,
 } from "@kanbanos/shared";
 import type { KanbanOSAutomation, KanbanOSAutomationRun } from "@kanbanos/shared";
@@ -745,18 +744,23 @@ export interface IKanbanOSAgentService {
    * 管理面 CLI，再读 toolkit/snapshot，所以返回值总是「用户偏好 + 探测事实」。
    */
   getToolkitSnapshot(): Promise<KanbanOSToolkitSnapshot>;
+  /** Swarm 名册与 Phoenix 监督健康（swarm/health）；与工具快照同走管理面 CLI。 */
+  getSwarmHealth(): Promise<KanbanOSSwarmHealth>;
   /**
-   * Substrate 会话接入注册表快照（substrate/attachStatus）：带 sessionId 查单个会话，
-   * 缺省返回全部已知会话。Host 先把工具开关重放给管理面 CLI 再读，已暂停/已关闭的状态随快照返回。
+   * 单个会话的 Substrate 接入状态（substrate/attachStatus）。注册表在承载该会话的工作区 CLI
+   * 进程内，因此按工作区路由，且只观察已运行的 runtime；runtime 不在时抛 runtime-unavailable。
+   * 注册表无此会话时 `sessions` 为空。
    */
   getSubstrateAttachStatus(
-    params?: KanbanOSSubstrateAttachStatusParams,
+    params: KanbanOSAgentSessionTarget,
   ): Promise<KanbanOSSubstrateAttachStatusResult>;
   /**
-   * 暂停/恢复某会话的 Live Session Steering 自动应用（substrate/steeringPause）；
+   * 暂停/恢复该会话的 Live Session Steering 自动应用（substrate/steeringPause），路由同上；
    * 未知会话返回 typed unknown-session 错误且不新建状态。
    */
-  pauseSubstrateSteering(params: KanbanOSSteeringPauseParams): Promise<KanbanOSSteeringPauseResult>;
+  pauseSubstrateSteering(
+    params: KanbanOSAgentSessionTarget & { paused: boolean },
+  ): Promise<KanbanOSSteeringPauseResult>;
   /** F-8: substrate/steering intake (service wrapper mirroring pause wrappers). */
   receiveSubstrateSteering(params: {
     requestId: string;

@@ -215,6 +215,7 @@ import {
 } from "./windowRemoteConnectionRegistry.js";
 import { pushDynamicWorkflowUserModeToRemoteHosts } from "./remoteDynamicWorkflowUserMode.js";
 import { connectDesktopSourceServer } from "./connectDesktopSourceServer.js";
+import { startFiveTools } from "./startFiveTools.js";
 import { prepareRemoteWorkspaceIdentity } from "./remoteWorkspacePreparation.js";
 import { createWindowHostControllerRuntime } from "./windowHostControllerService.js";
 import { resolveBotRemoteWorkspace } from "./botRemoteWorkspaceResolver.js";
@@ -4712,6 +4713,12 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
           });
         logWindowHostTopology("base-attachment-ready");
         logger.info("local services ready, all channels registered");
+        // 不 await：五工具启动不得阻塞窗口与服务就绪。
+        void startFiveTools({
+          agentService: services.get(IKanbanOSAgentService),
+          settingService: services.get(ISettingService),
+          warn: (message, error) => logger.warn(message, error),
+        });
         // 服务就绪后请 Main 牵线扩展进程（首个就绪的 Window Host 会拉起它）。
         windowHostExtensions.announceReady();
         // URL Host 复用相同启动开关与 Registry；项目发现不创建 logical workspace/Agent。

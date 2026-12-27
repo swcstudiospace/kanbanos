@@ -126,6 +126,7 @@ import {
   kanbanosSteeringPauseResultSchema,
   kanbanosSteeringReceiveResultSchema,
   kanbanosSubstrateAttachStatusResultSchema,
+  kanbanosSwarmHealthSchema,
   KANBANOS_TOOLKIT_TOOL_IDS,
   type KanbanOSToolkitToolId,
   kanbanosWorkspaceMcpTrustResultSchema,
@@ -4870,30 +4871,42 @@ export function createKanbanOSAgentService(
       );
     },
 
-    async getSubstrateAttachStatus(params) {
+    async getSwarmHealth() {
       const client = await getPluginManagementClient();
-      // 与 getToolkitSnapshot 同口径：先重放工具开关（substrate 关闭须已落到注册表），再读快照。
+      // 与 getToolkitSnapshot 同口径：Swarm 开关须先落到 CLI，健康状态才与用户偏好一致。
+      await enqueueToolkitPreferenceSync(
+        client,
+        latestAppRuntimePreferences?.toolkitDisabledTools ?? [],
+      );
+      return client.request(kanbanosProtocolMethods.swarmHealth, {}, kanbanosSwarmHealthSchema);
+    },
+
+    async getSubstrateAttachStatus({ sessionId, ...workspace }) {
+      // 根因：接入注册表是各工作区 CLI 的进程内状态，原先查管理面 CLI 永远看不到真实会话。
+      const client = await getReadOnlyClient(workspace, "existing-only");
+      // 先重放工具开关（substrate 关闭须已落到注册表），再读快照。
       await enqueueToolkitPreferenceSync(
         client,
         latestAppRuntimePreferences?.toolkitDisabledTools ?? [],
       );
       return client.request(
         kanbanosProtocolMethods.substrateAttachStatus,
-        params ?? {},
+        { sessionId },
         kanbanosSubstrateAttachStatusResultSchema,
       );
     },
 
-    async pauseSubstrateSteering(params) {
-      const client = await getPluginManagementClient();
-      // 与 getSubstrateAttachStatus 同口径：先重放工具开关，pause 不能落在尚未同步偏好的注册表上。
+    async pauseSubstrateSteering({ sessionId, paused, ...workspace }) {
+      // 根因同上：暂停必须落在持有该会话的工作区 CLI，否则恒为 unknown-session。
+      const client = await getReadOnlyClient(workspace, "existing-only");
+      // pause 不能落在尚未同步偏好的注册表上。
       await enqueueToolkitPreferenceSync(
         client,
         latestAppRuntimePreferences?.toolkitDisabledTools ?? [],
       );
       return client.request(
         kanbanosProtocolMethods.substrateSteeringPause,
-        params,
+        { sessionId, paused },
         kanbanosSteeringPauseResultSchema,
       );
     },
