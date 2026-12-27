@@ -16,9 +16,10 @@
 import { createHash, createSign } from "node:crypto";
 import { KNOWN_AWS_REGIONS } from "@kanbanos/shared";
 import { constants } from "node:fs";
-import { open, realpath, stat } from "node:fs/promises";
+import { lstat, open, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { crc32, readFetchRequestText, readStreamTextWithin, readUint32Be } from "./wire-readers.js";
 
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const VERTEX_API_VERSION = "v1beta1";
@@ -182,8 +183,9 @@ function isUnderRoot(filePath: string, root: string): boolean {
 }
 
 /** Runtime containment re-check (same roots as credential-entry login): expand ~/, realpath,
- * and require the result under home/temp. Never echoes the path. */
-async function containedAdcRealPath(adcPath: string): Promise<string> {
+ * and require the result under home/temp. `sharedTemp` marks a file outside home, i.e. in the
+ * temp root that other local users can write to. Never echoes the path. */
+async function containedAdcRealPath(adcPath: string): Promise<{ real: string; sharedTemp: boolean }> {
   const expanded =
     adcPath === "~"
       ? homedir()
@@ -219,7 +221,7 @@ async function containedAdcRealPath(adcPath: string): Promise<string> {
       "Google Vertex credential is not an ADC credentials path under home or temp directory; sign in again",
     );
   }
-  return real;
+  return { real, sharedTemp: !isUnderRoot(real, roots[0]!) };
 }
 
 interface AdcCredentialRef {
@@ -363,7 +365,7 @@ const ADC_MAX_BYTES = 1024 * 1024;
 
 /** Bounded read: enforce the 1MiB cap during the read itself (not only via a
  * prior stat), so a file swapped/grown after stat is never loaded unbounded. */
-async function readAdcFileCapped(path: string): Promise<string> {
+async function readAdcFileCapped(path: string, sharedTemp: boolean): Promise<string> {
   // Stat before opening: open(path, "r") on a FIFO blocks until a writer
   // appears, so the isFile guard would never run and the request would hang
   // instead of failing closed. O_NONBLOCK on the open closes the
@@ -373,11 +375,25 @@ async function readAdcFileCapped(path: string): Promise<string> {
   if (!preStat.isFile() || preStat.size > ADC_MAX_BYTES) {
     throw new Error("Google Vertex ADC credentials file exceeds the 1MiB sign-in size limit; sign in again");
   }
-  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  // `path` is already a realpath: a symlink in the final component means it
+  // was swapped after the containment check.
+  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
   try {
     const fileStat = await handle.stat();
     if (!fileStat.isFile() || fileStat.size > ADC_MAX_BYTES) {
       throw new Error("Google Vertex ADC credentials file exceeds the 1MiB sign-in size limit; sign in again");
+    }
+    // O_NOFOLLOW does not cover parent directories: require that the path
+    // still resolves to itself and names the file actually opened.
+    const [resolvedNow, namedNow] = await Promise.all([realpath(path), lstat(path)]);
+    if (resolvedNow !== path || namedNow.dev !== fileStat.dev || namedNow.ino !== fileStat.ino) {
+      throw new Error("Google Vertex ADC credentials file changed during read; sign in again");
+    }
+    // Anyone can plant a file in the shared temp root before sign-in, so the
+    // fingerprint alone would trust it. No uid on Windows (per-user temp).
+    const uid = process.getuid?.();
+    if (sharedTemp && uid !== undefined && ((fileStat.uid !== uid && fileStat.uid !== 0) || (fileStat.mode & 0o002) !== 0)) {
+      throw new Error("Google Vertex ADC credentials file in the temp directory must be owned by the current user and not world-writable; sign in again");
     }
     const chunks: Buffer[] = [];
     let total = 0;
@@ -404,15 +420,15 @@ async function accessTokenForAdc(
   const adcPath = credential.adcPath;
   // underlying 必须是 option-map 之下的 transport：token 表单 body 不是 JSON，
   // 过 option-map fetch 会被当模型请求体解析而 fail-closed，并污染 rawRequestBodyCapture。
-  const realAdcPath = await containedAdcRealPath(adcPath);
+  const { real: realAdcPath, sharedTemp } = await containedAdcRealPath(adcPath);
   // Same 1MiB cap as login validation, enforced during the read itself so a
   // file swapped/grown between any stat and read is never loaded unbounded
   // just to fingerprint-mismatch.
   let text: string;
   try {
-    text = await readAdcFileCapped(realAdcPath);
+    text = await readAdcFileCapped(realAdcPath, sharedTemp);
   } catch (error) {
-    if (error instanceof Error && /1MiB/.test(error.message)) throw error;
+    if (error instanceof Error && /1MiB|changed during read|temp directory/.test(error.message)) throw error;
     throw new Error(
       "Google Vertex ADC credentials file not found (sign in again with this ADC path)",
     );
@@ -585,23 +601,9 @@ function encodeRfc3986PathSegment(segment: string): string {
  */
 const MAX_VERTEX_REQUEST_BYTES = 16 * 1024 * 1024;
 async function readBoundedVertexStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      // 根因：读的常是 request.clone() 的 tee 分支，其 cancel 要等另一分支也取消才 resolve，await 会永久挂起。
-      if (total > MAX_VERTEX_REQUEST_BYTES) { void reader.cancel().catch(() => undefined); throw new Error("Google Vertex request body exceeds the 16MiB size limit; refusing an unbounded read"); }
-      chunks.push(value);
-    }
-  } finally { reader.releaseLock(); }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) { out.set(c, off); off += c.length; }
-  return new TextDecoder().decode(out);
+  const text = await readStreamTextWithin(stream, MAX_VERTEX_REQUEST_BYTES);
+  if (text === undefined) throw new Error("Google Vertex request body exceeds the 16MiB size limit; refusing an unbounded read");
+  return text;
 }
 async function readVertexRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
   // Fail closed (like the Bedrock/Kiro readers): an unsupported body shape
@@ -1465,26 +1467,6 @@ interface KiroFrame {
   payload: Record<string, unknown>;
 }
 
-const CRC32_TABLE: readonly number[] = (() => {
-  const table: number[] = [];
-  for (let n = 0; n < 256; n += 1) {
-    let c = n;
-    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    table.push(c >>> 0);
-  }
-  return table;
-})();
-
-function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) crc = CRC32_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function readUint32Be(bytes: Uint8Array, offset: number): number {
-  return bytes[offset]! * 2 ** 24 + bytes[offset + 1]! * 2 ** 16 + bytes[offset + 2]! * 2 ** 8 + bytes[offset + 3]!;
-}
-
 function verifyKiroFrameCrc(frame: Uint8Array): void {
   if (frame.length < 16 || crc32(frame.subarray(0, 8)) !== readUint32Be(frame, 8)) {
     throw new Error("Invalid Kiro event-stream prelude CRC");
@@ -1869,48 +1851,6 @@ function openAiChunk(model: string, delta: Record<string, unknown>, finishReason
  * chat.completion JSON（stream:false）或 SSE chunk（stream:true）；toolUseEvent 一律拒绝
  * 不产出工具调用；reasoning 事件丢弃，exception/error 帧显式报错不掩盖为成功空完成。
  */
-const MAX_KIRO_REQUEST_TEXT_BYTES = 16 * 1024 * 1024;
-async function readBoundedKiroStreamText(stream: ReadableStream<Uint8Array>, label: string): Promise<string> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      // 根因：读的常是 request.clone() 的 tee 分支，其 cancel 要等另一分支也取消才 resolve，await 会永久挂起。
-      if (total > MAX_KIRO_REQUEST_TEXT_BYTES) { void reader.cancel().catch(() => undefined); throw new Error(`${label} request body exceeds the 16MiB size limit; refusing an unbounded read`); }
-      chunks.push(value);
-    }
-  } finally { reader.releaseLock(); }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) { out.set(c, off); off += c.length; }
-  return new TextDecoder().decode(out);
-}
-async function readFetchRequestText(
-  input: RequestInfo | URL,
-  init: RequestInit | undefined,
-  label: string,
-): Promise<string> {
-  const body = init?.body;
-  if (body !== undefined && body !== null) {
-    if (typeof body === "string") return body;
-    if (body instanceof URLSearchParams) throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
-    if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(body); }
-    if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)); }
-    if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); if (typeof body.stream === "function") return await readBoundedKiroStreamText(body.stream() as ReadableStream<Uint8Array>, label); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_KIRO_REQUEST_TEXT_BYTES) throw new Error(`${label} request body exceeds the 16MiB size limit`); return t; }
-    if (body instanceof ReadableStream) return await readBoundedKiroStreamText(body, label);
-    throw new Error(`${label} request body type is unsupported; refusing to send an empty request`);
-  }
-  if (input instanceof Request) {
-    const cloned = input.clone();
-    if (cloned.body === null) return "";
-    return await readBoundedKiroStreamText(cloned.body, label);
-  }
-  throw new Error(`${label} request body is missing; refusing to send an empty request`);
-}
 
 function hasKiroToolUseMarker(frame: KiroFrame): boolean {
   if (/tooluse/i.test(frame.eventType) || /tool_use/i.test(frame.eventType)) return true;

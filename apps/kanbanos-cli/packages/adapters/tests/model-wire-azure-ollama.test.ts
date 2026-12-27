@@ -283,6 +283,30 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     expect(underlying).not.toHaveBeenCalled();
   });
 
+  it("azure: a refused destination is rejected before the request body is read", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
+    for (const url of ["https://example.openai.azure.com/openai/v1/files", "https://other.openai.azure.com/openai/v1/responses"]) {
+      const pull = vi.fn();
+      const body = new ReadableStream<Uint8Array>({ pull }, { highWaterMark: 0 });
+      await expect(shim(url, { method: "POST", body })).rejects.toThrow(/only sent to/);
+      expect(pull).not.toHaveBeenCalled();
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("ollama keyless loopback: an oversized body is refused as oversized, not as tools-enabled", async () => {
+    process.env["KANBANOS_OLLAMA_BASE_URL"] = "https://localhost:11434/v1";
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createOllamaChatFetch(underlying, {});
+    const oversized = new Uint8Array(16 * 1024 * 1024 + 1);
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(oversized); controller.close(); } });
+    for (const body of [oversized, stream]) {
+      await expect(shim("https://localhost:11434/v1/chat/completions", { method: "POST", body })).rejects.toThrow(/16MiB size limit/);
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
   it("azure bare-string login: fails closed without env pin, succeeds with KANBANOS_AZURE_TENANT_HOST", async () => {
     let seenApiKey: string | null = null;
     const fetchFn = vi.fn<typeof fetch>(async (input, init) => {

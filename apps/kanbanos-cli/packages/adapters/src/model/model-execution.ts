@@ -31,6 +31,7 @@ import {
 import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
 import { getBlockedHostnameReason } from "../http/public-egress-policy.js";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
+import { readStreamTextWithin } from "./wire-readers.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
 import { createAzureOpenAIResponsesFetch, stripAzureAssistantTextForToolsEnabled } from "./azure-openai-fetch.js";
@@ -1374,12 +1375,13 @@ async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: Requ
     const body = init?.body;
     if (body !== undefined && body !== null) {
       // F-34: size-check BEFORE any decode/materialization (16MiB cap,
-      // same as readOllamaRequestText); oversized => tools-enabled (fail closed).
-      if (typeof body === "string") return body.length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(body);
+      // same as readOllamaRequestText); oversized => refused with the size
+      // error rather than misreported as tools-enabled.
+      if (typeof body === "string") return body.length > MAX_REQUEST_TEXT_BYTES ? refuseOversizedRequest() : ollamaBodyIsToolsEnabled(body);
       if (body instanceof URLSearchParams) return true;
-      if (body instanceof ArrayBuffer) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(body));
-      if (ArrayBuffer.isView(body)) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)));
-      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) return true; if (typeof body.stream === "function") return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(body.stream() as ReadableStream<Uint8Array>)); const t = await body.text(); return new TextEncoder().encode(t).length > MAX_REQUEST_TEXT_BYTES ? true : ollamaBodyIsToolsEnabled(t); }
+      if (body instanceof ArrayBuffer) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? refuseOversizedRequest() : ollamaBodyIsToolsEnabled(new TextDecoder().decode(body));
+      if (ArrayBuffer.isView(body)) return body.byteLength > MAX_REQUEST_TEXT_BYTES ? refuseOversizedRequest() : ollamaBodyIsToolsEnabled(new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)));
+      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_REQUEST_TEXT_BYTES) refuseOversizedRequest(); if (typeof body.stream === "function") return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(body.stream() as ReadableStream<Uint8Array>)); const t = await body.text(); return new TextEncoder().encode(t).length > MAX_REQUEST_TEXT_BYTES ? refuseOversizedRequest() : ollamaBodyIsToolsEnabled(t); }
       // F-33: inspect ReadableStream bodies bounded like every other
       // shape instead of refusing every stream-bodied request unread.
       if (body instanceof ReadableStream) return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(body));
@@ -1391,28 +1393,18 @@ async function ollamaRequestIsToolsEnabled(input: RequestInfo | URL, init?: Requ
       return ollamaBodyIsToolsEnabled(await readBoundedRequestStreamText(cloned.body));
     }
     return false;
-  } catch { return true; }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("exceeds the 16MiB size limit")) throw error;
+    return true;
+  }
 }
 
 const MAX_REQUEST_TEXT_BYTES = 16 * 1024 * 1024;
+function refuseOversizedRequest(): never {
+  throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read");
+}
 async function readBoundedRequestStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      // 根因：读的常是 request.clone() 的 tee 分支，其 cancel 要等另一分支也取消才 resolve，await 会永久挂起。
-      if (total > MAX_REQUEST_TEXT_BYTES) { void reader.cancel().catch(() => undefined); throw new Error("request body exceeds the 16MiB size limit; refusing an unbounded read"); }
-      chunks.push(value);
-    }
-  } finally { reader.releaseLock(); }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) { out.set(c, off); off += c.length; }
-  return new TextDecoder().decode(out);
+  return (await readStreamTextWithin(stream, MAX_REQUEST_TEXT_BYTES)) ?? refuseOversizedRequest();
 }
 async function readOllamaRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
   // Fail closed (like Bedrock/Kiro): unsupported shapes (FormData, ...)
@@ -2278,7 +2270,10 @@ export function createOllamaChatFetch(
     if (isKeylessLoopback) {
       if (init?.body instanceof ReadableStream) {
         try { keylessStreamBodyText = await readBoundedRequestStreamText(init.body); keylessToolsEnabled = ollamaBodyIsToolsEnabled(keylessStreamBodyText); }
-        catch { keylessToolsEnabled = true; }
+        catch (error) {
+          if (error instanceof Error && error.message.includes("exceeds the 16MiB size limit")) throw error;
+          keylessToolsEnabled = true;
+        }
       } else {
         keylessToolsEnabled = await ollamaRequestIsToolsEnabled(input, init);
       }

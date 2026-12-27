@@ -3,34 +3,12 @@ import {
   rewriteProviderBuiltinToolContent,
   type SseFrame,
 } from "./provider-builtin-tool-compat/contract.js";
+import { readStreamTextWithin } from "./wire-readers.js";
 
 type ProviderFetch = typeof globalThis.fetch;
 
 const SSE_FRAME_SEPARATOR_PATTERN = /\r\n\r\n|\n\n|\r\r/;
 const MAX_ANTHROPIC_REQUEST_BYTES = 16 * 1024 * 1024;
-/** Bounded stream read (16MiB cap enforced during the read): returns
- * undefined past the cap so caller forwards init unchanged, never an
- * unbounded string. */
-async function readBoundedRequestText(stream: ReadableStream<Uint8Array> | null): Promise<string | undefined> {
-  if (stream === null) return undefined;
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      // 根因：读的常是 request.clone() 的 tee 分支，其 cancel 要等另一分支也取消才 resolve，await 会永久挂起。
-      if (total > MAX_ANTHROPIC_REQUEST_BYTES) { void reader.cancel().catch(() => undefined); return undefined; }
-      chunks.push(value);
-    }
-  } finally { reader.releaseLock(); }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) { out.set(c, off); off += c.length; }
-  return new TextDecoder().decode(out);
-}
 
 export function createAnthropicCompatFetch(baseFetch: ProviderFetch): ProviderFetch {
   return async (input, init) => {
@@ -64,7 +42,8 @@ async function applyAnthropicRequestBodyCompatibility(
     const ct = (init?.headers !== undefined ? new Headers(init.headers).get("content-type") : null) ?? input.headers.get("content-type") ?? "";
     const ctBase = ct.toLowerCase().split(";")[0]?.trim() ?? "";
     if (ctBase !== "" && !ctBase.includes("json") && !ctBase.startsWith("text/")) return init;
-    try { bodyText = await readBoundedRequestText(input.clone().body); } catch (error) { throw new Error("Anthropic request body could not be read; refusing to forward it un-rewritten", { cause: error }); }
+    // Past the cap this yields undefined, so init is forwarded unchanged.
+    try { bodyText = await readStreamTextWithin(input.clone().body!, MAX_ANTHROPIC_REQUEST_BYTES); } catch (error) { throw new Error("Anthropic request body could not be read; refusing to forward it un-rewritten", { cause: error }); }
     if (bodyText === undefined) return init;
   }
   if (bodyText === undefined) return init;

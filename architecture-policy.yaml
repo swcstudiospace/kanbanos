@@ -2878,3 +2878,7 @@ exceptions:
     rule: unmanaged-new-file
     paths: [apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts]
     reason: Vertex/Kiro wire fetch 垫片，与同目录 model 适配器同范围，仅由 model-execution 调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (SPE-53329)。
+  - id: wire-readers-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [apps/kanbanos-cli/packages/adapters/src/model/wire-readers.ts]
+    reason: 各 wire fetch 垫片共享的限长读取与帧校验工具，仅由同目录垫片调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (SPE-53329)。

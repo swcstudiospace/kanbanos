@@ -643,6 +643,21 @@ describe("AI SDK Provider execution", () => {
 });
 
 describe("createAnthropicCompatFetch", () => {
+  it("F-48: applies request compatibility to a bare Request (no init) and keeps its headers", async () => {
+    let sent: Request | undefined;
+    const fetch = createAnthropicCompatFetch(async (input, init) => {
+      sent = new Request(input, init);
+      return sseResponse([]);
+    });
+    await fetch(new Request("https://example.test/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": "k" },
+      body: JSON.stringify({ messages: [{ role: "system", content: [{ type: "text", text: "s" }] }] }),
+    }));
+    expect(await sent!.json()).toEqual({ messages: [{ role: "system", content: "s" }] });
+    expect(sent!.headers.get("x-api-key")).toBe("k");
+  });
+
   it("F-37: unreadable/disturbed Request body fails closed instead of forwarding it un-rewritten", async () => {
     let calls = 0;
     const fetch = createAnthropicCompatFetch(async () => { calls += 1; return sseResponse([]); });

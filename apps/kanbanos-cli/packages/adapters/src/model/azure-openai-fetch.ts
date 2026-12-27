@@ -6,6 +6,8 @@
 // Provenance: request shape from oh-my-pi packages/ai/src/providers/azure-openai-responses.ts (MIT,
 // Copyright (c) 2025 Mario Zechner; (c) 2025-2026 Can Bölük; (c) 2026 Stencil Labs, Inc.).
 
+import { readStreamTextWithin } from "./wire-readers.js";
+
 const AZURE_API_VERSION = "v1";
 const EMBEDDED_WHITESPACE_OR_CONTROL = /[^!-~]/;
 
@@ -181,23 +183,9 @@ function envAzureTenantPin(): string | undefined {
  */
 const MAX_AZURE_REQUEST_BYTES = 16 * 1024 * 1024;
 async function readBoundedAzureStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.length;
-      // 根因：读的常是 request.clone() 的 tee 分支，其 cancel 要等另一分支也取消才 resolve，await 会永久挂起。
-      if (total > MAX_AZURE_REQUEST_BYTES) { void reader.cancel().catch(() => undefined); throw new Error("Azure OpenAI request body exceeds the 16MiB size limit; refusing an unbounded read"); }
-      chunks.push(value);
-    }
-  } finally { reader.releaseLock(); }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) { out.set(c, off); off += c.length; }
-  return new TextDecoder().decode(out);
+  const text = await readStreamTextWithin(stream, MAX_AZURE_REQUEST_BYTES);
+  if (text === undefined) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit; refusing an unbounded read");
+  return text;
 }
 async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
   // Fail closed (like Bedrock/Kiro): unsupported shapes (FormData,
@@ -347,15 +335,6 @@ export function createAzureOpenAIResponsesFetch(
   return async (input, init) => {
     const credential = resolveAzureCredential(apiKey);
     const validatedEnvPin = envAzureTenantPin(); // F-44/F-36: validate once, before consuming body.
-    const rawBodyText = await readAzureRequestText(input, init);
-    const strippedBody = rawBodyText !== undefined ? stripAzureAssistantTextForToolsEnabled(rawBodyText) : undefined;
-    // F-32/F-33: a consumed ReadableStream body is replayed as text when no
-    // stripper changed it; either replayed form needs stale headers dropped.
-    const requestStreamBody =
-      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
-    const forwardedBody =
-      strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBodyText : undefined);
-    const effectiveApiKey = credential.apiKey;
     // Pin provenance: the materialized credential's tenantHost is NOT a pin
     // source. bindModel/providerConfig supplies both baseURL and
     // access.apiKey from the same (possibly imported/shared) config object,
@@ -400,17 +379,6 @@ export function createAzureOpenAIResponsesFetch(
     // pin or a trusted in-code options pin counts; a present credential
     // tenantHost must still agree with it (checked above).
     const tenantPin = envPin ?? optionsPin;
-    const headers = new Headers(input instanceof Request ? input.headers : undefined);
-    if (init?.headers !== undefined) {
-      for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
-    }
-    headers.delete("authorization");
-    headers.delete("x-kanbanos-azure-tenant-host");
-    if (forwardedBody !== undefined) headers.delete("content-length");
-    // The login credential always wins: a caller/provider-config api-key
-    // header must never replace the credential-bound key (tenant pin alone
-    // does not make a substituted key safe).
-    if (effectiveApiKey) headers.set("api-key", effectiveApiKey);
     const rawUrl =
       input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let url = rawUrl;
@@ -460,6 +428,28 @@ export function createAzureOpenAIResponsesFetch(
         );
       }
     }
+    // Buffer the body only once the destination is accepted: a refused URL or
+    // tenant never costs a read.
+    const rawBodyText = await readAzureRequestText(input, init);
+    const strippedBody = rawBodyText !== undefined ? stripAzureAssistantTextForToolsEnabled(rawBodyText) : undefined;
+    // F-32/F-33: a consumed ReadableStream body is replayed as text when no
+    // stripper changed it; either replayed form needs stale headers dropped.
+    const requestStreamBody =
+      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
+    const forwardedBody =
+      strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBodyText : undefined);
+    const effectiveApiKey = credential.apiKey;
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers !== undefined) {
+      for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+    }
+    headers.delete("authorization");
+    headers.delete("x-kanbanos-azure-tenant-host");
+    if (forwardedBody !== undefined) headers.delete("content-length");
+    // The login credential always wins: a caller/provider-config api-key
+    // header must never replace the credential-bound key (tenant pin alone
+    // does not make a substituted key safe).
+    if (effectiveApiKey) headers.set("api-key", effectiveApiKey);
     if (!parsed.searchParams.has("api-version")) {
       parsed.searchParams.set("api-version", AZURE_API_VERSION);
       url = parsed.toString();
