@@ -13,11 +13,12 @@
  */
 
 import type { ToolRegistry } from "./registry.js";
-import { defineNativeTool, type NativeToolDefinition } from "./native-tool-registry.js";
+import { defineNativeTool } from "./native-tool-registry.js";
+import type { ToolEntry } from "./types.js";
 
 export const NATIVE_TOOLS_LIST_NAME = "kanbanos_native_tools_list" as const;
 
-export function createNativeToolsListTool(registry: ToolRegistry): NativeToolDefinition {
+export function createNativeToolsListTool(registry: ToolRegistry): ToolEntry {
   return defineNativeTool({
     contract: {
       capability: "kanbanos_native_tools_list",
