@@ -28,7 +28,13 @@ export function createProviderEndpointRoutingFetch(options: {
     }
 
     const rewrittenInput = rewriteInput(input, decision.url);
-    return await options.fetch(rewrittenInput, routedRequestInit(input, init, decision.headers));
+    let nextInit = routedRequestInit(input, init, decision.headers);
+    // 上游为原 host 钉住的 DNS dispatcher 不能带到改路由后的另一台 host（TLS/地址错配）。
+    if (nextInit && new URL(decision.url).hostname !== new URL(requestUrl).hostname) {
+      const { dispatcher: _pinned, ...rest } = nextInit as RequestInit & { dispatcher?: unknown };
+      nextInit = rest;
+    }
+    return await options.fetch(rewrittenInput, nextInit);
   };
 }
 

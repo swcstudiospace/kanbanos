@@ -38,6 +38,7 @@ import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./requ
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
 import { createModelOptionMapFetch, type RawRequestBodyCapture } from "./model-option-map-fetch.js";
 import { createNetworkProxyFetch } from "../network/proxy-fetch.js";
+import { loadTlsCaCertificates } from "../network/http-config.js";
 import { createProviderEndpointRoutingFetch } from "./provider-endpoint-routing-fetch.js";
 import { normalizeModelTlsFailure } from "./failure-tls.js";
 import {
@@ -183,6 +184,21 @@ const PROVIDER_BUSINESS_ERROR_BODY_CLEANUP_TIMEOUT_MS = 1_000;
 const PROVIDER_BUSINESS_ERROR_WRAPPER_CODE = "PROVIDER_BUSINESS_ERROR";
 const SSE_FRAME_SEPARATOR_PATTERN = /\r\n\r\n|\n\n|\r\r/;
 const AUTHORIZATION_HEADER_NAME = "Authorization";
+
+// Literal specifier so bundlers/static checks resolve undici at build time
+// (declared dependency). Dispatcher Agent and fetch come from the same
+// cached module instance.
+const loadUndici = () =>
+  import("undici") as unknown as Promise<{
+    Agent: new (options: unknown) => unknown;
+    fetch: (input: string, init?: RequestInit) => Promise<Response>;
+  }>;
+
+/** 缺省底层出口：带钉住 dispatcher 的请求必须用同源 undici（global fetch 不认 npm 版 Agent）。 */
+const pinAwareFetch: ProviderFetch = async (input, init) =>
+  (init as { dispatcher?: unknown } | undefined)?.dispatcher !== undefined
+    ? (await loadUndici()).fetch(input as string, init)
+    : globalThis.fetch(input, init);
 
 export class AiSdkModelExecution {
   private readonly env: EnvRecord;
@@ -703,21 +719,15 @@ export class AiSdkModelExecution {
               signal: destinationOptions?.signal ?? signal ?? undefined,
             });
           };
-      // Single undici module object per request: dispatcher Agent and
-      // pinnedFetch must come from the same undici instance.
-      let undiciPromise: Promise<{
-        Agent: new (options: unknown) => unknown;
-        fetch: (input: string, init?: RequestInit) => Promise<Response>;
-      }> | undefined;
-      // Literal specifier so bundlers/static checks resolve undici at build
-      // time (declared dependency); a variable specifier would defer a
-      // missing-module failure to runtime.
-      const loadUndici = () =>
-        (undiciPromise ??= import("undici") as unknown as Promise<{
-          Agent: new (options: unknown) => unknown;
-          fetch: (input: string, init?: RequestInit) => Promise<Response>;
-        }>);
+      // 根因：合并 main 的出口加固后，DNS 钉住分支直接调 undici.fetch/global fetch，
+      // 整条 requestTransport 链（请求安全、业务错误、路由、观测、代理、注入 transport）
+      // 被绕过。校验仍由 fetchProviderUrl 完成，实际发送一律回到这条链。
+      const dispatch = (target: string, targetInit: RequestInit) =>
+        targetInit instanceof Request
+          ? fetch(new Request(target, targetInit))
+          : fetch(target, targetInit);
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
+        fetchImpl: dispatch,
         assertDestination,
         ...(isLocal
           ? { configuredBasePath: configuredBasePathValue ?? "" }
@@ -743,6 +753,8 @@ export class AiSdkModelExecution {
                 }));
                 return new undici.Agent({
                   connect: {
+                    // 自定义 CA 且无代理时仍走钉住的 dispatcher，CA 须随连接带上。
+                    ca: loadTlsCaCertificates({ caCertFile: this.network.caCertFile, env: this.env }),
                     // F-14: ask the connector for happy-eyeballs family
                     // selection over the full pinned set so an unreachable
                     // first (e.g. IPv6) candidate falls back to the next
@@ -780,14 +792,10 @@ export class AiSdkModelExecution {
                 });
               },
               // F-5: undici fetch honors `dispatcher`; global spec fetch may drop it.
-              pinnedFetch: async (pinnedUrl: string, pinnedInit: RequestInit) => {
-                const undici = await loadUndici();
-                // dispatchFetch supplies a plain init carrying the pinned
-                // dispatcher (never a Request), so forward it as-is: a
-                // Request-flattening branch here could only restore a
-                // caller-forged dispatcher expando over the pinned one.
-                return undici.fetch(pinnedUrl, pinnedInit);
-              },
+              // dispatchFetch supplies a plain init carrying the pinned
+              // dispatcher (never a Request); forward it as-is down the chain,
+              // whose base transport (pinAwareFetch) honors it.
+              pinnedFetch: dispatch,
             }),
       });
     };
@@ -875,7 +883,7 @@ export class AiSdkModelExecution {
     const networkTransport = createProviderProxyFetch({
       caCertFile: this.network.caCertFile,
       env: this.env,
-      fetch: this.baseTransport,
+      fetch: this.baseTransport ?? pinAwareFetch,
       httpProxy: this.network.httpProxy,
       noProxy: this.network.noProxy,
     });

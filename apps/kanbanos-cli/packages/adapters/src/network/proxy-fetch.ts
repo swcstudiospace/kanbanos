@@ -51,7 +51,10 @@ export function createNetworkProxyFetch(options: NetworkProxyFetchOptions): Netw
 
     const proxyUrl = resolveProxyUrlForRequest(requestUrl, options);
     const caCertFile = resolveTlsCaCertFile(options);
-    if (!proxyUrl && !caCertFile) {
+    // 带 DNS 钉住 dispatcher 的直连请求不能改走自建 Agent（会重新解析 DNS）；
+    // 创建 dispatcher 的一方负责把自定义 CA 带进连接参数。
+    const pinned = (init as { dispatcher?: unknown } | undefined)?.dispatcher !== undefined;
+    if (!proxyUrl && (pinned || !caCertFile)) {
       return directFetch(input, init);
     }
 
