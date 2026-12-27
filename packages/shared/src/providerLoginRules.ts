@@ -489,7 +489,8 @@ export function declarativeProviderLoginFlow(
     const callbackPath = asString(nestedRecord(login, "callback")?.["path"]);
     // 根因：hostname 曾被丢弃，redirect_uri 恒为 127.0.0.1，与 GitLab 注册的 localhost 不一致被拒。
     const hostname = nestedRecord(login, "callback")?.["hostname"];
-    const callbackHost = hostname === "localhost" || hostname === "127.0.0.1" ? hostname : undefined;
+    const callbackHost =
+      hostname === "localhost" || hostname === "127.0.0.1" ? hostname : undefined;
     const fallbackPort = nestedRecord(login, "callback")?.["fallbackPort"];
     const portFallback = nestedRecord(login, "callback")?.["portFallback"] === true;
     const afterExchangeValue = asString(login.afterExchange);

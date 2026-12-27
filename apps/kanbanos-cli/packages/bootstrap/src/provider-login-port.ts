@@ -423,8 +423,9 @@ export async function materializeLoginProvider(
     // 根因：模板端点在 template.config.api；此前读 template.api 恒为 undefined，端点替换从不生效。
     const templateApi = template?.config.api;
     const templateBaseUrl = templateApi?.baseUrl;
+    // null 表示模板未给端点，与缺席一样不做替换。
     const substitutedBaseUrl =
-      templateBaseUrl === undefined
+      templateBaseUrl == null
         ? undefined
         : substituteEndpointTokens(templateBaseUrl, input.endpoint);
     const apiOverride =
@@ -587,10 +588,12 @@ export function createProviderLoginPort(
                     ? { requiredFields: ["account"] }
                     : mapping.flow.kind === "credential-entry"
                       ? {
-                          requiredFields: CREDENTIAL_ENTRY_FIELDS[entry.id] ?? [
-                            "token",
-                            "accountId",
-                            "gatewayId",
+                          requiredFields: [
+                            ...(CREDENTIAL_ENTRY_FIELDS[entry.id] ?? [
+                              "token",
+                              "accountId",
+                              "gatewayId",
+                            ]),
                           ],
                         }
                       : {}),

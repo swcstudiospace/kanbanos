@@ -104,6 +104,8 @@ describe("declarativeProviderLoginFlow", () => {
         tokenEndpoint: "https://gitlab.com/oauth/token",
         scopes: ["api"],
         redirectUri: "vscode://gitlab.gitlab-workflow/authentication",
+        // 规则原样透传；非回环 redirectUri 时引擎不建监听，端口回退不生效。
+        portFallback: true,
       },
     });
   });

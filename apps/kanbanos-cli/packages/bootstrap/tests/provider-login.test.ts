@@ -184,9 +184,9 @@ describe("provider login port", () => {
     const configService = {
       read: async () => ({
         kanbanosBuiltinProviderTemplates: new Map([
-          ["openrouter", { templateId: "openrouter" }],
-          ["omp-gitlab-duo-messages", { templateId: "omp-gitlab-duo-messages" }],
-          ["omp-gitlab-duo-chat", { templateId: "omp-gitlab-duo-chat" }],
+          ["openrouter", { templateId: "openrouter", config: {} }],
+          ["omp-gitlab-duo-messages", { templateId: "omp-gitlab-duo-messages", config: {} }],
+          ["omp-gitlab-duo-chat", { templateId: "omp-gitlab-duo-chat", config: {} }],
         ]),
       }),
       createPersonalProvider: async (input: { templateId?: string }) => {
@@ -539,7 +539,8 @@ describe("provider login template coverage (generated rules vs built-in template
       .filter((entry) => !hasMaterializeTemplate(entry))
       .map((entry) => entry.id)
       .sort();
-    expect(withoutTemplate).toEqual(["github-copilot", "gitlab-duo-agent", "openai-codex", "stencil"]);
+    // cursor/devin 走 protobuf 线缆、workers-ai chat 不在本期范围（需求裁决），因此没有内置模板。
+    expect(withoutTemplate).toEqual(["cloudflare-workers-ai", "cursor", "devin", "github-copilot", "stencil"]);
   });
 });
 
