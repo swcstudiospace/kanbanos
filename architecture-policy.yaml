@@ -2870,3 +2870,13 @@ exceptions:
     rule: max-file-lines
     paths: [apps/kanbanos-cli/packages/adapters/src/mcp/config-source.ts]
     reason: MCP 配置来源解析是单一 owner（文件/环境/动态配置多来源合并与优先级共享解析状态），机械拆分会切断来源优先级逻辑；803 行由本例外接管，后续新增逻辑优先放入同目录 sibling 模块。
+  - id: desktop-start-five-tools-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [packages/desktop/src/host/startFiveTools.ts]
+    reason: 窗口 Host 启动时重放开关并拉起五个内置工具的小装配函数，只由 host/index.ts 调用；不新增 owner 或协议，desktop 整体仍未受管 (SPE-52303)。
+  - id: ui-use-substrate-session-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/hooks/useSubstrateSession.ts
+      - packages/ui/src/v4/composer/V4ComposerSubstrateControl.tsx
+    reason: 会话级 Substrate 状态读取与 steering 暂停控件，按 UI 约定经 hooks 访问服务；不新增状态 owner（状态仍在 CLI），ui 整体仍未受管 (SPE-52303)。
