@@ -3,14 +3,26 @@ import type {
   KanbanOSProviderLoginBeginResult,
   KanbanOSProviderLoginCatalogProvider,
 } from "@kanbanos/shared";
-import { ArrowLeftIcon, LoaderCircle, TriangleAlertIcon } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert.js";
+import { ArrowLeftIcon, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
 import { useServices } from "@/hooks/useServices.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
+import { focusOnMount, ProviderCredentialAlert } from "@/login/ProviderCredentialAlert.js";
+import {
+  type ProviderCredentialCheck,
+  validateProviderCredential,
+} from "@/login/providerCredentialValidation.js";
+
+/** 按密文处理的登录字段。 */
+const SECRET_FIELDS: ReadonlySet<string> = new Set([
+  "token",
+  "apiKey",
+  "secretAccessKey",
+  "sessionToken",
+]);
 
 export interface ProviderLoginFormProps {
   readonly provider: KanbanOSProviderLoginCatalogProvider;
@@ -68,11 +80,16 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
   const [fieldValues, setFieldValues] = useState<Readonly<Record<string, string>>>({});
   const [begun, setBegun] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [validating, setValidating] = useState(false);
+  const [check, setCheck] = useState<Exclude<ProviderCredentialCheck, { status: "ok" }> | null>(
+    null,
+  );
   const requiredFields = useMemo(() => provider.requiredFields ?? [], [provider.requiredFields]);
   const needsFields = requiredFields.length > 0;
   const fieldValuesRef = useRef<Readonly<Record<string, string>>>({});
   fieldValuesRef.current = fieldValues;
   const loginIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
 
@@ -85,60 +102,86 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
     [kanbanosAgentService],
   );
 
-  const start = useCallback(async () => {
-    if (provider.authKind === "none" || !provider.supported) return;
-    setBegun(true);
-    setPhase({ status: "starting" });
-    try {
+  const start = useCallback(
+    async (skipValidation = false) => {
+      if (provider.authKind === "none" || !provider.supported) return;
       const fields = Object.fromEntries(
         requiredFields.map((name) => [name, (fieldValuesRef.current[name] ?? "").trim()]),
       );
-      const login = await kanbanosAgentService.beginProviderLogin({
-        providerId: provider.id,
-        authKind: provider.authKind,
-        ...(needsFields ? { fields } : {}),
-      });
-      const verificationUri = login.verificationUri;
-      if (verificationUri === undefined) {
-        cancelSession(login.loginId);
+      setCheck(null);
+      // 根因修复：凭据录入流程以前不经 provider/validate 就开始登录并写入凭据库。
+      if (needsFields && !skipValidation) {
+        setValidating(true);
+        const result = await validateProviderCredential(kanbanosAgentService, {
+          providerId: provider.id,
+          fields,
+        });
+        setValidating(false);
+        // 校验期间用户已返回（组件卸载）时不再开始登录，避免遗留会话。
+        if (!mountedRef.current) return;
+        if (result.status !== "ok") {
+          setCheck(result);
+          return;
+        }
+      }
+      setBegun(true);
+      setPhase({ status: "starting" });
+      try {
+        const login = await kanbanosAgentService.beginProviderLogin({
+          providerId: provider.id,
+          authKind: provider.authKind,
+          ...(needsFields ? { fields } : {}),
+        });
+        const verificationUri = login.verificationUri;
+        if (verificationUri === undefined) {
+          cancelSession(login.loginId);
+          setPhase({
+            status: "failed",
+            detail: "provider login did not return a verification URL",
+          });
+          return;
+        }
+        loginIdRef.current = login.loginId;
+        setFieldValues({});
+        setPhase({
+          status: "waiting",
+          login,
+          verificationUri,
+          manual: needsManualCallback(verificationUri),
+          intervalSeconds: Math.max(login.intervalSeconds ?? 5, 1),
+        });
+        if (isValidExternalUrl(verificationUri)) platform.openExternal(verificationUri);
+      } catch (error) {
         setPhase({
           status: "failed",
-          detail: "provider login did not return a verification URL",
+          detail: error instanceof Error ? error.message : String(error),
         });
-        return;
       }
-      loginIdRef.current = login.loginId;
-      setFieldValues({});
-      setPhase({
-        status: "waiting",
-        login,
-        verificationUri,
-        manual: needsManualCallback(verificationUri),
-        intervalSeconds: Math.max(login.intervalSeconds ?? 5, 1),
-      });
-      if (isValidExternalUrl(verificationUri)) platform.openExternal(verificationUri);
-    } catch (error) {
-      setPhase({
-        status: "failed",
-        detail: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }, [
-    cancelSession,
-    kanbanosAgentService,
-    platform,
-    provider.authKind,
-    provider.id,
-    provider.supported,
-    needsFields,
-    requiredFields,
-  ]);
+    },
+    [
+      cancelSession,
+      kanbanosAgentService,
+      platform,
+      provider.authKind,
+      provider.id,
+      provider.supported,
+      needsFields,
+      requiredFields,
+    ],
+  );
 
   useEffect(() => {
     // 需要先填字段的供应商(Snowflake 账号 / AI Gateway 凭据)等用户填写后点按钮再 begin,不自动开始。
     if (needsFields) return;
     void start();
   }, [start, needsFields]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // 卸载时取消仍在进行的登录会话，避免服务端保留未完成的会话。
   useEffect(
@@ -249,7 +292,11 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
   };
 
   return (
-    <div className="flex flex-col gap-3" data-testid="provider-login-form">
+    <div
+      className="flex flex-col gap-3"
+      data-testid="provider-login-form"
+      aria-busy={validating || submitting || (begun && phase.status === "starting")}
+    >
       <div className="flex items-center gap-2">
         <Button
           type="button"
@@ -260,7 +307,11 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
         >
           <ArrowLeftIcon className="size-4" aria-hidden="true" />
         </Button>
-        <h2 className="min-w-0 flex-1 truncate text-ui-base font-medium text-foreground">
+        <h2
+          ref={focusOnMount}
+          tabIndex={-1}
+          className="min-w-0 flex-1 truncate rounded text-ui-base font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           {provider.name}
         </h2>
       </div>
@@ -273,17 +324,20 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
             void start();
           }}
         >
-          {requiredFields.map((name) => (
+          {requiredFields.map((name, index) => (
             <label key={name} className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
               {intl.formatMessage({ id: `login.providers.field.${name}` })}
               <Input
-                type={name === "token" ? "password" : "text"}
+                ref={index === 0 ? focusOnMount : undefined}
+                type={SECRET_FIELDS.has(name) ? "password" : "text"}
                 autoComplete="off"
                 spellCheck={false}
+                readOnly={validating}
                 value={fieldValues[name] ?? ""}
-                onChange={(event) =>
-                  setFieldValues((current) => ({ ...current, [name]: event.target.value }))
-                }
+                onChange={(event) => {
+                  setCheck(null);
+                  setFieldValues((current) => ({ ...current, [name]: event.target.value }));
+                }}
                 placeholder={
                   name === "account"
                     ? intl.formatMessage({ id: "login.providers.accountPlaceholder" })
@@ -298,11 +352,36 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
               {intl.formatMessage({ id: "login.providers.accountHint" })}
             </p>
           ) : null}
+          {validating ? (
+            <p className="flex items-center gap-2 text-ui-sm text-foreground-subtle" role="status">
+              <LoaderCircle
+                className="size-4 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              {intl.formatMessage({ id: "login.apiKey.validating" })}
+            </p>
+          ) : null}
+          {check ? (
+            <ProviderCredentialAlert
+              testId="provider-login-validation-error"
+              message={intl.formatMessage({ id: check.messageId }, check.values ?? {})}
+              {...(check.status === "unverified"
+                ? {
+                    unverified: {
+                      onRetry: () => void start(),
+                      onSaveAnyway: () => void start(true),
+                    },
+                  }
+                : {})}
+            />
+          ) : null}
           <Button
             type="submit"
             variant="default"
             className="h-10"
-            disabled={requiredFields.some((name) => (fieldValues[name] ?? "").trim() === "")}
+            disabled={
+              validating || requiredFields.some((name) => (fieldValues[name] ?? "").trim() === "")
+            }
           >
             {intl.formatMessage({
               id:
@@ -333,6 +412,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
           ) : null}
           {isValidExternalUrl(phase.verificationUri) ? (
             <button
+              ref={phase.manual ? undefined : focusOnMount}
               type="button"
               className="self-start text-ui-sm text-brand underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => platform.openExternal(phase.verificationUri)}
@@ -351,11 +431,12 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
               <label className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
                 {intl.formatMessage({ id: "login.providers.manualLabel" })}
                 <Input
+                  ref={focusOnMount}
                   type="text"
                   autoComplete="off"
                   spellCheck={false}
                   value={callbackUrl}
-                  disabled={submitting}
+                  readOnly={submitting}
                   onChange={(event) => setCallbackUrl(event.target.value)}
                   aria-describedby="provider-login-manual-hint"
                   data-testid="provider-login-callback-url"
@@ -381,21 +462,27 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
           <p className="text-ui-base text-foreground">
             {intl.formatMessage({ id: "login.providers.completeTitle" })}
           </p>
-          <Button type="button" variant="default" className="h-10" onClick={onBack}>
+          <Button
+            ref={focusOnMount}
+            type="button"
+            variant="default"
+            className="h-10"
+            onClick={onBack}
+          >
             {intl.formatMessage({ id: "login.providers.done" })}
           </Button>
         </div>
       ) : null}
 
       {phase.status === "failed" ? (
-        <Alert variant="destructive" role="alert" data-testid="provider-login-error">
-          <TriangleAlertIcon className="size-4" aria-hidden="true" />
-          <AlertDescription>
-            {phase.messageId
+        <ProviderCredentialAlert
+          testId="provider-login-error"
+          message={
+            phase.messageId
               ? intl.formatMessage({ id: phase.messageId })
-              : intl.formatMessage({ id: "login.providers.failed" }, { error: phase.detail ?? "" })}
-          </AlertDescription>
-        </Alert>
+              : intl.formatMessage({ id: "login.providers.failed" }, { error: phase.detail ?? "" })
+          }
+        />
       ) : null}
 
       {phase.status === "waiting" || phase.status === "starting" ? (
