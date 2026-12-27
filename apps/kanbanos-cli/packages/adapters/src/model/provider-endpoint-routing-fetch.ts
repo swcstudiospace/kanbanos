@@ -27,15 +27,39 @@ export function createProviderEndpointRoutingFetch(options: {
       return await options.fetch(input, init);
     }
 
-    const rewrittenInput = rewriteInput(input, decision.url);
-    let nextInit = routedRequestInit(input, init, decision.headers);
     // 上游为原 host 钉住的 DNS dispatcher 不能带到改路由后的另一台 host（TLS/地址错配）。
-    if (nextInit && new URL(decision.url).hostname !== new URL(requestUrl).hostname) {
+    // init 与 Request 输入上的 dispatcher 都要去掉：Request 作为 init 重建时 undici 会把它拷进新 Request。
+    const crossHost = new URL(decision.url).hostname !== new URL(requestUrl).hostname;
+    const rewrittenInput = rewriteInput(input, decision.url, crossHost);
+    let nextInit = routedRequestInit(input, init, decision.headers);
+    if (nextInit && crossHost) {
       const { dispatcher: _pinned, ...rest } = nextInit as RequestInit & { dispatcher?: unknown };
       nextInit = rest;
     }
     return await options.fetch(rewrittenInput, nextInit);
   };
+}
+
+/**
+ * 把 Request 展开为普通 init（不含 dispatcher）：不经 `new Request(url, request)` 重建，
+ * 避免拷走 Request 携带的 dispatcher；流式 body 补上 `duplex: "half"`。
+ */
+export function plainInitFromRequest(source: Request): RequestInit {
+  const body = source.body;
+  return {
+    method: source.method,
+    headers: new Headers(source.headers),
+    signal: source.signal,
+    redirect: source.redirect,
+    credentials: source.credentials,
+    cache: source.cache,
+    mode: source.mode,
+    referrer: source.referrer,
+    referrerPolicy: source.referrerPolicy,
+    integrity: source.integrity,
+    keepalive: source.keepalive,
+    ...(body ? { body, duplex: "half" } : {}),
+  } as RequestInit;
 }
 
 function routedRequestInit(
@@ -72,9 +96,10 @@ function readRequestUrl(input: Parameters<ProviderEndpointRoutingFetch>[0]): str
 function rewriteInput(
   input: Parameters<ProviderEndpointRoutingFetch>[0],
   targetUrl: string,
+  dropDispatcher: boolean,
 ): Parameters<ProviderEndpointRoutingFetch>[0] {
   if (input instanceof Request) {
-    return new Request(targetUrl, input);
+    return new Request(targetUrl, dropDispatcher ? plainInitFromRequest(input) : input);
   }
   if (input instanceof URL) {
     return new URL(targetUrl);

@@ -39,7 +39,10 @@ import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-co
 import { createModelOptionMapFetch, type RawRequestBodyCapture } from "./model-option-map-fetch.js";
 import { createNetworkProxyFetch } from "../network/proxy-fetch.js";
 import { loadTlsCaCertificates } from "../network/http-config.js";
-import { createProviderEndpointRoutingFetch } from "./provider-endpoint-routing-fetch.js";
+import {
+  createProviderEndpointRoutingFetch,
+  plainInitFromRequest,
+} from "./provider-endpoint-routing-fetch.js";
 import { normalizeModelTlsFailure } from "./failure-tls.js";
 import {
   mergeModelRequestHeaders,
@@ -731,10 +734,17 @@ export class AiSdkModelExecution {
       // 根因：合并 main 的出口加固后，DNS 钉住分支直接调 undici.fetch/global fetch，
       // 整条 requestTransport 链（请求安全、业务错误、路由、观测、代理、注入 transport）
       // 被绕过。校验仍由 fetchProviderUrl 完成，实际发送一律回到这条链。
-      const dispatch = (target: string, targetInit: RequestInit) =>
-        targetInit instanceof Request
-          ? requestChainFetch(new Request(target, targetInit))
-          : requestChainFetch(target, targetInit);
+      // Request init 不经 `new Request(target, request)` 重建：展开为普通 init（流式 body 带 duplex），
+      // 并把 Request 上的 dispatcher 显式带到 init，下游各层只从 init 读取钉住的 dispatcher。
+      const dispatch = (target: string, targetInit: RequestInit) => {
+        if (!(targetInit instanceof Request)) return requestChainFetch(target, targetInit);
+        const dispatcher = (targetInit as Request & { dispatcher?: unknown }).dispatcher;
+        const plainInit = plainInitFromRequest(targetInit);
+        return requestChainFetch(
+          target,
+          dispatcher === undefined ? plainInit : ({ ...plainInit, dispatcher } as RequestInit),
+        );
+      };
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
         fetchImpl: dispatch,
         assertDestination,
@@ -763,6 +773,7 @@ export class AiSdkModelExecution {
                 return new undici.Agent({
                   connect: {
                     // 自定义 CA 且无代理时仍走钉住的 dispatcher，CA 须随连接带上。
+                    // 未配置 CA 时 loadTlsCaCertificates 返回 undefined（不是 []），沿用默认根证书。
                     ca: loadTlsCaCertificates({ caCertFile: this.network.caCertFile, env: this.env }),
                     // F-14: ask the connector for happy-eyeballs family
                     // selection over the full pinned set so an unreachable
