@@ -47,6 +47,10 @@ export interface McpConfigurationSourceOptions extends McpConfigurationLoaderOpt
  * caller mutation of a handed-out handler cannot leak into the pristine
  * clone, and a pristine clone always exists for such snapshots. */
 const sealedSnapshotProxies = new WeakSet<object>(); // F-2: sealed prototype proxies created below; chain walks must stop at them instead of following getPrototypeOf back to the live prototype
+// 根因：克隆函数统一返回 unknown，访问器描述符的 get/set 因此丢失函数类型。函数分支总是返回同形包装（或缓存的包装），故按入参签名返回。
+function cloneAccessor<F>(fn: F | undefined, seen: Map<object, unknown>): F | undefined {
+  return fn === undefined ? undefined : (cloneSnapshotWithFallback(fn, seen) as F);
+}
 function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknown>()): unknown {
   if (typeof value === "function") {
     const hitFn = seen.get(value);
@@ -84,7 +88,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
             const d = Object.getOwnPropertyDescriptor(p, k);
             if (d === undefined) continue;
             try {
-              if (!("value" in d)) Object.defineProperty(wrapper["prototype"] as object, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true });
+              if (!("value" in d)) Object.defineProperty(wrapper["prototype"] as object, k, { get: cloneAccessor(d.get, seen), set: cloneAccessor(d.set, seen), enumerable: d.enumerable, configurable: true });
               else Object.defineProperty(wrapper["prototype"] as object, k, { value: cloneSnapshotWithFallback(d.value, seen), writable: true, enumerable: d.enumerable, configurable: true });
             } catch { /* keep wrapper shape */ }
           }
@@ -98,9 +102,9 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         try {
           // Class `prototype` is non-writable/non-configurable, so wrapper.prototype cannot be reassigned to the sealed proxy. Instead reparent the shadowed liveProto onto a sealing proxy over the Base chain: lookups falling through liveProto hit the proxy [[Get]], which exposes only clone-time chain keys (plus Object.prototype), while getPrototypeOf still reports baseProto so `instanceof Base` holds.
           const liveProto = wrapper["prototype"] as object;
-          const snapshotKeys = new Set<PropertyKey>(Reflect.ownKeys(liveProto));
+          const snapshotKeys = new Set(Reflect.ownKeys(liveProto));
           for (let p: object | null = baseProto; p !== null && p !== Object.prototype; p = sealedSnapshotProxies.has(p) ? null : Object.getPrototypeOf(p)) for (const k of Reflect.ownKeys(p)) snapshotKeys.add(k); // F-2: stop at sealed proxy (snapshot keys only)
-          const objectKeys = new Set<PropertyKey>(Reflect.ownKeys(Object.prototype));
+          const objectKeys = new Set(Reflect.ownKeys(Object.prototype));
           for (const k of objectKeys) snapshotKeys.add(k); // enumeration must agree with has/get for Object.prototype members (toString etc.)
           // F-2: capture clone-time descriptors so ownKeys/getOwnPropertyDescriptor
           // cannot surface properties added to the live Base.prototype later.
@@ -164,7 +168,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
                 if (k === "constructor" || Object.getOwnPropertyDescriptor(clonedProtoObj as object, k) !== undefined) continue;
                 const d = Object.getOwnPropertyDescriptor(p, k); if (d === undefined) continue;
                 try {
-                  if (!("value" in d)) Object.defineProperty(clonedProtoObj as object, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true });
+                  if (!("value" in d)) Object.defineProperty(clonedProtoObj as object, k, { get: cloneAccessor(d.get, seen), set: cloneAccessor(d.set, seen), enumerable: d.enumerable, configurable: true });
                   else Object.defineProperty(clonedProtoObj as object, k, { value: cloneSnapshotWithFallback(d.value, seen), writable: true, enumerable: d.enumerable, configurable: true });
                 } catch { /* keep cloned shape */ }
               }
@@ -176,8 +180,8 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
             // F-8: same post-clone seal as the class branch — only clone-time
             // prototype keys are visible; getPrototypeOf keeps the real chain
             // so instanceof the original constructor still holds.
-            const snapKeys = new Set<PropertyKey>(Reflect.ownKeys(clonedProtoObj as object));
-            const objectKeys = new Set<PropertyKey>(Reflect.ownKeys(Object.prototype));
+            const snapKeys = new Set(Reflect.ownKeys(clonedProtoObj as object));
+            const objectKeys = new Set(Reflect.ownKeys(Object.prototype));
             wrapper["prototype"] = new Proxy(clonedProtoObj as object, {
               get(t, k, r) { if (snapKeys.has(k)) return Reflect.get(t, k, r); if (objectKeys.has(k)) return Reflect.get(Object.prototype, k as string, r); return undefined; },
               has(_t, k) { return snapKeys.has(k) || objectKeys.has(k); },
@@ -204,7 +208,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       if (k === "length" || k === "name" || k === "prototype" || k === "arguments" || k === "caller") continue;
       const desc = Object.getOwnPropertyDescriptor(value, k);
       try {
-        if (desc !== undefined && !("value" in desc)) { Object.defineProperty(wrapper, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; } // F-3: preserve accessor statics as accessors, never materialize getters
+        if (desc !== undefined && !("value" in desc)) { Object.defineProperty(wrapper, k, { get: cloneAccessor(desc.get, seen), set: cloneAccessor(desc.set, seen), enumerable: desc.enumerable, configurable: true }); continue; } // F-3: preserve accessor statics as accessors, never materialize getters
         Object.defineProperty(wrapper, k, { value: cloneSnapshotWithFallback(desc?.value, seen), writable: desc?.writable ?? true, enumerable: desc?.enumerable ?? true, configurable: true });
       } catch { /* wrapper keeps its own shape for non-configurable fields */ }
     }
@@ -235,7 +239,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         for (const k of Reflect.ownKeys(value)) {
           // F-6: symbol-keyed state is copied, not silently dropped
           const desc = Object.getOwnPropertyDescriptor(value, k);
-          const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<string, unknown>)[k as string];
+          const raw = desc !== undefined && "value" in desc ? desc.value : (value as unknown as Record<PropertyKey, unknown>)[k];
           try { Object.defineProperty(target, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true }); } catch { /* keep target shape */ }
         }
         return target;
@@ -252,7 +256,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
               if (k === "constructor" || Object.getOwnPropertyDescriptor(clonedProto, k) !== undefined) continue;
               const d = Object.getOwnPropertyDescriptor(p, k); if (d === undefined) continue;
               try {
-                if (!("value" in d)) Object.defineProperty(clonedProto, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true });
+                if (!("value" in d)) Object.defineProperty(clonedProto, k, { get: cloneAccessor(d.get, seen), set: cloneAccessor(d.set, seen), enumerable: d.enumerable, configurable: true });
                 else Object.defineProperty(clonedProto, k, { value: cloneSnapshotWithFallback(d.value, seen), writable: true, enumerable: d.enumerable, configurable: true });
               } catch { /* keep cloned-proto shape for this key */ }
             }
@@ -287,7 +291,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       } catch { /* failed builtin clone falls through to the usable original below */ }
       const detachedBuiltin: Record<string, unknown> = Object.create(proto) as Record<string, unknown>;
       seen.set(value, detachedBuiltin);
-      for (const k of Reflect.ownKeys(value)) { const d = Object.getOwnPropertyDescriptor(value, k); try { if (d !== undefined && !("value" in d)) Object.defineProperty(detachedBuiltin, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true }); else Object.defineProperty(detachedBuiltin, k, { value: cloneSnapshotWithFallback(d?.value, seen), writable: true, enumerable: d?.enumerable ?? true, configurable: true }); } catch { /* keep shape */ } }
+      for (const k of Reflect.ownKeys(value)) { const d = Object.getOwnPropertyDescriptor(value, k); try { if (d !== undefined && !("value" in d)) Object.defineProperty(detachedBuiltin, k, { get: cloneAccessor(d.get, seen), set: cloneAccessor(d.set, seen), enumerable: d.enumerable, configurable: true }); else Object.defineProperty(detachedBuiltin, k, { value: cloneSnapshotWithFallback(d?.value, seen), writable: true, enumerable: d?.enumerable ?? true, configurable: true }); } catch { /* keep shape */ } }
       return detachedBuiltin;
     }
     // F-40: Object.create(proto) copies lose #private fields and internal
@@ -376,7 +380,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
         if (k === "constructor" || Object.getOwnPropertyDescriptor(clonedProto, k) !== undefined) continue;
         const d = Object.getOwnPropertyDescriptor(p, k); if (d === undefined) continue;
         try {
-          if (!("value" in d)) Object.defineProperty(clonedProto, k, { get: d.get ? cloneSnapshotWithFallback(d.get, seen) : undefined, set: d.set ? cloneSnapshotWithFallback(d.set, seen) : undefined, enumerable: d.enumerable, configurable: true });
+          if (!("value" in d)) Object.defineProperty(clonedProto, k, { get: cloneAccessor(d.get, seen), set: cloneAccessor(d.set, seen), enumerable: d.enumerable, configurable: true });
           else Object.defineProperty(clonedProto, k, { value: cloneSnapshotWithFallback(d.value, seen), writable: true, enumerable: d.enumerable, configurable: true });
         } catch { /* keep cloned-proto shape for this key */ }
       }
@@ -389,7 +393,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       // F-6: symbol-keyed state is copied, not silently dropped
       const desc = Object.getOwnPropertyDescriptor(value, k);
       try {
-        if (desc !== undefined && !("value" in desc)) { Object.defineProperty(detached, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
+        if (desc !== undefined && !("value" in desc)) { Object.defineProperty(detached, k, { get: cloneAccessor(desc.get, seen), set: cloneAccessor(desc.set, seen), enumerable: desc.enumerable, configurable: true }); continue; }
         const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
         Object.defineProperty(detached, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
       } catch { /* keep prototype behavior for non-configurable fields */ }
@@ -406,7 +410,7 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
     // guards against) — clone get/set like the detached branch.
     try {
       const desc = Object.getOwnPropertyDescriptor(value, k);
-      if (desc !== undefined && !("value" in desc)) { Object.defineProperty(out, k, { get: desc.get ? cloneSnapshotWithFallback(desc.get, seen) : undefined, set: desc.set ? cloneSnapshotWithFallback(desc.set, seen) : undefined, enumerable: desc.enumerable, configurable: true }); continue; }
+      if (desc !== undefined && !("value" in desc)) { Object.defineProperty(out, k, { get: cloneAccessor(desc.get, seen), set: cloneAccessor(desc.set, seen), enumerable: desc.enumerable, configurable: true }); continue; }
       const raw = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[k];
       Object.defineProperty(out, k, { value: cloneSnapshotWithFallback(raw, seen), writable: true, enumerable: desc?.enumerable ?? true, configurable: true });
     } catch { /* keep pristine clone; drop only this key */ }
@@ -492,7 +496,7 @@ function deepFingerprint(value: unknown): string | null {
           const d = Object.getOwnPropertyDescriptor(v, k);
           if (d !== undefined && !("value" in d)) return `${keyName(k)}=#acc${d.get ? fpRefId(d.get) : 0}/${d.set ? fpRefId(d.set) : 0}`;
           let raw: unknown;
-          try { raw = d !== undefined && "value" in d ? d.value : (v as Record<PropertyKey, unknown>)[k]; } catch { return `${keyName(k)}=#throw`; }
+          try { raw = d !== undefined && "value" in d ? d.value : (v as unknown as Record<PropertyKey, unknown>)[k]; } catch { return `${keyName(k)}=#throw`; }
           return `${keyName(k)}=${fp(raw)}`;
         });
         return `#fn${fpRefId(v)}|proto${proto ? fpRefId(proto) : 0}{${parts.join(",")}}`;
@@ -867,12 +871,13 @@ function createConfigView(
       // pass so they are not stranded behind passGen with no pass queued.
       const joiners = drainJoiners;
       drainDelivering = true;
+      // 根因：drainBound 原声明在 try 块内，块外的 slice(drainBound) 引用不到，运行时会抛 ReferenceError。
+      const drainBound = joiners.length;
       try {
         // F-3: bound drain deliveries to the joiners present at drain start —
         // a listener subscribing another on each invocation appends during
         // delivery and must not extend this synchronous loop without bound
         // (appends stay stamped behind for a later generation).
-        const drainBound = joiners.length;
         for (let ji = 0; ji < drainBound; ji += 1) { const joiner = joiners[ji]!;
           if (closed || notifyGen !== passGen) break; // a newer queued pass covers remaining joiners
           const seen = listeners.get(joiner);
