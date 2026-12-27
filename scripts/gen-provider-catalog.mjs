@@ -48,6 +48,14 @@ const UPSTREAM = Object.freeze({
 });
 const DEFAULT_OMP_DIR = ".reference/oh-my-pi";
 const TEMPLATE_PREFIX = "omp-";
+/** 引导页本地端点子表单按这个固定 id 找模板（UI 与 ProviderConfigService 同名常量），不能带 omp- 前缀。 */
+const LOCAL_TEMPLATE_ID = "local";
+/** 占位的 loopback 端点（Ollama 默认端口）；用户在子表单里填自己的端点。 */
+const LOCAL_PLACEHOLDER_BASE_URL = "http://127.0.0.1:11434/v1";
+/** Built-in 里由本脚本拥有（每次整体替换）的模板。 */
+function isGeneratorOwned(templateId) {
+  return templateId.startsWith(TEMPLATE_PREFIX) || templateId === LOCAL_TEMPLATE_ID;
+}
 /** Model-id substrings that mark non-chat modalities in the upstream catalog. */
 const NON_CHAT_ID_MARKERS = Object.freeze([
   "embedding",
@@ -107,8 +115,7 @@ const API_TYPE_BY_OMP_API = new Map([
   // SPE-53329 U2e-1: Azure Responses 与 Ollama 兼容面已在适配器接线（specs/provider-onboarding.md）。
   ["azure-openai-responses", "azure-openai-responses"],
   ["ollama-chat", "ollama-chat"],
-  // SPE-53329 slice 2: Vertex（ADC bearer）与 Kiro（bearer + event-stream 翻译）已在适配器接线；
-  // kiro 在 TIER_D_PROVIDER_IDS 内（owner policy），映射只对未来解禁生效。
+  // SPE-53329 slice 2: Vertex（ADC bearer）与 Kiro（bearer + event-stream 翻译）已在适配器接线。
   ["google-vertex", "google-vertex"],
   ["kiro-api", "kiro-api"],
   // SPE-53329 slice 3: Bedrock ConverseStream（SigV4）已在适配器接线；凭据录入为 IAM access key（见下）。
@@ -184,14 +191,33 @@ const TIER_D_PROVIDER_IDS = new Set([
   "google-ai-ultra",
   "devin-cli",
   "devin-windsurf",
-  "kiro",
   "antigravity-cli",
   "factory-droid",
   "qwen-portal",
   "apple",
 ]);
 
+/** Owner rulings: these providers stay out of the catalog. Their login rules are still generated. */
+const DECIDED_OUT = new Map([
+  ["antigravity-cli", "first-party client"],
+  ["google-ai-ultra", "first-party client"],
+  ["cursor", "protobuf agent wire"],
+  ["devin", "protobuf agent wire"],
+  ["github-copilot", "models need custom headers"],
+  ["cloudflare-workers-ai", "workers-ai chat models are not wired"],
+  ["web", "search-only provider, no chat models"],
+]);
+
+/** 凭据录入（表单直填，无 OAuth 跳转）的登录：按 env hook 或 provider id 识别。 */
+const CREDENTIAL_ENTRY_ENV_HOOKS = new Set([
+  "aws-bedrock",
+  "aws-bedrock-mantle",
+  "google-vertex-adc",
+]);
+const CREDENTIAL_ENTRY_PROVIDER_IDS = new Set(["azure", "kiro"]);
+
 const REASON_TITLES = Object.freeze({
+  "decided-out": "Decided out by owner ruling",
   "first-party-client":
     "Agent bridge or first-party client impersonation (Tier D, excluded by policy)",
   "oauth-login": "OAuth authorization-code login (Tier C, needs a new access type)",
@@ -711,17 +737,11 @@ function loginRuleHooks(login) {
  */
 function declarativeLoginKind(auth) {
   const login = isRecord(auth?.login) ? auth.login : undefined;
-  // Bedrock Mantle: 无 login 规则,凭据录入(token+region)由原生 credential-entry 流执行,记 device-code。
-  if (!login && isRecord(auth?.env) && auth.env.hook === "aws-bedrock-mantle") {
-    return "device-code";
-  }
-  // Google Vertex ADC: 无 login 规则,凭据录入(ADC 路径引用)由原生 credential-entry 流执行,记 device-code（同 bedrock-mantle 口径）。
-  if (!login && isRecord(auth?.env) && auth.env.hook === "google-vertex-adc") {
-    return "device-code";
-  }
-  // Amazon Bedrock: 无 login 规则,凭据录入(IAM access key + region)由原生 credential-entry 流执行,记 device-code（同 bedrock-mantle 口径）。
-  if (!login && isRecord(auth?.env) && auth.env.hook === "aws-bedrock") {
-    return "device-code";
+  if (
+    CREDENTIAL_ENTRY_PROVIDER_IDS.has(auth?.id) ||
+    (!login && isRecord(auth?.env) && CREDENTIAL_ENTRY_ENV_HOOKS.has(auth.env.hook))
+  ) {
+    return "credential-entry";
   }
   if (!login) return undefined;
   // 原生 custom login(如 kilo 设备授权流)按 device-code 记 loginKind：用户码 + 验证 URL + 轮询。
@@ -816,6 +836,43 @@ function sanitizeTemplateId(raw) {
   return raw.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
 }
 
+/** `local` 上游只有语音 seed 模型，引导页需要的是一个用户自填端点与模型的空模板。 */
+function localProvider(name) {
+  const apiType = "openai-chat-completions";
+  const baseUrl = LOCAL_PLACEHOLDER_BASE_URL;
+  return {
+    summary: {
+      providerId: LOCAL_TEMPLATE_ID,
+      name,
+      status: "generated",
+      envVars: [],
+      templates: [{ templateId: LOCAL_TEMPLATE_ID, name, apiType, baseUrl, modelCount: 0 }],
+      rowSkips: "",
+    },
+    templateRules: [
+      {
+        templateId: LOCAL_TEMPLATE_ID,
+        templateNameMap: { "zh-CN": "本地模型服务", "en-US": "Local model server" },
+        config: {
+          access: { type: "api-key" },
+          api: { type: apiType, baseUrl },
+          builtinModelIds: [],
+        },
+      },
+    ],
+    templateModelRules: [],
+  };
+}
+
+/** Kiro 的模型清单按账号动态下发，上游不打包；只导入规则里声明的 defaultModel（`auto`）。 */
+function kiroSeedModels(providerRule) {
+  const id = providerRule?.defaultModel;
+  if (typeof id !== "string" || id === "") return [];
+  return [
+    { id, api: "kiro-api", kind: "chat", baseUrl: KIRO_PLACEHOLDER_BASE_URL, input: ["text"] },
+  ];
+}
+
 function analyzeProvider({
   providerId,
   auth,
@@ -843,7 +900,11 @@ function analyzeProvider({
       templateModelRules: [],
     };
   }
-  if (models.length === 0) return skipped("no-models");
+  if (DECIDED_OUT.has(providerId)) return skipped("decided-out", DECIDED_OUT.get(providerId));
+  if (providerId === LOCAL_TEMPLATE_ID) return localProvider(name);
+  const roster =
+    providerId === "kiro" && models.length === 0 ? kiroSeedModels(providerRule) : models;
+  if (roster.length === 0) return skipped("no-models");
   const blocker = classifyAuthBlocker(providerId, auth, providerRule);
   if (blocker) return skipped(blocker.reason, blocker.detail);
   const declarativeKind = declarativeLoginKind(auth);
@@ -852,7 +913,7 @@ function analyzeProvider({
   const groups = new Map();
   const duplicateOf = new Set();
   const nativeAuthApis = Array.isArray(auth.nativeAuthApis) ? auth.nativeAuthApis : [];
-  for (const model of models) {
+  for (const model of roster) {
     if (model.kind !== undefined && model.kind !== "chat") {
       skips.nonChat += 1;
       continue;
@@ -1039,7 +1100,7 @@ function collectExistingTemplates(base) {
   const existingTemplateIds = new Set();
   const existingEndpoints = new Map();
   for (const rule of base.config.providerConfigRules.templateRules) {
-    if (rule.templateId.startsWith(TEMPLATE_PREFIX)) continue;
+    if (isGeneratorOwned(rule.templateId)) continue;
     existingTemplateIds.add(rule.templateId);
     const api = rule.config?.api;
     if (isRecord(api) && typeof api.type === "string" && typeof api.baseUrl === "string") {
@@ -1280,6 +1341,7 @@ const EXCLUDED_REASONS = new Set([
   "no-eligible-models",
   "no-credential-source",
   "no-auth-policy",
+  "decided-out",
 ]);
 
 /** Auth kind the onboarding sub-form needs. Mirrors the order in classifyAuthBlocker. */
@@ -1344,15 +1406,22 @@ function buildCoverage(source, results, authById) {
 }
 
 /**
- * Declarative login rules for every live provider the coverage ledger marks login-required: the oh-my-pi
+ * Declarative login rules for every provider the coverage ledger marks login-required, decided-out or with a
+ * loginKind: the oh-my-pi
  * auth rule's `login` block (endpoints, client id, scopes, response field names, hook names) plus the
  * credential-source hook and the keyless flag. KanbanOS reads this generated file instead of the
  * reference checkout; the login engine turns these rules into provider/login* flows.
  */
 function buildLoginRules(source, coverage, authById, templateIdsByProviderId = new Map()) {
   const providers = coverage.providers
-    // login-required 的规则等待实现；已生成模板的声明式登录供应商（loginKind）的规则仍供登录引擎使用。
-    .filter((entry) => entry.disposition === "login-required" || entry.loginKind !== undefined)
+    // login-required 的规则等待实现；已生成模板的声明式登录供应商（loginKind）的规则仍供登录引擎使用；
+    // decided-out 只是不进目录，登录规则保留。
+    .filter(
+      (entry) =>
+        entry.disposition === "login-required" ||
+        entry.loginKind !== undefined ||
+        entry.reason === "decided-out",
+    )
     .map((entry) => {
       const auth = authById.get(entry.id);
       const login = isRecord(auth?.login) ? auth.login : null;
@@ -1421,7 +1490,8 @@ function coverageProblems(coverage, requireComplete) {
     if (
       entry.loginKind !== undefined &&
       entry.loginKind !== "device-code" &&
-      entry.loginKind !== "oauth-code"
+      entry.loginKind !== "oauth-code" &&
+      entry.loginKind !== "credential-entry"
     ) {
       problems.push(
         `${OUTPUT_PATHS.coverage}: ${entry.id} has unknown loginKind ${String(entry.loginKind)}`,
@@ -1491,11 +1561,11 @@ function renderReport(source, results, fragment, loginRules) {
     }
     lines.push("");
   }
-  lines.push("## Login-required providers", "");
+  lines.push("## Login rules", "");
   if (loginRules.providers.length === 0) lines.push("None.", "");
   else {
     lines.push(
-      "Live providers whose login KanbanOS does not implement yet. Their declarative login rules are in `config/provider/omp-provider-login.generated.json`.",
+      "Providers with generated login rules (`config/provider/omp-provider-login.generated.json`): sign-in flows and decided-out providers.",
       "",
     );
     for (const entry of loginRules.providers) {
@@ -1543,7 +1613,7 @@ function renderNotice(source) {
     "",
     "## Not included",
     "",
-    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine reuse the upstream OAuth client id exactly as oh-my-pi does (devin authorizes without a client_id); all other first-party client identifiers are excluded (Tier D above). Copilot, Cursor and Devin logins are supported, but their model wires remain blocked (copilot wire-id aliases and custom headers; cursor-agent and devin-agent are protobuf and not generatable). Cloudflare AI Gateway login is supported end to end: its templates keep literal <account>/<gateway> path tokens that are substituted from the login credential at materialization. Cloudflare Workers AI login (credential entry) is supported; its workers-ai-systemone model wire remains blocked. Bedrock Mantle login (bearer token + region credential entry) is supported end to end: its templates keep a literal {region} host token substituted from the login credential at materialization.",
+    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine reuse the upstream OAuth client id exactly as oh-my-pi does (devin authorizes without a client_id); all other first-party client identifiers are excluded (Tier D above). Copilot, Cursor and Devin are decided out: their login rules are generated but no sign-in is offered (copilot needs custom headers; cursor-agent and devin-agent are protobuf wires). Cloudflare AI Gateway login is supported end to end: its templates keep literal <account>/<gateway> path tokens that are substituted from the login credential at materialization. Cloudflare Workers AI is decided out (its workers-ai-systemone model wire is not implemented). Bedrock Mantle login (bearer token + region credential entry) is supported end to end: its templates keep a literal {region} host token substituted from the login credential at materialization.",
     "",
     "## License text",
     "",
@@ -1562,10 +1632,10 @@ function mergeRelease(base, fragment) {
   const providerRules = base.config.providerConfigRules;
   const modelRules = base.config.modelConfigRules;
   const keptTemplates = providerRules.templateRules.filter(
-    (rule) => !rule.templateId.startsWith(TEMPLATE_PREFIX),
+    (rule) => !isGeneratorOwned(rule.templateId),
   );
   const keptModelRules = modelRules.templateModelRules.filter(
-    (rule) => !rule.templateId.startsWith(TEMPLATE_PREFIX),
+    (rule) => !isGeneratorOwned(rule.templateId),
   );
   const keptIds = new Set(keptTemplates.map((rule) => rule.templateId));
   for (const rule of fragment.templateRules) {

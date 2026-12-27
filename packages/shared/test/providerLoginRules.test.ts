@@ -31,10 +31,17 @@ describe("provider login rules (generated)", () => {
         ),
         "utf8",
       ),
-    ) as { providers: { id: string; disposition: string; loginKind?: string }[] };
-    // 规则文件覆盖 login-required 的供应商，以及已有模板/被排除但带声明式 loginKind 的供应商。
+    ) as {
+      providers: { id: string; disposition: string; loginKind?: string; reason?: string }[];
+    };
+    // 规则文件覆盖 login-required、decided-out 的供应商，以及带声明式 loginKind 的供应商。
     const loginRequired = coverage.providers
-      .filter((entry) => entry.disposition === "login-required" || entry.loginKind !== undefined)
+      .filter(
+        (entry) =>
+          entry.disposition === "login-required" ||
+          entry.loginKind !== undefined ||
+          entry.reason === "decided-out",
+      )
       .map((entry) => entry.id);
     expect(rulesFile.providers.map((entry) => entry.id)).toEqual([...loginRequired].sort());
     expect(new Set(rulesFile.providers.map((entry) => entry.id)).size).toBe(
@@ -71,7 +78,7 @@ describe("provider login rules (generated)", () => {
     expect(classify("amazon-bedrock")).toEqual({ flow: "declarative", hooks: [] });
     // azure 经原生 credential-entry 登录产出 {apiKey, tenantHost} 登录绑定凭据。
     expect(classify("azure")).toEqual({ flow: "declarative", hooks: [] });
-    expect(classify("local")).toEqual({ flow: "keyless", hooks: [] });
+    expect(classify("kiro")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("web")).toEqual({ flow: "keyless", hooks: [] });
     // bedrock-mantle 移出 keyless（凭据录入登录），见上方 declarative 断言。
   });
@@ -284,7 +291,7 @@ describe("declarativeProviderLoginFlow", () => {
       hooks: ["antigravity-cli"],
       missing: [],
     });
-    expect(declarativeProviderLoginFlow(entry("local"))).toEqual({
+    expect(declarativeProviderLoginFlow(entry("web"))).toEqual({
       ok: false,
       reason: "keyless",
       hooks: [],

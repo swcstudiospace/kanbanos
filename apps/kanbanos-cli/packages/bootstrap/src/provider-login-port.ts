@@ -310,6 +310,8 @@ const CREDENTIAL_ENTRY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   "cloudflare-workers-ai": ["token", "accountId"],
   "bedrock-mantle": ["token", "region"],
   "google-vertex": ["adcPath"],
+  // kiro: profileArn 可选（下方透传）。
+  kiro: ["token"],
   // amazon-bedrock: sessionToken 可选（auth 层透传），必填三项在此声明；region 走下方 idPattern 校验。
   "amazon-bedrock": ["accessKeyId", "secretAccessKey", "region", "accountId"],
   "azure": ["apiKey", "tenantHost"],
@@ -387,7 +389,7 @@ async function credentialEntryFlow(
     const rawValue = fields?.[name] ?? "";
     const value = rawValue.trim();
     if (value === "") missing.push(name);
-    else values[name] = (providerId === "amazon-bedrock" && (name === "accessKeyId" || name === "secretAccessKey" || name === "region" || name === "accountId")) || (providerId === "azure" && (name === "apiKey" || name === "tenantHost")) || (providerId === "google-vertex" && name === "adcPath") ? rawValue : value;
+    else values[name] = (providerId === "amazon-bedrock" && (name === "accessKeyId" || name === "secretAccessKey" || name === "region" || name === "accountId")) || (providerId === "azure" && (name === "apiKey" || name === "tenantHost")) || (providerId === "google-vertex" && name === "adcPath") || providerId === "kiro" ? rawValue : value;
   }
   // 可选字段透传仅限声明它的 provider（amazon-bedrock sessionToken）；其余 provider 即使
   // 调用方带了 stray sessionToken 也不得进入 values（auth 层按各 provider spec 拒绝/忽略）。
@@ -396,6 +398,10 @@ async function credentialEntryFlow(
     // leading/trailing whitespace instead of this layer trimming it away.
     const rawSessionToken = fields?.["sessionToken"] ?? "";
     if (rawSessionToken.length > 0) values["sessionToken"] = rawSessionToken;
+  }
+  if (providerId === "kiro") {
+    const rawProfileArn = fields?.["profileArn"] ?? "";
+    if (rawProfileArn.length > 0) values["profileArn"] = rawProfileArn;
   }
   // google-vertex 可选目的地绑定：project/location 透传到 auth 层写入 materialized 凭据。
   if (providerId === "google-vertex") {
@@ -458,7 +464,9 @@ export function createProviderLoginPort(
           .filter((entry) => classifyProviderLoginRule(entry).flow !== "keyless")
           .map((entry) => {
             const mapping = declarativeProviderLoginFlow(entry);
-            return mapping.ok
+            // 修复依据：没有 templateIds 的规则登录成功后 materialize 找不到模板，用户登录完却没有任何
+            // Provider；目录必须如实标为不可用。
+            return mapping.ok && entry.templateIds !== undefined
               ? {
                   id: entry.id,
                   name: entry.name,
@@ -481,7 +489,9 @@ export function createProviderLoginPort(
                   name: entry.name,
                   authKind: entry.authKind,
                   supported: false,
-                  reason: unsupportedLoginMessage(entry.id, mapping),
+                  reason: mapping.ok
+                    ? `Provider ${entry.id} has no built-in template; signing in would not add a provider`
+                    : unsupportedLoginMessage(entry.id, mapping),
                 };
           }),
       };

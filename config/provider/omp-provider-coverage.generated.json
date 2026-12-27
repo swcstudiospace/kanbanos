@@ -41,7 +41,7 @@
       "name": "Amazon Bedrock",
       "disposition": "generated",
       "authKind": "cloud-credential",
-      "loginKind": "device-code"
+      "loginKind": "credential-entry"
     },
     {
       "id": "anthropic",
@@ -59,10 +59,10 @@
     {
       "id": "antigravity-cli",
       "name": "Antigravity CLI (Gemini, Claude, GPT-OSS)",
-      "disposition": "login-required",
+      "disposition": "excluded",
       "authKind": "custom",
-      "reason": "first-party-client",
-      "detail": "login: custom"
+      "reason": "decided-out",
+      "detail": "first-party client"
     },
     {
       "id": "apple",
@@ -83,7 +83,7 @@
       "name": "Azure OpenAI",
       "disposition": "generated",
       "authKind": "api-key",
-      "loginKind": "device-code"
+      "loginKind": "credential-entry"
     },
     {
       "id": "baseten",
@@ -96,7 +96,7 @@
       "name": "Amazon Bedrock Mantle",
       "disposition": "generated",
       "authKind": "local",
-      "loginKind": "device-code"
+      "loginKind": "credential-entry"
     },
     {
       "id": "bifrost",
@@ -140,10 +140,10 @@
     {
       "id": "cloudflare-workers-ai",
       "name": "Cloudflare Workers AI",
-      "disposition": "login-required",
+      "disposition": "excluded",
       "authKind": "custom",
-      "reason": "device-login",
-      "detail": "2 non-chat runner kind",
+      "reason": "decided-out",
+      "detail": "workers-ai chat models are not wired",
       "loginKind": "device-code"
     },
     {
@@ -173,10 +173,10 @@
     {
       "id": "cursor",
       "name": "Cursor (Claude, GPT, etc.)",
-      "disposition": "login-required",
+      "disposition": "excluded",
       "authKind": "custom",
-      "reason": "device-login",
-      "detail": "110 wire-id alias, 89 on unsupported API `cursor-agent`",
+      "reason": "decided-out",
+      "detail": "protobuf agent wire",
       "loginKind": "device-code"
     },
     {
@@ -194,10 +194,10 @@
     {
       "id": "devin",
       "name": "Devin",
-      "disposition": "login-required",
+      "disposition": "excluded",
       "authKind": "oauth-code",
-      "reason": "oauth-login",
-      "detail": "1 on unsupported API `devin-agent`",
+      "reason": "decided-out",
+      "detail": "protobuf agent wire",
       "loginKind": "oauth-code"
     },
     {
@@ -243,10 +243,10 @@
     {
       "id": "github-copilot",
       "name": "GitHub Copilot",
-      "disposition": "login-required",
+      "disposition": "excluded",
       "authKind": "custom",
-      "reason": "device-login",
-      "detail": "12 wire-id alias, 52 need custom headers",
+      "reason": "decided-out",
+      "detail": "models need custom headers",
       "loginKind": "device-code"
     },
     {
@@ -278,17 +278,17 @@
     {
       "id": "google-ai-ultra",
       "name": "Sign in with Google (AI Ultra)",
-      "disposition": "login-required",
+      "disposition": "excluded",
       "authKind": "custom",
-      "reason": "first-party-client",
-      "detail": "login: custom"
+      "reason": "decided-out",
+      "detail": "first-party client"
     },
     {
       "id": "google-vertex",
       "name": "Google Vertex AI",
       "disposition": "generated",
       "authKind": "cloud-credential",
-      "loginKind": "device-code"
+      "loginKind": "credential-entry"
     },
     {
       "id": "groq",
@@ -347,9 +347,9 @@
     {
       "id": "kiro",
       "name": "Kiro",
-      "disposition": "excluded",
+      "disposition": "generated",
       "authKind": "custom",
-      "reason": "no-models"
+      "loginKind": "credential-entry"
     },
     {
       "id": "liquid",
@@ -383,10 +383,8 @@
     {
       "id": "local",
       "name": "Local models",
-      "disposition": "login-required",
-      "authKind": "local",
-      "reason": "keyless",
-      "detail": "key optional"
+      "disposition": "generated",
+      "authKind": "local"
     },
     {
       "id": "meta",
@@ -701,10 +699,10 @@
     {
       "id": "web",
       "name": "Web search engines",
-      "disposition": "login-required",
+      "disposition": "excluded",
       "authKind": "local",
-      "reason": "keyless",
-      "detail": "key optional"
+      "reason": "decided-out",
+      "detail": "search-only provider, no chat models"
     },
     {
       "id": "xai",

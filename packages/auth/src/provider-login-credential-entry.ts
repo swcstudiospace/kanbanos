@@ -59,6 +59,12 @@ const CREDENTIAL_ENTRY_SPECS: Readonly<Record<string, CredentialEntrySpec>> = {
     idFields: ["region", "accountId"],
     optional: ["sessionToken"],
   },
+  // Kiro：ksk_ API key 或 SSO bearer token，profileArn 可选（形状同 vertex-kiro-fetch 的解码器）。
+  kiro: {
+    required: ["token"],
+    idFields: [],
+    optional: ["profileArn"],
+  },
   // Azure OpenAI：录入 apiKey + tenantHost，序列化为凭据库的 {apiKey, tenantHost}
   // 登录绑定凭据（见 azure-openai-fetch resolveAzureCredential），使 shim 的
   // tenant pin 来自登录 provenance 而不依赖本机环境变量或导入配置。
@@ -330,6 +336,30 @@ export function credentialEntryResultSync(
         endpoint: JSON.stringify({ region: values["region"]!, accountId: values["accountId"]! }),
       },
       apiKey: new Secret(serializedJson),
+    };
+  }
+  if (flow.providerId === "kiro") {
+    // 解码器对裸 token 与 {token,profileArn} JSON 都按可见 ASCII 处理；空白/控制字符在登录时就拒绝，
+    // 避免存下一个每次请求都失败的凭据。以 "{" 开头的 token 会被解码器当作 JSON。
+    const token = flow.fields["token"] ?? "";
+    if (/[^!-~]/.test(token) || token.startsWith("{")) {
+      throw new AuthError("invalid_credential", "token is invalid");
+    }
+    const profileArn = flow.fields["profileArn"] ?? "";
+    if (/[^!-~]/.test(profileArn)) {
+      throw new AuthError("invalid_credential", "profileArn is invalid");
+    }
+    const serializedKiro = profileArn === "" ? token : JSON.stringify({ token, profileArn });
+    return {
+      credential: {
+        kind: "oauth",
+        accessToken: new Secret(serializedKiro),
+        expiresAt: nowMs + 3650 * 24 * 60 * 60 * 1000,
+        scopes: [],
+        tokenType: "Bearer",
+        endpoint: JSON.stringify({}),
+      },
+      apiKey: new Secret(serializedKiro),
     };
   }
   if (flow.providerId === "azure") {

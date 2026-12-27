@@ -41,6 +41,7 @@ const rules = providerLoginRulesFileSchema.parse({
         authorizeParams: { prompt: "select_account" },
         callback: { redirectUri: { value: "vscode://demo/cb" } },
       },
+      templateIds: ["omp-demo-oauth"],
     },
     {
       id: "demo-hook",
@@ -148,6 +149,53 @@ describe("provider login port", () => {
         },
       ],
     });
+  });
+
+  it("does not offer a sign-in that would add no provider", async () => {
+    const port = createProviderLoginPort({
+      rules: {
+        ...rules,
+        providers: rules.providers.map(({ templateIds: _templateIds, ...entry }) => entry),
+      },
+      onCredential: async () => undefined,
+    });
+    const { providers } = await port.catalog();
+    expect(providers.find((entry) => entry.id === "demo-oauth")).toMatchObject({
+      supported: false,
+      reason: expect.stringContaining("no built-in template"),
+    });
+  });
+
+  it("signs in to kiro with a ksk_ key or a token plus profileArn", async () => {
+    const materialized: string[] = [];
+    const port = createProviderLoginPort({
+      rules: {
+        ...rules,
+        providers: [
+          {
+            id: "kiro",
+            name: "Kiro",
+            authKind: "custom",
+            login: { kind: "custom", hook: "kiro-login" },
+            templateIds: ["omp-kiro"],
+          },
+        ],
+      },
+      onCredential: async () => undefined,
+      materialize: async (_entry, apiKey) => {
+        materialized.push(apiKey);
+      },
+    });
+    await expect(port.catalog()).resolves.toMatchObject({
+      providers: [{ id: "kiro", supported: true, requiredFields: ["token"] }],
+    });
+    const profileArn = "arn:aws:codewhisperer:us-east-1:123456789012:profile/p";
+    for (const fields of [{ token: "ksk_abc" }, { token: "sso-tok", profileArn }]) {
+      const begin = await port.begin({ providerId: "kiro", authKind: "custom", fields });
+      await expect(port.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "complete" });
+    }
+    expect(materialized[0]).toBe("ksk_abc");
+    expect(JSON.parse(materialized[1] ?? "")).toEqual({ token: "sso-tok", profileArn });
   });
 
   it("rejects unknown providers, auth-kind mismatches and hook-dependent providers", async () => {
@@ -552,22 +600,19 @@ describe("provider login template coverage (generated rules vs built-in template
     ),
   );
 
-  // 与 materializeLoginProvider 的候选顺序一致：规则模板 id、providerId、omp-<providerId>，其后前缀 omp-<providerId>-。
-  function hasMaterializeTemplate(entry: ProviderLoginRuleEntry): boolean {
-    const preferred = [...new Set([...(entry.templateIds ?? []), entry.id, `omp-${entry.id}`])];
-    if (preferred.some((id) => builtinTemplateIds.has(id))) return true;
-    const prefix = `omp-${entry.id}-`;
-    return [...builtinTemplateIds].some((id) => id.startsWith(prefix));
-  }
-
-  it("lists every supported login rule without a built-in template, and nothing else", () => {
-    const supported = generatedRules.providers.filter(
-      (entry) => declarativeProviderLoginFlow(entry).ok,
-    );
-    const withoutTemplate = supported
-      .filter((entry) => !hasMaterializeTemplate(entry))
-      .map((entry) => entry.id)
-      .sort();
-    expect(withoutTemplate).toEqual(["github-copilot", "gitlab-duo-agent", "openai-codex", "stencil"]);
+  it("offers only sign-ins whose rule templates exist in the built-in config", async () => {
+    const port = createProviderLoginPort({
+      rules: generatedRules,
+      onCredential: async () => undefined,
+    });
+    const offered = (await port.catalog()).providers.filter((entry) => entry.supported);
+    const templateless = offered
+      .filter((entry) => {
+        const rule = generatedRules.providers.find((candidate) => candidate.id === entry.id);
+        return !rule?.templateIds?.some((id) => builtinTemplateIds.has(id));
+      })
+      .map((entry) => entry.id);
+    expect(offered.length).toBeGreaterThan(0);
+    expect(templateless).toEqual([]);
   });
 });

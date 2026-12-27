@@ -334,6 +334,35 @@ describe("credentialEntryResult — sync back-compat (F-35)", () => {
   });
 });
 
+describe("credentialEntryResult — kiro", () => {
+  const kiroFlow = (fields: Record<string, string>): ProviderCredentialEntryFlow => ({
+    kind: "credential-entry",
+    providerId: "kiro",
+    fields,
+  });
+  const profileArn = "arn:aws:codewhisperer:us-east-1:123456789012:profile/p";
+
+  it("stores a ksk_ key raw and a token with profileArn as the decoder's JSON", () => {
+    const raw = credentialEntryResultSync(kiroFlow({ token: "ksk_abc" }), NOW_MS);
+    expect(raw.apiKey.reveal()).toBe("ksk_abc");
+    expect(raw.credential.accessToken.reveal()).toBe("ksk_abc");
+
+    const sso = credentialEntryResultSync(kiroFlow({ token: "sso-tok", profileArn }), NOW_MS);
+    expect(JSON.parse(sso.apiKey.reveal())).toEqual({ token: "sso-tok", profileArn });
+  });
+
+  it("rejects values the wire decoder would refuse on every request", () => {
+    for (const token of [" ksk_abc", "ksk_a bc", "ksk_abc\n", '{"token":"x"}']) {
+      expect(() => credentialEntryResultSync(kiroFlow({ token }), NOW_MS)).toThrow(
+        /token is invalid/,
+      );
+    }
+    expect(() =>
+      credentialEntryResultSync(kiroFlow({ token: "t", profileArn: " " }), NOW_MS),
+    ).toThrow(/profileArn is invalid/);
+  });
+});
+
 describe("credentialEntryResult — azure validation", () => {
   const validFields = {
     apiKey: "azure-key-123",

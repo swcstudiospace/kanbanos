@@ -410,11 +410,14 @@
       "templateIds": ["kimi-code-intl"]
     },
     {
-      "id": "local",
-      "name": "Local models",
-      "authKind": "local",
-      "login": null,
-      "allowsMissingApiKey": true
+      "id": "kiro",
+      "name": "Kiro",
+      "authKind": "custom",
+      "login": {
+        "kind": "custom",
+        "hook": "kiro-login"
+      },
+      "templateIds": ["omp-kiro"]
     },
     {
       "id": "mistral",

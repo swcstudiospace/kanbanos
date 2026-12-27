@@ -230,7 +230,8 @@ export function classifyProviderLoginRule(
   }
   // Azure OpenAI：apiKey + tenantHost 的凭据录入由原生 credential-entry 流执行，
   // 序列化 {apiKey, tenantHost} 登录绑定凭据供 azure shim 的 tenant pin 使用。
-  if (entry.id === "azure") {
+  // Kiro：上游是五选一的 custom hook；KanbanOS 只做凭据录入（ksk_ key 或 token + profileArn）。
+  if (entry.id === "azure" || entry.id === "kiro") {
     return { flow: "declarative", hooks: [] };
   }
   if (kind === "none" || entry.allowsMissingApiKey === true) {
@@ -416,7 +417,7 @@ export function declarativeProviderLoginFlow(
   if (asString(entry.envHook) === "aws-bedrock") {
     return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
   }
-  if (entry.id === "azure") {
+  if (entry.id === "azure" || entry.id === "kiro") {
     return { ok: true, flow: { kind: "credential-entry", providerId: entry.id } };
   }
   if (classification.flow !== "declarative" || entry.login === null) {

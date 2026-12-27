@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 74,
+  "revision": 75,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -1485,7 +1485,7 @@
               "openai.gpt-5.6-luna",
               "openai.gpt-5.6-sol"
             ],
-            "loginKind": "device-code"
+            "loginKind": "credential-entry"
           }
         },
         {
@@ -6539,7 +6539,7 @@
               "zai.glm-4.7-flash",
               "zai.glm-5"
             ],
-            "loginKind": "device-code"
+            "loginKind": "credential-entry"
           }
         },
         {
@@ -6604,7 +6604,8 @@
               "o3",
               "o3-mini",
               "o4-mini"
-            ]
+            ],
+            "loginKind": "credential-entry"
           }
         },
         {
@@ -6634,7 +6635,7 @@
               "gemini-4-carbon",
               "gemini-4-hydrogen"
             ],
-            "loginKind": "device-code"
+            "loginKind": "credential-entry"
           }
         },
         {
@@ -6718,6 +6719,41 @@
               "qwen3.5:397b",
               "rnj-1:8b"
             ]
+          }
+        },
+        {
+          "templateId": "omp-kiro",
+          "templateNameMap": {
+            "zh-CN": "Kiro",
+            "en-US": "Kiro"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "kiro-api",
+              "baseUrl": "https://runtime.us-east-1.kiro.dev"
+            },
+            "builtinModelIds": ["auto"],
+            "loginKind": "credential-entry"
+          }
+        },
+        {
+          "templateId": "local",
+          "templateNameMap": {
+            "zh-CN": "本地模型服务",
+            "en-US": "Local model server"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "http://127.0.0.1:11434/v1"
+            },
+            "builtinModelIds": []
           }
         }
       ],
@@ -104491,6 +104527,25 @@
               "maxOutputTokens": {
                 "max": 4096
               },
+              "reasoningLevel": {
+                "values": ["disabled"],
+                "map": "{}"
+              }
+            }
+          }
+        },
+        {
+          "templateId": "omp-kiro",
+          "modelId": "auto",
+          "config": {
+            "properties": {
+              "inputFormat": {
+                "supportsText": true,
+                "supportsImage": false,
+                "supportsAudio": false
+              }
+            },
+            "optionSpecs": {
               "reasoningLevel": {
                 "values": ["disabled"],
                 "map": "{}"
