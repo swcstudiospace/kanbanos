@@ -414,6 +414,7 @@ export class KanbanOSProtocolAgentServer {
     // F-3: bound list/disconnect awaits too — an unbounded stall would leave
     // this promise unsettled, wedging the substrateRefreshInFlight dedupe
     // entry forever and never reaching the final revocation proof.
+    // op 不再接受额外的 `| undefined`：旧签名下 race 结果为 `T | undefined`，与返回类型 Promise<T> 不符；需要 undefined 的调用方由 T 自身承载。
     const boundedApp = async <T>(op: () => Promise<T> | T, label: string): Promise<T> => {
       assertCurrent();
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -545,10 +546,13 @@ export class KanbanOSProtocolAgentServer {
     // dedup map entry forever (caller timeout races keep stacking otherwise).
     const reloadBounded = async () => {
       assertCurrent();
+      // 闭包内类型收窄失效；显式守卫，方法缺失时抛出明确错误而非 TypeError。
+      const reloadWorkspaceMcpTrust = record.app.reloadWorkspaceMcpTrust;
+      if (reloadWorkspaceMcpTrust === undefined) throw new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust unavailable for session ${sessionId}`);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const result = await Promise.race([
-          record.app.reloadWorkspaceMcpTrust!(),
+          reloadWorkspaceMcpTrust.call(record.app),
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => reject(new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust timed out for session ${sessionId}`)), 25_000);
             timer.unref?.();
