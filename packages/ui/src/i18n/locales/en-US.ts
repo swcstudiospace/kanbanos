@@ -4452,6 +4452,7 @@ const enUS: Record<string, string> = {
   "settings.toolkit.swarm.ok": "Server healthy",
   "settings.toolkit.swarm.portCollision": "Server on a fallback port",
   "settings.toolkit.swarm.draining": "Server draining",
+  "settings.toolkit.swarm.stopped": "Server stopped",
   "settings.toolkit.swarm.port": "port {port}",
   "settings.toolkit.swarm.agents": "{count} agents",
   "settings.toolkit.swarm.quarantined": "{count} quarantined",

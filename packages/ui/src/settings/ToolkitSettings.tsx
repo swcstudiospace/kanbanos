@@ -36,6 +36,7 @@ const SWARM_HEALTH_MESSAGE_IDS: Record<KanbanOSSwarmHealth["status"], string> = 
   ok: "settings.toolkit.swarm.ok",
   "port-collision": "settings.toolkit.swarm.portCollision",
   draining: "settings.toolkit.swarm.draining",
+  stopped: "settings.toolkit.swarm.stopped",
 };
 
 function describeSwarmHealth(intl: Intl, health: KanbanOSSwarmHealth): string {

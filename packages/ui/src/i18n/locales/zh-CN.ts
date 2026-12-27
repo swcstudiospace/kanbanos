@@ -4140,6 +4140,7 @@ const zhCN: Record<string, string> = {
   "settings.toolkit.swarm.ok": "服务正常",
   "settings.toolkit.swarm.portCollision": "服务使用备用端口",
   "settings.toolkit.swarm.draining": "服务正在排空",
+  "settings.toolkit.swarm.stopped": "服务已停止",
   "settings.toolkit.swarm.port": "端口 {port}",
   "settings.toolkit.swarm.agents": "{count} 个代理",
   "settings.toolkit.swarm.quarantined": "{count} 个已隔离",

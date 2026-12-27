@@ -143,7 +143,7 @@ export function createSwarmRuntime(options: SwarmRuntimeOptions): SwarmRuntime {
     health: async () => {
       await ready;
       if (supervisor !== undefined) return supervisor.healthWire(roster);
-      return { status: "down", roster: [], quarantined: [...roster.quarantined] };
+      return { status: "down", generation: 0, roster: [], quarantined: [...roster.quarantined] };
     },
     dispose: async () => {
       disposed = true;

@@ -80,7 +80,8 @@ export async function getSwarmHealth(
 ): Promise<KanbanOSSwarmHealth> {
   parseParams(kanbanosProtocolEmptyResultSchema, rawParams);
   return kanbanosSwarmHealthSchema.parse(
-    (await context.swarm?.health()) ?? { status: "down", roster: [], quarantined: [] },
+    // generation 是必填字段：缺端口时少了它，parse 会直接抛错而不是如实报 down。
+    (await context.swarm?.health()) ?? { status: "down", generation: 0, roster: [], quarantined: [] },
   );
 }
 
