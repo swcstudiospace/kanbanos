@@ -196,6 +196,39 @@ describe("user toggles", () => {
     ]);
   });
 
+  it("a disable during an in-flight round is not undone when that round applies", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const registry = new ConnectorRegistry({
+      adapters: all({ ultrathink: async () => { await gate; return ready; } }),
+      repoRoot: "/r",
+    });
+    const pending = registry.refresh();
+    registry.setEnabled("ultrathink", false, "slash:/ultrathink-off");
+    release();
+    expect((await pending).ultrathink.status.state).toBe("disabled");
+    expect(registry.snapshot().ultrathink.status.state).toBe("disabled");
+    expect(registry.snapshot().core.status.state).toBe("ready");
+  });
+
+  it("refresh after an enable probes the connector instead of joining the older in-flight round", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const registry = new ConnectorRegistry({
+      adapters: all({ core: async () => { await gate; return ready; } }),
+      repoRoot: "/r",
+    });
+    registry.setEnabled("ultrathink", false, "cli");
+    const older = registry.refresh();
+    registry.setEnabled("ultrathink", true, "slash:/ultrathink-on");
+    const newer = registry.refresh();
+    expect(newer).not.toBe(older);
+    release();
+    expect((await newer).ultrathink.status.state).toBe("ready");
+    await older;
+    expect(registry.snapshot().ultrathink.status.state).toBe("ready");
+  });
+
   it("refuses unknown ids and non-toggleable connectors without changing state", async () => {
     const warnings: ConnectorWarning[] = [];
     const pinned = { ...adapter("core"), manifest: { ...manifest("core"), userToggleable: false } as ConnectorAdapter["manifest"] };

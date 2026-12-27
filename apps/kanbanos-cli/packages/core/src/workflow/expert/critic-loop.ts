@@ -25,7 +25,12 @@ export async function runFinalCriticLoop(
     throw new Error(`${ctx.definition.title} definition is missing a scheduled graph phase`);
   }
 
-  for (let iteration = 1; iteration <= current.strategy.finalCritic.maxIterations; iteration++) {
+  const judged = current.critics?.[definition.phase]?.iterations ?? 0;
+  for (
+    let iteration = judged + 1;
+    iteration <= current.strategy.finalCritic.maxIterations;
+    iteration++
+  ) {
     await ctx.appendEvent(current.runId, "critic_started", {
       message: `Final critic iteration ${iteration} started.`,
       payload: { iteration },
@@ -38,6 +43,8 @@ export async function runFinalCriticLoop(
     const critic = parseCriticResult(phaseRun.response);
 
     if (critic.verdict === "pass") {
+      current = recordCriticVerdict(current, definition.phase, iteration, "pass");
+      await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
       await ctx.appendEvent(current.runId, "critic_passed", {
         message: critic.reasoning || `Final critic iteration ${iteration} passed.`,
         payload: {
@@ -62,11 +69,19 @@ export async function runFinalCriticLoop(
       signal: options.abortSignal,
     });
 
+    // The verdict, node reopenings and phase resets land in one snapshot write.
+    current = recordCriticVerdict(current, definition.phase, iteration, "fail");
     if (reopenProposals.length === 0) {
-      return current;
+      return await holdCriticPhase(
+        ctx,
+        current,
+        definition.phase,
+        "Final critic failed without proposing any node to reopen.",
+        options.abortSignal,
+      );
     }
 
-    const reopenedNodeIds: string[] = [];
+    const reopened: Array<{ proposal: WorkflowCriticReopenProposal; reopenAttempts: number }> = [];
     for (const proposal of reopenProposals) {
       const reopen = await tryReopenCriticNode(
         ctx,
@@ -78,14 +93,30 @@ export async function runFinalCriticLoop(
       );
       if (!reopen) continue;
       current = reopen.snapshot;
-      reopenedNodeIds.push(proposal.nodeId);
-      await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
+      reopened.push({ proposal, reopenAttempts: reopen.reopenAttempts });
+    }
+
+    if (reopened.length === 0) {
+      return await holdCriticPhase(
+        ctx,
+        current,
+        definition.phase,
+        "Final critic failed and none of its proposed nodes can be reopened.",
+        options.abortSignal,
+      );
+    }
+
+    const retryReason = `Final critic reopened node(s): ${reopened.map((entry) => entry.proposal.nodeId).join(", ")}`;
+    current = resetPhaseForRetry(ctx, current, execDefinition.phase, retryReason);
+    current = resetPhaseForRetry(ctx, current, definition.phase, retryReason);
+    await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
+    for (const { proposal, reopenAttempts } of reopened) {
       await appendGraphReopen(
         ctx,
         current,
         proposal,
         iteration,
-        reopen.reopenAttempts,
+        reopenAttempts,
         definition.phase,
         options.abortSignal,
       );
@@ -95,41 +126,61 @@ export async function runFinalCriticLoop(
         payload: {
           iteration,
           reason: proposal.reason,
-          reopenAttempts: reopen.reopenAttempts,
+          reopenAttempts,
           severity: proposal.severity,
         },
         phase: definition.phase,
         signal: options.abortSignal,
       });
     }
-
-    if (reopenedNodeIds.length === 0) {
-      return current;
-    }
-
-    const retryReason = `Final critic reopened node(s): ${reopenedNodeIds.join(", ")}`;
-    current = resetPhaseForRetry(ctx, current, execDefinition.phase, retryReason);
-    current = resetPhaseForRetry(ctx, current, definition.phase, retryReason);
-    await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
     await ctx.appendGraphStatus(current, execDefinition.phase, "pending", options.abortSignal);
     await ctx.appendGraphStatus(current, definition.phase, "pending", options.abortSignal);
     current = await runScheduledPhase(ctx, current, execDefinition, options);
   }
 
-  current = ctx.updatePhase(current, definition.phase, {
-    completedAt: ctx.timestamp(),
-    error: "Final critic iteration limit reached.",
-    status: "failed",
-  });
-  await ctx.store.writeSnapshot(current, { signal: options.abortSignal });
-  await ctx.appendGraphStatus(current, definition.phase, "failed", options.abortSignal);
   await ctx.appendEvent(current.runId, "critic_iteration_limit_reached", {
     message: "Final critic iteration limit reached.",
     payload: { maxIterations: current.strategy.finalCritic.maxIterations },
     phase: definition.phase,
     signal: options.abortSignal,
   });
-  return current;
+  return await holdCriticPhase(
+    ctx,
+    current,
+    definition.phase,
+    "Final critic iteration limit reached.",
+    options.abortSignal,
+  );
+}
+
+function recordCriticVerdict(
+  snapshot: ExpertWorkflowRunSnapshot,
+  phase: string,
+  iterations: number,
+  verdict: "pass" | "fail",
+): ExpertWorkflowRunSnapshot {
+  return {
+    ...snapshot,
+    critics: { ...snapshot.critics, [phase]: { iterations, verdict } },
+  };
+}
+
+/** Marks the critic phase failed and throws, so the run loop holds the run as paused. */
+async function holdCriticPhase(
+  ctx: ExpertWorkflowRuntimeContext,
+  snapshot: ExpertWorkflowRunSnapshot,
+  phase: string,
+  reason: string,
+  signal?: AbortSignal,
+): Promise<never> {
+  const held = ctx.updatePhase(snapshot, phase, {
+    completedAt: ctx.timestamp(),
+    error: reason,
+    status: "failed",
+  });
+  await ctx.store.writeSnapshot(held, { signal });
+  await ctx.appendGraphStatus(held, phase, "failed", signal);
+  throw Object.assign(new Error(reason), { code: "final_critic_not_passed" });
 }
 
 async function tryReopenCriticNode(

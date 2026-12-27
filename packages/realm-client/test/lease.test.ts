@@ -60,7 +60,7 @@ describe("planReconciliation", () => {
       leases: [lease(expired)],
       observedWorktreePaths: [],
     });
-    expect(actions.map((a) => a.kind)).toEqual(["down_realm", "retain_worktree", "drop_lease"]);
+    expect(actions.map((a) => a.kind)).toEqual(["down_realm", "retain_worktree"]);
   });
 
   it("retains a user-kept worktree even for a terminal session", () => {
@@ -69,7 +69,18 @@ describe("planReconciliation", () => {
       leases: [lease({ ...expired, sessionState: "terminal", keepWorktree: true })],
       observedWorktreePaths: [],
     });
-    expect(actions.map((a) => a.kind)).toEqual(["down_realm", "retain_worktree", "drop_lease"]);
+    expect(actions.map((a) => a.kind)).toEqual(["down_realm", "retain_worktree"]);
+  });
+
+  it("applies normal expiry rules again once a heartbeat supersedes the hold", () => {
+    const actions = planReconciliation({
+      now: NOW,
+      leases: [
+        lease({ heldAt: "2026-12-17T00:00:00.000Z", heartbeatAt: "2026-12-17T00:05:00.000Z" }),
+      ],
+      observedWorktreePaths: [],
+    });
+    expect(actions.map((a) => a.kind)).toEqual(["down_realm", "retain_worktree"]);
   });
 
   it("negative: an orphan worktree with no lease row is planned for removal", () => {
@@ -146,5 +157,40 @@ describe("reconcileRealmLeases", () => {
     expect(result.failures.map((f) => f.action.kind)).toContain("down_realm");
     expect(removed).toEqual(["/repo/app.kanbanos-worktrees/ghost"]);
     expect((await store.list()).map((r) => r.sessionId)).toEqual(["s1"]);
+  });
+
+  it.each([
+    ["an interrupted session", {}],
+    ["a user-kept worktree", { sessionState: "terminal", keepWorktree: true } as const],
+  ])("never removes the retained worktree of %s on a later pass", async (_label, overrides) => {
+    const record = lease({ ...expired, ...overrides });
+    const store = createMemoryLeaseStore([record]);
+    const downed: string[] = [];
+    const removed: string[] = [];
+    const effects = {
+      downRealm: async (row: RealmLeaseRecord) => {
+        downed.push(row.sessionId);
+      },
+      removeWorktree: async (path: string) => {
+        removed.push(path);
+      },
+    };
+    for (let pass = 0; pass < 2; pass++) {
+      await reconcileRealmLeases(store, { now: () => NOW }, [record.worktreePath], effects);
+    }
+    expect(removed).toEqual([]);
+    expect(downed).toEqual(["s1"]);
+    expect(await store.list()).toEqual([{ ...record, heldAt: NOW.toISOString() }]);
+  });
+
+  it("does not hold a retained row whose down failed, so the next pass retries it", async () => {
+    const store = createMemoryLeaseStore([lease(expired)]);
+    await reconcileRealmLeases(store, { now: () => NOW }, [], {
+      downRealm: async () => {
+        throw new Error("daemon unreachable");
+      },
+      removeWorktree: async () => undefined,
+    });
+    expect(await store.list()).toEqual([lease(expired)]);
   });
 });

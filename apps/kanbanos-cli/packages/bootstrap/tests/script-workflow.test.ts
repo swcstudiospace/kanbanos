@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createNodeFileSystemAdapter } from "@kanbanos/adapters/fs";
 import { createSqliteSessionStore } from "@kanbanos/adapters/storage";
-import { createRootTraceContext, createSessionId, type Model } from "@kanbanos/contracts";
+import {
+  createProjectId,
+  createRootTraceContext,
+  createSessionId,
+  type Model,
+} from "@kanbanos/contracts";
 import {
   ModelConfig,
   ModelOptionSpecsConfig,
@@ -15,6 +20,7 @@ import {
 import { createRegistryBackedTestApp as createKanbanOSApp } from "./helpers/registry-backed-test-app.js";
 import { readWorkflowScriptDocument } from "../src/app/script-workflow-meta.js";
 import { runScriptWorkflowChild } from "../src/app/script-workflow-process.js";
+import { ScriptWorkflowRuntime } from "../src/app/script-workflow-runtime.js";
 import { createScriptWorkflowToolPort } from "../src/app/script-workflow-tool-port.js";
 import { createApiKeyProviderConfig } from "./provider-config-fixtures.js";
 
@@ -330,6 +336,62 @@ describe("script workflow runtime", () => {
     } finally {
       store.close();
       await rm(tempRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("holds runs an exited process left running, for this session only", async () => {
+    const store = await createSqliteSessionStore({ dbPath: ":memory:" });
+    const sessionId = createSessionId("workflow-orphan-owner");
+    const otherSessionId = createSessionId("workflow-orphan-other");
+    try {
+      for (const [id, parentSessionId] of [
+        ["wf_orphan", sessionId],
+        ["wf_other", otherSessionId],
+      ] as const) {
+        await store.createSession({
+          id: parentSessionId,
+          projectID: createProjectId("workflow-orphan"),
+          directory: "/workspace",
+          slug: id,
+          title: id,
+          version: "test",
+        });
+        await store.createScriptWorkflowRun({
+          cwd: "/workspace",
+          id,
+          name: "orphan",
+          parentSessionId,
+          scriptHash: "hash",
+          status: "running",
+        });
+        await store.createScriptWorkflowActivity({
+          callIndex: 1,
+          callPath: "root/agent1",
+          id: `activity_${id}`,
+          inputHash: "input",
+          runId: id,
+          status: "running",
+          type: "agent",
+        });
+      }
+      const runtime = new ScriptWorkflowRuntime({
+        sessionId,
+        sessionStore: store,
+        traceContext: createRootTraceContext({ sessionId }),
+        workingDirectory: "/workspace",
+      } as never);
+
+      await expect(runtime.status({ runId: "wf_orphan" })).resolves.toMatchObject({
+        status: "paused",
+      });
+      await expect(store.listScriptWorkflowActivities({ runId: "wf_orphan" })).resolves.toEqual([
+        expect.objectContaining({ status: "lost" }),
+      ]);
+      await expect(store.getScriptWorkflowRun("wf_other")).resolves.toMatchObject({
+        status: "running",
+      });
+    } finally {
+      store.close();
     }
   });
 

@@ -59,6 +59,7 @@ import {
   type RuntimeMessageEntry,
 } from "../../agent/message-history.js";
 import type { AgentRuntimeInternal } from "../internal.js";
+import { heldBackgroundNotificationCommand } from "./background-notifications.js";
 
 function hasSteerInput(request: Pick<TurnSteerInput, "attachments" | "input" | "intent">): boolean {
   return (
@@ -1603,16 +1604,26 @@ export async function discardPersistedPendingSteerInputs(
   traceContext: TraceContext,
 ): Promise<number> {
   // （重启不保留队列）：先清扫账本残留 admitted——事件日志是
-  // 内存的，崩溃后投影里什么都没有，账本是唯一痕迹（含 background wake：后台
-  // 子进程随 CLI 重启已死，其未消费通知不可恢复）。留痕（discarded/session_resumed）
-  // 不静默，用户/诊断可查「这条输入去哪了」。
+  // 内存的，崩溃后投影里什么都没有，账本是唯一痕迹。用户输入留痕
+  // （discarded/session_resumed）不静默，用户/诊断可查「这条输入去哪了」。
+  // background wake 不是用户输入，正文完整在账本里：保持 admitted，随下一轮投递。
   try {
     const admitted =
       (await this.sessionStore?.listSessionInputs?.({
         sessionID: this.sessionId,
         status: "admitted",
       })) ?? [];
+    const queuedIds = new Set(
+      this.runtimeCommandQueue.snapshot().map((command) => String(command.id)),
+    );
+    // 先认领后台通知再结算用户输入：某条结算失败不能让通知错过本次运行。
+    this.heldBackgroundNotifications = admitted
+      .filter((record) => record.kind === "backgroundNotification" && !queuedIds.has(record.id))
+      .map((record) =>
+        heldBackgroundNotificationCommand(record, this.branchGeneration, traceContext),
+      );
     for (const record of admitted) {
+      if (record.kind === "backgroundNotification") continue;
       await this.sessionStore?.settleSessionInput?.({
         id: record.id,
         sessionID: this.sessionId,

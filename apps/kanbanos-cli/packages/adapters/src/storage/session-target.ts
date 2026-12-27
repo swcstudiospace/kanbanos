@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { SessionId, SessionGoal, GoalStatus } from "@kanbanos/contracts";
+import type { SessionId, SessionGoal, GoalStatus, GoalPauseReason } from "@kanbanos/contracts";
 
 interface TargetRow {
   session_id: string;
@@ -12,6 +12,7 @@ interface TargetRow {
   objective: string;
   summary_title: string | null;
   status: string;
+  pause_reason: string | null;
   token_budget: number | null;
   tokens_used: number;
   time_used_seconds: number;
@@ -53,6 +54,7 @@ export function setSessionTarget(
       objective = excluded.objective,
       summary_title = excluded.summary_title,
       status = excluded.status,
+      pause_reason = null,
       token_budget = excluded.token_budget,
       tokens_used = excluded.tokens_used,
       time_used_seconds = excluded.time_used_seconds,
@@ -96,6 +98,7 @@ export function cloneSessionTargetForFork(
       objective,
       summary_title,
       status,
+      pause_reason,
       token_budget,
       tokens_used,
       time_used_seconds,
@@ -104,12 +107,13 @@ export function cloneSessionTargetForFork(
       active_run_last_seen_at,
       time_created,
       time_updated
-    ) values (?, ?, ?, ?, ?, ?, ?, ?, null, null, null, ?, ?)
+    ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, null, null, null, ?, ?)
     on conflict(session_id) do update set
       target_id = excluded.target_id,
       objective = excluded.objective,
       summary_title = excluded.summary_title,
       status = excluded.status,
+      pause_reason = excluded.pause_reason,
       token_budget = excluded.token_budget,
       tokens_used = excluded.tokens_used,
       time_used_seconds = excluded.time_used_seconds,
@@ -125,6 +129,7 @@ export function cloneSessionTargetForFork(
     source.objective,
     source.summaryTitle,
     input.status,
+    input.status === "paused" ? (source.pauseReason ?? null) : null,
     source.tokenBudget,
     source.tokensUsed,
     source.timeUsedSeconds,
@@ -157,18 +162,18 @@ export function createSessionTarget(
 
 export function updateSessionTargetStatus(
   db: DatabaseSync,
-  input: { sessionID: SessionId; status: GoalStatus },
+  input: { sessionID: SessionId; status: GoalStatus; pauseReason?: GoalPauseReason },
 ): SessionGoal | null {
   const now = Date.now();
   const result = db
     .prepare(
       `
       update session_target
-      set status = ?, time_updated = ?
+      set status = ?, pause_reason = ?, time_updated = ?
       where session_id = ?
       `,
     )
-    .run(input.status, now, input.sessionID);
+    .run(input.status, input.pauseReason ?? null, now, input.sessionID);
   if (result.changes === 0) return null;
   touchSessionForTarget(db, input.sessionID, now);
   return mustReadTarget(db, input.sessionID);
@@ -435,6 +440,7 @@ function decodeTargetRow(row: TargetRow): SessionGoal {
     objective: row.objective,
     summaryTitle: row.summary_title,
     status: row.status as GoalStatus,
+    ...(row.pause_reason ? { pauseReason: row.pause_reason as GoalPauseReason } : {}),
     tokenBudget: row.token_budget,
     tokensUsed: row.tokens_used,
     timeUsedSeconds: row.time_used_seconds,

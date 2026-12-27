@@ -65,7 +65,8 @@ export class WorkflowGraphScheduler {
     const maxConcurrent = Math.max(1, snapshot.strategy.executor.maxConcurrentLoops);
     const maxConsecutiveErrors = Math.max(1, snapshot.strategy.executor.maxConsecutiveErrors);
     const active = new Map<string, WorkflowSchedulerNodePromise>();
-    let consecutiveErrors = 0;
+    // Persisted so an interrupted run resumes with the same error budget.
+    let consecutiveErrors = snapshot.errorStreaks?.[options.phase] ?? 0;
     let frontierKey = "";
 
     while (true) {
@@ -151,6 +152,14 @@ export class WorkflowGraphScheduler {
         const outcome = await Promise.race(active.values());
         active.delete(outcome.nodeId);
         consecutiveErrors = outcome.ok ? 0 : consecutiveErrors + 1;
+        if ((snapshot.errorStreaks?.[options.phase] ?? 0) !== consecutiveErrors) {
+          snapshot = {
+            ...snapshot,
+            errorStreaks: { ...snapshot.errorStreaks, [options.phase]: consecutiveErrors },
+            updatedAt: this.eventLog.timestamp(),
+          };
+          await this.writeSnapshot(snapshot, { signal: options.abortSignal });
+        }
         continue;
       }
 

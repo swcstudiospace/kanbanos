@@ -44,7 +44,9 @@ export class ConnectorRegistry {
   readonly #warn: (warning: ConnectorWarning) => void;
   readonly #overrides = new Map<ConnectorId, ConnectorEnabledOverride>();
   #snapshot: ConnectorSnapshot;
-  #inflight: Promise<ConnectorSnapshot> | undefined;
+  #inflight: { readonly promise: Promise<ConnectorSnapshot>; readonly enableEpoch: number } | undefined;
+  /** Bumped whenever a toggle turns a disabled connector back on. */
+  #enableEpoch = 0;
   #startedRounds = 0;
   #appliedRound = 0;
 
@@ -90,12 +92,14 @@ export class ConnectorRegistry {
     // A caller-supplied signal belongs to that caller alone, so such calls never join (or lead) a shared round.
     if (signal !== undefined) return this.#refreshOnce(signal);
     // Signal-less callers share one probe round.
-    if (this.#inflight === undefined) {
-      this.#inflight = this.#refreshOnce(undefined).finally(() => {
-        this.#inflight = undefined;
-      });
-    }
-    return this.#inflight;
+    // 修复：在途轮次开始后才启用的连接器不会被它探测到，复用它会让启用结果停在 disabled，
+    // 因此启用代次变化后必须另起一轮；旧轮次由 generation 检查保证不会覆盖新结果。
+    if (this.#inflight?.enableEpoch === this.#enableEpoch) return this.#inflight.promise;
+    const promise = this.#refreshOnce(undefined).finally(() => {
+      if (this.#inflight?.promise === promise) this.#inflight = undefined;
+    });
+    this.#inflight = { promise, enableEpoch: this.#enableEpoch };
+    return promise;
   }
 
   async #refreshOnce(signal: AbortSignal | undefined): Promise<ConnectorSnapshot> {
@@ -108,6 +112,11 @@ export class ConnectorRegistry {
         return [id, await this.#probeOne(adapter, signal)];
       }),
     );
+    // 修复：轮次进行中被禁用的连接器，其探测结果已过期；按当前开关覆盖，避免应用时把它重新启用。
+    for (const [index, [id]] of entries.entries()) {
+      const adapter = this.#adapters.get(id);
+      if (adapter !== undefined && !this.isEnabled(id)) entries[index] = [id, this.#disabledEntry(adapter)];
+    }
     const snapshot = Object.fromEntries(entries) as ConnectorSnapshot;
     // An aborted round measured nothing meaningful, and a round that started earlier than one already applied
     // must not overwrite the newer snapshot.
@@ -135,7 +144,8 @@ export class ConnectorRegistry {
 
   /**
    * Applies a user toggle (slash command, config file, env var or CLI flag). Disabling takes effect on the
-   * snapshot immediately; enabling takes effect on the next `refresh()` (the caller re-probes). Unknown ids
+   * snapshot immediately and survives any probe round still in flight; enabling takes effect on the next
+   * `refresh()` (the caller re-probes), which never joins a round started before the toggle. Unknown ids
    * and non-toggleable connectors are reported and refused. Returns whether the toggle was applied.
    */
   setEnabled(id: string, enabled: boolean, source: string): { readonly applied: boolean } {
@@ -148,6 +158,7 @@ export class ConnectorRegistry {
       this.#warn({ kind: "toggle_refused", id, source });
       return { applied: false };
     }
+    if (enabled && !this.isEnabled(id)) this.#enableEpoch++;
     this.#overrides.set(id, { enabled, source });
     this.#warn({ kind: "toggle_applied", id, enabled, source });
     if (!enabled) {

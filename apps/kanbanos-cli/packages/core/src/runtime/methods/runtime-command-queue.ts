@@ -362,9 +362,7 @@ async function runTaskNotificationBatch(
   commands: readonly TaskNotificationRuntimeCommand[],
 ): Promise<void> {
   const eligibleCommands = commands.filter(
-    (command) =>
-      !isStaleBranchRuntimeCommand(this, command) &&
-      !shouldSuppressTaskNotificationRuntimeCommand.call(this, command),
+    (command) => !shouldSuppressTaskNotificationRuntimeCommand.call(this, command),
   );
   const firstCommand = eligibleCommands[0];
   if (!firstCommand) return;

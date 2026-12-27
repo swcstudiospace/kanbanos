@@ -18,6 +18,7 @@ import type {
   ForkCommitBundle,
   ForkFromSourceInput,
   ForkChildSessionMetadata,
+  GoalPauseReason,
   GoalStatus,
   InputHistoryAttachment,
   InputHistoryEntry,
@@ -929,6 +930,7 @@ export class SqliteSessionStore
   async updateTargetStatus(input: {
     sessionID: SessionId;
     status: GoalStatus;
+    pauseReason?: GoalPauseReason;
   }): Promise<SessionGoal | null> {
     return updateSessionTargetStatus(this.db, input);
   }

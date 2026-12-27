@@ -1,8 +1,32 @@
-import { deriveWorkflowSessionLinks, type ExpertWorkflowRunSnapshot } from "@kanbanos/contracts";
+import {
+  deriveWorkflowSessionLinks,
+  type ExpertWorkflowRunSnapshot,
+  type WorkflowEvent,
+  type WorkflowFailure,
+  type WorkflowStorePort,
+} from "@kanbanos/contracts";
 import { reconcileWorkflowSnapshotForResume, type WorkflowGraphNodeChange } from "../lifecycle.js";
+import { workflowRecoveryActions } from "./failures.js";
 import { phaseNodeId } from "./ids.js";
 import { dedupeWorkflowNodeChanges, type ExpertWorkflowRuntimeContext } from "./runtime-context.js";
 import type { ExpertWorkflowRetryOptions } from "./types.js";
+
+export function resetAttemptBudgets(
+  snapshot: ExpertWorkflowRunSnapshot,
+): ExpertWorkflowRunSnapshot {
+  return {
+    ...snapshot,
+    critics:
+      snapshot.critics &&
+      Object.fromEntries(
+        Object.entries(snapshot.critics).map(([phase, critic]) => [
+          phase,
+          { ...critic, iterations: 0 },
+        ]),
+      ),
+    errorStreaks: undefined,
+  };
+}
 
 export function prepareSnapshotForRetry(
   ctx: ExpertWorkflowRuntimeContext,
@@ -65,7 +89,7 @@ export function prepareSnapshotForRetry(
   return {
     nodeChanges: dedupeWorkflowNodeChanges(nodeChanges),
     snapshot: {
-      ...resumeRepair.snapshot,
+      ...resetAttemptBudgets(resumeRepair.snapshot),
       failure: undefined,
       graph: {
         collections: resumeRepair.snapshot.graph.collections,
@@ -83,4 +107,66 @@ export function prepareSnapshotForRetry(
       updatedAt: timestamp,
     },
   };
+}
+
+/**
+ * Holds this session's runs that are still marked in flight. Call only while the
+ * session has no live run of its own, such as at app construction.
+ */
+export async function holdInterruptedWorkflowRuns(input: {
+  cwd: string;
+  now?: () => Date;
+  onWorkflowEvent?: (event: WorkflowEvent) => void | Promise<void>;
+  sessionId: string;
+  store: WorkflowStorePort;
+}): Promise<string[]> {
+  const { store } = input;
+  const heldRunIds: string[] = [];
+  for (const run of await store.listRuns({ cwd: input.cwd })) {
+    if (run.status !== "running" && run.status !== "pending") continue;
+    const snapshot = await store.readRun(run.runId);
+    if (snapshot?.sessionId !== input.sessionId) continue;
+
+    const timestamp = (input.now?.() ?? new Date()).toISOString();
+    const repair = reconcileWorkflowSnapshotForResume(snapshot, { timestamp });
+    const failure: WorkflowFailure = {
+      code: "interrupted",
+      kind: "unknown",
+      message: "Workflow interrupted: the owning process exited before the run settled.",
+      phase: snapshot.currentPhase,
+      recoverable: true,
+      retryable: true,
+    };
+    await store.writeSnapshot({
+      ...repair.snapshot,
+      failure,
+      pauseReason: failure.message,
+      recoveryActions: workflowRecoveryActions(failure),
+      status: "paused",
+      updatedAt: timestamp,
+    });
+    for (const change of repair.nodeChanges) {
+      await store.appendGraphRecord(run.runId, {
+        nodeId: change.nodeId,
+        phase: change.phase,
+        recordType: "op",
+        runId: run.runId,
+        status: change.status,
+        timestamp,
+        type: "update_status",
+      });
+    }
+    const event: WorkflowEvent = {
+      kind: snapshot.kind,
+      message: failure.message,
+      phase: snapshot.currentPhase,
+      runId: run.runId,
+      timestamp,
+      type: "workflow_paused",
+    };
+    await store.appendEvent(event);
+    await input.onWorkflowEvent?.(event);
+    heldRunIds.push(run.runId);
+  }
+  return heldRunIds;
 }

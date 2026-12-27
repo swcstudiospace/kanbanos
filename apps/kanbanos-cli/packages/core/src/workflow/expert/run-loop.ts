@@ -10,6 +10,7 @@ import {
   seedGraphFromPhaseArtifact,
   updateNodePromptsFromPhaseArtifact,
 } from "./graph-artifacts.js";
+import { resetAttemptBudgets } from "./retry-state.js";
 import { compactWorkflowPayload, lifecyclePayload } from "./runtime-context.js";
 import type { ExpertWorkflowRuntimeContext } from "./runtime-context.js";
 import { runPhase } from "./phase-runner.js";
@@ -24,6 +25,9 @@ export async function continueRun(
   options: ExpertWorkflowRunOptions,
 ): Promise<ExpertWorkflowCommandResult> {
   let snapshot = ctx.updateSnapshot(initialSnapshot, {
+    failure: undefined,
+    pauseReason: undefined,
+    recoveryActions: [],
     startedAt: initialSnapshot.startedAt ?? ctx.timestamp(),
     status: "running",
   });
@@ -37,7 +41,14 @@ export async function continueRun(
       }
 
       const phase = snapshot.phases.find((item) => item.phase === phaseDefinition.phase);
-      if (phase?.status === "completed") continue;
+      // A critic phase only counts as done once a passing verdict is on record.
+      if (
+        phase?.status === "completed" &&
+        (phaseDefinition.behavior !== "critic" ||
+          snapshot.critics?.[phaseDefinition.phase]?.verdict === "pass")
+      ) {
+        continue;
+      }
       switch (phaseDefinition.behavior) {
         case "scheduled_graph":
           snapshot = await runScheduledPhase(ctx, snapshot, phaseDefinition, options);
@@ -177,7 +188,8 @@ function pauseRunForFailure(
 ): ExpertWorkflowRunSnapshot {
   const activity = latestWorkflowActivity(snapshot);
   const failure = workflowFailureFromError(error, message, activity);
-  return ctx.updateSnapshot(snapshot, {
+  // Leaving a hold is an explicit resume or retry, which gets fresh attempt budgets.
+  return ctx.updateSnapshot(resetAttemptBudgets(snapshot), {
     failure,
     pauseReason: failure.message,
     recoveryActions: workflowRecoveryActions(failure),

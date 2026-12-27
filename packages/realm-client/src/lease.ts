@@ -19,8 +19,14 @@ export interface RealmLeaseRecord {
   readonly heartbeatAt: string;
   /** `terminal` once the KanbanOS session has ended; GC may then remove the worktree. */
   readonly sessionState: "active" | "terminal";
-  /** The user chose to keep this worktree; GC drops the lease but never the tree. */
+  /** The user chose to keep this worktree; GC holds the row and never removes the tree. */
   readonly keepWorktree?: boolean;
+  /**
+   * Set by GC after it downed the Realm and retained the worktree. A held row keeps the
+   * tree from being classified as an orphan. An owner that resumes or ends the session
+   * writes the row without it; a later heartbeat also supersedes it.
+   */
+  readonly heldAt?: string;
 }
 
 export interface LeaseStore {
@@ -48,6 +54,11 @@ export function isLeaseExpired(
   // An unparseable heartbeat cannot prove the owner is alive: treat it as expired.
   if (Number.isNaN(heartbeat)) return true;
   return now.getTime() - heartbeat > ttlMs;
+}
+
+/** Held: GC already retained this worktree and no heartbeat has arrived since. */
+function isLeaseHeld(lease: RealmLeaseRecord): boolean {
+  return lease.heldAt !== undefined && !(Date.parse(lease.heartbeatAt) > Date.parse(lease.heldAt));
 }
 
 export type ReconcileAction =
@@ -93,9 +104,9 @@ export interface ReconcilePlanInput {
 /**
  * Pure reconciliation plan. Rules (spec): a fresh lease is kept untouched; an expired
  * lease on a terminal session is downed and its worktree removed (unless the user kept
- * it); an expired lease on a non-terminal session is downed and its lease dropped, but
- * the worktree is RETAINED — GC never deletes possibly-unmerged work; a worktree with
- * no lease row is an orphan and is removed.
+ * it); an expired lease on a non-terminal session (or a kept worktree) is downed, the
+ * worktree is RETAINED and the row is held — GC never deletes possibly-unmerged work; a
+ * held row plans only retention; a worktree with no lease row is an orphan and is removed.
  */
 export function planReconciliation(input: ReconcilePlanInput): readonly ReconcileAction[] {
   const ttlMs = input.ttlMs ?? LEASE_TTL_MS;
@@ -112,6 +123,15 @@ export function planReconciliation(input: ReconcilePlanInput): readonly Reconcil
       });
       continue;
     }
+    if (isLeaseHeld(lease)) {
+      actions.push({
+        kind: "retain_worktree",
+        sessionId: lease.sessionId,
+        worktreePath: lease.worktreePath,
+        reason: "lease is held; worktree stays until the session is resumed or ended",
+      });
+      continue;
+    }
     if (lease.sessionState === "terminal") {
       actions.push({
         kind: "down_realm",
@@ -119,6 +139,7 @@ export function planReconciliation(input: ReconcilePlanInput): readonly Reconcil
         worktreePath: lease.worktreePath,
         reason: "lease expired and session is terminal",
       });
+      // 修复：保留 worktree 时不能删除租约行，否则下次对账会把它当成孤儿目录删掉。
       if (lease.keepWorktree === true) {
         actions.push({
           kind: "retain_worktree",
@@ -133,13 +154,13 @@ export function planReconciliation(input: ReconcilePlanInput): readonly Reconcil
           worktreePath: lease.worktreePath,
           reason: "expired terminal session worktree",
         });
+        actions.push({
+          kind: "drop_lease",
+          sessionId: lease.sessionId,
+          worktreePath: lease.worktreePath,
+          reason: "lease expired and session is terminal",
+        });
       }
-      actions.push({
-        kind: "drop_lease",
-        sessionId: lease.sessionId,
-        worktreePath: lease.worktreePath,
-        reason: "lease expired and session is terminal",
-      });
     } else {
       actions.push({
         kind: "down_realm",
@@ -152,12 +173,6 @@ export function planReconciliation(input: ReconcilePlanInput): readonly Reconcil
         sessionId: lease.sessionId,
         worktreePath: lease.worktreePath,
         reason: "session was not terminal; worktree may hold unmerged work",
-      });
-      actions.push({
-        kind: "drop_lease",
-        sessionId: lease.sessionId,
-        worktreePath: lease.worktreePath,
-        reason: "lease expired; owner presumed gone",
       });
     }
   }
@@ -187,8 +202,8 @@ export interface ReconcileResult {
 }
 
 /**
- * Applies a plan through the injected store/effects. A failed `down` or removal keeps
- * that session's lease row, so the next boot retries instead of losing track of a live
+ * Applies a plan through the injected store/effects. `retain_worktree` persists `heldAt`
+ * on the row. A failed `down` or removal keeps that session's lease row (unheld), so the next boot retries instead of losing track of a live
  * sandbox; a failed `down` also skips that session's worktree removal, because the
  * Realm may still be live. Failures are reported, never swallowed.
  */
@@ -200,7 +215,8 @@ export async function reconcileRealmLeases(
 ): Promise<ReconcileResult> {
   const leases = await store.list();
   const bySession = new Map(leases.map((lease) => [lease.sessionId, lease]));
-  const actions = planReconciliation({ now: clock.now(), leases, observedWorktreePaths });
+  const now = clock.now();
+  const actions = planReconciliation({ now, leases, observedWorktreePaths });
   const failures: { action: ReconcileAction; message: string }[] = [];
   const failedSessions = new Set<string>();
 
@@ -215,6 +231,12 @@ export async function reconcileRealmLeases(
         // sandbox. Orphan removals carry no sessionId and always run.
         if (action.sessionId === undefined || !failedSessions.has(action.sessionId)) {
           await effects.removeWorktree(action.worktreePath);
+        }
+      } else if (action.kind === "retain_worktree") {
+        const lease = bySession.get(action.sessionId);
+        // A failed `down` leaves the row unheld so the next pass retries it.
+        if (lease !== undefined && !isLeaseHeld(lease) && !failedSessions.has(action.sessionId)) {
+          await store.put({ ...lease, heldAt: now.toISOString() });
         }
       } else if (action.kind === "drop_lease") {
         if (!failedSessions.has(action.sessionId)) await store.remove(action.sessionId);

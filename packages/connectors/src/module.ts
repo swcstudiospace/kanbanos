@@ -1,6 +1,6 @@
 export const connectorsModule = {
   id: "connectors",
-  requires: [],
+  requires: ["shared"],
   provides: ["builtin-connectors", "connector-health", "slash-command-aggregation"],
   publicEntrypoints: ["index.ts", "contract.ts"],
   layers: { contract: "contract.ts" },

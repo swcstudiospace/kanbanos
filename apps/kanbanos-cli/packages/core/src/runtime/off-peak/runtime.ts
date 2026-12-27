@@ -1,6 +1,7 @@
 import type { ModelRequestAuth, ModelSelection, SessionEventSink } from "@kanbanos/contracts";
 import type { OffPeakControlParams, OffPeakControlResult } from "@kanbanos/shared";
 import { isTerminalRuntimeTask } from "../../runtime-task/registry.js";
+import { settleDroppedBackgroundNotification } from "../methods/background-notifications.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import type { ExecuteTurnOptions, ModelExecutionContext } from "../types.js";
 import { OffPeakLifecycle, type OffPeakLifecycleEvent, type OffPeakOutcome } from "./lifecycle.js";
@@ -225,8 +226,11 @@ export class OffPeakRuntimeExecution {
       if (
         command.offPeakExecutionId === this.executionId &&
         (command.mode === "task-notification" || command.mode === "subagent-message")
-      )
+      ) {
         this.runtime.runtimeCommandQueue.removeById(command.id);
+        if (command.mode === "task-notification")
+          settleDroppedBackgroundNotification(this.runtime, command, "off_peak_cancelled");
+      }
     }
     this.lifecycle.cancel();
     if (foregroundExecutionId)
