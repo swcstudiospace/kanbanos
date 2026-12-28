@@ -8,7 +8,7 @@ import {
   type ProviderLoginRuleEntry,
 } from "@kanbanos/shared";
 import type { OAuthCredential } from "@kanbanos/auth";
-import type { ProviderConfig } from "@kanbanos/provider";
+import { ApiKeyAccessConfig, ProviderConfig } from "@kanbanos/provider";
 import {
   createProviderLoginPort,
   createSharedCredentialSink,
@@ -451,6 +451,16 @@ describe("provider login persistence", () => {
     await expect(login("second")).resolves.toEqual(["omp-demo-1"]);
     expect(created).toHaveLength(1);
     expect(personal.get("omp-demo-1")?.access).toMatchObject({ apiKey: "second" });
+
+    // 用户删除后用同一模板重建（providerId 复用）并手填 key：再次登录不得覆盖它。
+    personal.set(
+      "omp-demo-1",
+      new ProviderConfig({ access: new ApiKeyAccessConfig({ apiKey: "typed-by-user" }) }),
+    );
+    await expect(login("third")).resolves.toEqual(["omp-demo-2"]);
+    expect(personal.get("omp-demo-1")?.access).toMatchObject({ apiKey: "typed-by-user" });
+    await expect(login("fourth")).resolves.toEqual(["omp-demo-2"]);
+    expect(personal.get("omp-demo-2")?.access).toMatchObject({ apiKey: "fourth" });
   });
 });
 
@@ -572,6 +582,45 @@ describe("provider/validate probe", () => {
       await new Promise((resolve) => server.close(resolve));
     }
     await expect(validate(baseUrl)).resolves.toEqual({ status: "invalid", reason: "network" });
+  });
+
+  it("sends a built-in template probe through the configured proxy, never a custom one", async () => {
+    const tunnels: string[] = [];
+    const proxy = createServer();
+    proxy.on("connect", (req, socket) => {
+      tunnels.push(req.url ?? "");
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    const proxied = createProviderLoginPort({
+      rules,
+      onCredential: async () => undefined,
+      probeTarget: async () => ({
+        apiFormat: "openai-chat-completions",
+        baseUrl: "https://api.template.invalid/v1",
+      }),
+      env: {
+        KANBANOS_HTTP_PROXY: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+      },
+    });
+    try {
+      await expect(
+        proxied.validate({ providerId: "demo", fields: { apiKey: "sk-1" } }),
+      ).resolves.toEqual({ status: "invalid", reason: "network" });
+      await expect(
+        proxied.validate({
+          providerId: "custom",
+          fields: {
+            apiKey: "sk-1",
+            baseUrl: "https://api.custom.invalid/v1",
+            apiFormat: "openai-chat-completions",
+          },
+        }),
+      ).resolves.toEqual({ status: "invalid", reason: "unsupported" });
+      expect(tunnels).toEqual(["api.template.invalid:443"]);
+    } finally {
+      await new Promise((resolve) => proxy.close(resolve));
+    }
   });
 
   it("reports unsupported without a probe route and never dials a private address", async () => {

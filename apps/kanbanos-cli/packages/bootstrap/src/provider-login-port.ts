@@ -1,6 +1,7 @@
 // providerLogin 协议端口的实现：生成的登录规则 + @kanbanos/auth 的 ProviderLoginEngine +
 // 共享凭据库（凭据只写凭据库，不进结果、日志或错误信息）。
 // 规格：specs/provider-onboarding.md。
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -8,6 +9,7 @@ import {
   createNodeHttpClientAdapter,
   createSharedKanbanOSCredentialStore,
   type SharedKanbanOSCredentialStore,
+  resolveProxyUrlForRequest,
 } from "@kanbanos/adapters";
 import {
   ProviderLoginEngine,
@@ -157,8 +159,9 @@ function probeRequest(
       headers.authorization = `Bearer ${apiKey}`;
       headers["x-api-key"] = apiKey;
       headers["anthropic-version"] = "2023-06-01";
+      // 根因：内置 openrouter 模板走 anthropic-messages，而其 /models 不鉴权，任何 key 都会 200。
       return {
-        url: `${baseUrl}${baseUrl.endsWith("/v1") ? "" : "/v1"}/models`,
+        url: `${baseUrl}${baseUrl.endsWith("/v1") ? "" : "/v1"}/${base.hostname === "openrouter.ai" ? "key" : "models"}`,
         base,
         headers,
       };
@@ -181,8 +184,9 @@ function isLocalBaseUrl(url: URL): boolean {
 }
 
 /**
- * 向供应商发一次鉴权探测。本机端点走 provider 的 local 策略（与 runtime 一致），其余走公网
- * SSRF egress（DNS 校验并钉住、不跟随重定向）。错误对象与响应体不外带，避免带出凭据。
+ * 向供应商发一次鉴权探测。本机端点走 provider 的 local 策略（与 runtime 一致）；代理生效且目标是
+ * Built-in 模板固定的 https origin 时经代理发送；其余走公网 SSRF egress（DNS 校验并钉住）。
+ * 均不跟随重定向。错误对象与响应体不外带，避免带出凭据。
  */
 export async function probeProviderCredentials(
   params: KanbanOSProviderValidateParams,
@@ -213,6 +217,15 @@ export async function probeProviderCredentials(
     apiKey,
   );
   if (request === undefined) return unsupported;
+  // 根因：公网 egress 在配置代理时一律 egress_blocked，代理用户的探测永远跑不起来。
+  // 仅当代理确实生效且目标 origin 由发布模板固定（非用户输入）时，按 runtime 的网络设置经代理发送；
+  // 直连与用户给出的端点仍走公网 egress（DNS 校验并钉住）。
+  const proxiedTemplateOrigin =
+    !custom &&
+    request.base.protocol === "https:" &&
+    URL.canParse(resolved.baseUrl) &&
+    new URL(resolved.baseUrl).origin === request.base.origin &&
+    resolveProxyUrlForRequest(request.url, { env }) !== undefined;
 
   const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
   let status: number;
@@ -234,7 +247,7 @@ export async function probeProviderCredentials(
         url: request.url,
         method: "GET",
         headers: request.headers,
-        egressPolicy: "public",
+        ...(proxiedTemplateOrigin ? {} : { egressPolicy: "public" as const }),
         timeoutMs: PROBE_TIMEOUT_MS,
       });
       status = response.status;
@@ -296,7 +309,10 @@ function unsupportedLoginMessage(
   }
 }
 
-/** 记录某个登录供应商建过哪些 Personal Provider（templateId -> providerId，`@baseUrl` 为写入的端点）。 */
+/**
+ * 记录某个登录供应商建过哪些 Personal Provider（templateId -> providerId；`@baseUrl` 为写入的端点，
+ * `@keyHash` 为写入的 API key 的 SHA-256）。
+ */
 export interface LoginProviderOrigins {
   load(loginProviderId: string): Promise<Readonly<Record<string, string>>>;
   save(loginProviderId: string, origins: Readonly<Record<string, string>>): Promise<void>;
@@ -381,6 +397,10 @@ function substituteEndpointTokens(
   return substituted;
 }
 
+function hashApiKey(apiKey: string): string {
+  return createHash("sha256").update(apiKey).digest("hex");
+}
+
 /**
  * 登录完成后用 Built-in 模板物化 Personal Provider（access.apiKey = 登录得到的 token），让 runtime
  * 能直接使用该供应商。同一登录建过且仍在的 Personal Provider 原地更新；用户自建的不动。
@@ -440,10 +460,18 @@ export async function materializeLoginProvider(
     const recorded = origins[templateId];
     const existing =
       recorded === undefined ? undefined : snapshot.personalProviders.get(recorded);
+    // 根因：删除后用同一模板重建会复用同一个 providerId，只比 id/templateId 会把用户手填的 key
+    // 覆盖成登录 token。仅当现有 key 仍是登录写入的那枚才原地更新；等于本次 token 覆盖
+    // “overlay 成功但记录写失败”后的重试。
+    const existingKey =
+      existing?.access instanceof ApiKeyAccessConfig ? existing.access.apiKey : undefined;
     if (
       recorded !== undefined &&
       existing !== undefined &&
-      snapshot.personalProviders.getRule(recorded)?.templateId === templateId
+      snapshot.personalProviders.getRule(recorded)?.templateId === templateId &&
+      existingKey !== undefined &&
+      (existingKey === input.accessToken ||
+        hashApiKey(existingKey) === origins[`${templateId}@keyHash`])
     ) {
       // 根因（PR #125 F-24）：重新登录会覆盖用户手改过的端点。只有端点仍是登录上次写入的值才更新。
       const currentBaseUrl = existing.api?.baseUrl;
@@ -455,10 +483,14 @@ export async function materializeLoginProvider(
           userEdited ? new ProviderConfig({ access: loginConfig.access }) : loginConfig,
         ),
       );
-      if (!userEdited && substitutedBaseUrl !== undefined) {
-        origins = { ...origins, [`${templateId}@baseUrl`]: substitutedBaseUrl };
-        await input.origins?.save(input.providerId, origins);
-      }
+      origins = {
+        ...origins,
+        [`${templateId}@keyHash`]: hashApiKey(input.accessToken),
+        ...(userEdited || substitutedBaseUrl === undefined
+          ? {}
+          : { [`${templateId}@baseUrl`]: substitutedBaseUrl }),
+      };
+      await input.origins?.save(input.providerId, origins);
       providerIds.push(recorded);
       continue;
     }
@@ -470,6 +502,7 @@ export async function materializeLoginProvider(
     origins = {
       ...origins,
       [templateId]: created.providerId,
+      [`${templateId}@keyHash`]: hashApiKey(input.accessToken),
       ...(substitutedBaseUrl === undefined
         ? {}
         : { [`${templateId}@baseUrl`]: substitutedBaseUrl }),

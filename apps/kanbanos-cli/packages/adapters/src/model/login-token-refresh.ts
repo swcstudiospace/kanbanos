@@ -120,6 +120,20 @@ function isFresh(
   return Number.isFinite(expiresAt) && expiresAt > nowMs + REFRESH_SKEW_MS;
 }
 
+/** 同一登录 provider 在途的刷新：并发请求共享一次轮换，避免败者拿到 invalid_grant。 */
+const refreshInflight = new Map<string, Promise<string | undefined>>();
+
+/** 调用方取消只结束自己的等待，不取消共享的刷新请求。 */
+function waitUnlessAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  const { promise, resolve, reject } = Promise.withResolvers<T>();
+  const onAbort = () => reject(signal.reason);
+  if (signal.aborted) onAbort();
+  else signal.addEventListener("abort", onAbort, { once: true });
+  void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  return promise;
+}
+
 /**
  * 返回当前有效的 access token；需要刷新时换取并 CAS 写回。
  * 返回 undefined 表示无可用凭据（未登录/无 refresh/refresh 被拒），调用方应提示重新登录。
@@ -130,10 +144,8 @@ export async function resolveFreshLoginAccessToken(
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   const prefix = `provider:${spec.loginProviderId}`;
-  const keys = credentialKeys(spec.loginProviderId);
-  let stored = await deps.store.loadMany(keys);
+  const stored = await deps.store.loadMany(credentialKeys(spec.loginProviderId));
   const accessKey = `${prefix}:access_token`;
-  const refreshKey = `${prefix}:refresh_token`;
   // 根因（PR #125 F-19）：旧登录没有 login_access_token，闸门恒不相等，过期 token 被永远返回且
   // 不提示重新登录。旧数据里 access_token 就是登录签发的 token（旧版对这些模板不做刷新）。
   const loginIssued = stored[`${prefix}:login_access_token`] ?? stored[accessKey];
@@ -143,14 +155,37 @@ export async function resolveFreshLoginAccessToken(
   if (stored[accessKey] && isFresh(stored, prefix, deps.now())) {
     return stored[accessKey]!;
   }
-  const refreshToken = stored[refreshKey];
-  if (!refreshToken) {
+  if (!stored[`${prefix}:refresh_token`]) {
     // 库内从未登录过（无 access 也无 refresh）时回退配置静态 key，不硬断；
     // 有条目但 refresh 缺失（真登录态损坏）仍走 undefined 重新登录。
     // 根因（PR #125 F-21）：共享模板走到这里时静态 key 就是那枚过期的登录 token，不能回退给它。
     const hadEntry = stored[accessKey] !== null && stored[accessKey] !== undefined;
     return hadEntry ? undefined : deps.staticFallback;
   }
+  // 根因：并发请求各自用同一枚轮换型 refresh token 换取，败者误报需要重新登录。
+  let pending = refreshInflight.get(spec.loginProviderId);
+  if (!pending) {
+    pending = refreshLoginAccessToken(deps, spec).finally(() =>
+      refreshInflight.delete(spec.loginProviderId),
+    );
+    refreshInflight.set(spec.loginProviderId, pending);
+  }
+  return waitUnlessAborted(pending, signal);
+}
+
+/** 共享的换取与 CAS 写回；只受自身超时约束。进入后重读库，避免用到已被消费的 refresh token。 */
+async function refreshLoginAccessToken(
+  deps: LoginRefreshDeps,
+  spec: LoginRefreshSpec,
+): Promise<string | undefined> {
+  const prefix = `provider:${spec.loginProviderId}`;
+  const keys = credentialKeys(spec.loginProviderId);
+  let stored = await deps.store.loadMany(keys);
+  const accessKey = `${prefix}:access_token`;
+  const refreshKey = `${prefix}:refresh_token`;
+  if (stored[accessKey] && isFresh(stored, prefix, deps.now())) return stored[accessKey]!;
+  const refreshToken = stored[refreshKey];
+  if (!refreshToken) return undefined;
   if (spec.loginProviderId === "snowflake" && !isSnowflakeEndpoint(stored[`${prefix}:endpoint`])) {
     return undefined;
   }
@@ -171,7 +206,6 @@ export async function resolveFreshLoginAccessToken(
 
   let response: Response;
   try {
-    const timeoutSignal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
     response = await deps.fetchFn(tokenEndpoint, {
       method: "POST",
       headers: {
@@ -180,10 +214,9 @@ export async function resolveFreshLoginAccessToken(
       },
       body: form.toString(),
       redirect: "error",
-      signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     });
   } catch {
-    if (signal?.aborted) throw signal.reason;
     throw new Error("Login token refresh request failed");
   }
   let body: unknown;

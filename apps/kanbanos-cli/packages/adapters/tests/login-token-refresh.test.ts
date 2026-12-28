@@ -163,6 +163,34 @@ describe("login token refresh — race and fallback paths", () => {
     ).resolves.toBe("winner-tok");
   });
 
+  it("shares one refresh between concurrent callers and survives one caller aborting", async () => {
+    const fake = fakeStore({
+      "provider:snowflake:access_token": "stale-tok",
+      "provider:snowflake:refresh_token": "ref-1",
+      "provider:snowflake:expires_at": String(NOW - 1000),
+      "provider:snowflake:endpoint": "https://acct.snowflakecomputing.com",
+    });
+    const reply = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    let calls = 0;
+    const fetchFn = (async (_input: unknown, init?: RequestInit) => {
+      calls += 1;
+      init?.signal?.addEventListener("abort", () => reply.reject(new Error("aborted")));
+      started.resolve();
+      return reply.promise;
+    }) as typeof fetch;
+    const deps = depsWith(fake.store, fetchFn);
+    const controller = new AbortController();
+    const first = resolveFreshLoginAccessToken(deps, snowflakeSpec, controller.signal);
+    await started.promise;
+    const second = resolveFreshLoginAccessToken(deps, snowflakeSpec);
+    controller.abort(new Error("caller gone"));
+    await expect(first).rejects.toThrow("caller gone");
+    reply.resolve(Response.json({ access_token: "new-tok", expires_in: 3600 }));
+    await expect(second).resolves.toBe("new-tok");
+    expect(calls).toBe(1);
+  });
+
   it("returns the winner token when CAS write-back loses the race", async () => {
     const fake = fakeStore({
       "provider:snowflake:access_token": "stale-tok",
