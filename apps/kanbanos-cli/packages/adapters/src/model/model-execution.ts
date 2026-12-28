@@ -29,7 +29,11 @@ import {
   type RegistryProviderConfig,
 } from "@kanbanos/provider";
 import { withOpenRouterAttributionHeaders } from "@kanbanos/shared";
-import { getBlockedHostnameReason } from "../http/public-egress-policy.js";
+import {
+  assertPublicEgressDestination,
+  defaultPublicDnsLookup,
+  getBlockedHostnameReason,
+} from "../http/public-egress-policy.js";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
@@ -37,8 +41,15 @@ import { createModelRequestSecurityState } from "./request-security-edition/inde
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
 import { createModelOptionMapFetch, type RawRequestBodyCapture } from "./model-option-map-fetch.js";
-import { createNetworkProxyFetch } from "../network/proxy-fetch.js";
-import { createProviderEndpointRoutingFetch } from "./provider-endpoint-routing-fetch.js";
+import {
+  createNetworkProxyFetch,
+  registerPinnedDispatcherAddresses,
+} from "../network/proxy-fetch.js";
+import { loadTlsCaBundle } from "../network/http-config.js";
+import {
+  createProviderEndpointRoutingFetch,
+  plainInitFromRequest,
+} from "./provider-endpoint-routing-fetch.js";
 import { normalizeModelTlsFailure } from "./failure-tls.js";
 import {
   mergeModelRequestHeaders,
@@ -183,6 +194,28 @@ const PROVIDER_BUSINESS_ERROR_BODY_CLEANUP_TIMEOUT_MS = 1_000;
 const PROVIDER_BUSINESS_ERROR_WRAPPER_CODE = "PROVIDER_BUSINESS_ERROR";
 const SSE_FRAME_SEPARATOR_PATTERN = /\r\n\r\n|\n\n|\r\r/;
 const AUTHORIZATION_HEADER_NAME = "Authorization";
+
+// Literal specifier so bundlers/static checks resolve undici at build time
+// (declared dependency). The promise is cached so the pinned dispatcher Agent
+// (createPinnedDispatcher) and the fetch that honors it (pinAwareFetch) always
+// come from one undici module instance.
+let undiciModule:
+  | Promise<{
+      Agent: new (options: unknown) => unknown;
+      fetch: (input: string, init?: RequestInit) => Promise<Response>;
+    }>
+  | undefined;
+const loadUndici = () =>
+  (undiciModule ??= import("undici") as unknown as Promise<{
+    Agent: new (options: unknown) => unknown;
+    fetch: (input: string, init?: RequestInit) => Promise<Response>;
+  }>);
+
+/** 缺省底层出口：带钉住 dispatcher 的请求必须用同源 undici（global fetch 不认 npm 版 Agent）。 */
+const pinAwareFetch: ProviderFetch = async (input, init) =>
+  (init as { dispatcher?: unknown } | undefined)?.dispatcher !== undefined
+    ? (await loadUndici()).fetch(input as string, init)
+    : globalThis.fetch(input, init);
 
 export class AiSdkModelExecution {
   private readonly env: EnvRecord;
@@ -336,28 +369,86 @@ export class AiSdkModelExecution {
     // SDK 会合并 factory 默认 header；必须在这里去掉静态来源，才能保证缺失时真正省略。
     const headers = withoutContextOwnedModelHeaders(providerConfig.headers);
     const networkTransport = observeProviderFetch(
-      this.resolveProviderTransport(providerId),
+      this.resolveProviderTransport(providerId, localProviderOrigin(providerConfig.baseURL)),
       this.logger,
       providerId,
     );
+    // F-79: pin via an undici dispatcher whose lookup returns only
+    // the validated addresses, keeping the original hostname for
+    // TLS SNI/certificate verification and virtual-host routing.
+    const createPinnedDispatcher = async (
+      _target: URL,
+      addresses: readonly { address: string; family: number }[],
+    ) => {
+      const undici = await loadUndici();
+      const pinned = addresses.map((entry) => ({
+        address: entry.address,
+        family: entry.family,
+      }));
+      const dispatcher = new undici.Agent({
+        connect: {
+          // 自定义 CA 且无代理时仍走钉住的 dispatcher，CA 须随连接带上。
+          // 默认根证书 + 自定义 CA；未配置时为 undefined，沿用 Node 默认信任链。
+          ca: loadTlsCaBundle({ caCertFile: this.network.caCertFile, env: this.env }),
+          // F-14: ask the connector for happy-eyeballs family
+          // selection over the full pinned set so an unreachable
+          // first (e.g. IPv6) candidate falls back to the next
+          // pinned address instead of a single-address timeout.
+          autoSelectFamily: true,
+          lookup: (
+            _hostname: string,
+            lookupOptions: { all?: boolean; family?: number; hints?: number },
+            callback: (...args: unknown[]) => void,
+          ) => {
+            // Round-2 F-3: honor the requested family — a
+            // dual-stack pinned set must not hand an IPv4
+            // address to an IPv6-constrained lookup (or vice
+            // versa). `hints` alone is not a family constraint.
+            // F-7: numeric family overload (lookup(host, 4, cb)).
+            const numericFamily = lookupOptions as unknown;
+            const wantedFamily =
+              numericFamily === 4 || numericFamily === 6
+                ? numericFamily
+                : lookupOptions?.family === 4 || lookupOptions?.family === 6
+                  ? lookupOptions.family
+                  : undefined;
+            const candidates = wantedFamily
+              ? pinned.filter((entry) => entry.family === wantedFamily)
+              : pinned;
+            const firstPinned = candidates[0];
+            if (!firstPinned) {
+              callback(new Error("供应商请求 DNS 未钉住校验地址"));
+              return;
+            }
+            if (lookupOptions?.all) callback(null, candidates);
+            else callback(null, firstPinned.address, firstPinned.family);
+          },
+        },
+      });
+      // 配置代理时由代理建连，登记校验地址后代理路径才能连到同一钉住地址（见 proxy-fetch）。
+      registerPinnedDispatcherAddresses(dispatcher as object, pinned);
+      return dispatcher;
+    };
     // ID 属于当前 attempt，不能放入按 Provider 缓存的 transport，避免切换账号后串用。
     const providerTransport = this.endpointRoutingPort
       ? createProviderEndpointRoutingFetch({
           fetch: networkTransport,
           routingPort: this.endpointRoutingPort,
           apiKeyId,
+          // 跨 host 改路由的新目标只对原 URL 校验过：按公网出口策略重新校验并钉住新 host。
+          pinRoutedDestination: async (target, routedSignal) =>
+            createPinnedDispatcher(
+              target,
+              await assertPublicEgressDestination(target, defaultPublicDnsLookup(), {
+                signal: routedSignal,
+              }),
+            ),
         })
       : networkTransport;
     const requestTransport = this.requestSecurity.protectTransport({
       providerId,
       providerConfig,
       transport: providerTransport,
-    });
-    const fetch = createProviderBusinessErrorFetch({
-      fetch: requestTransport,
-      providerId,
-      providerKind: providerConfig.kind,
-      streamTiming,
     });
     // F-50: route every provider SDK fetch through fetchProviderUrl so the
     // target is re-validated at fetch time and redirects are never followed
@@ -703,21 +794,22 @@ export class AiSdkModelExecution {
               signal: destinationOptions?.signal ?? signal ?? undefined,
             });
           };
-      // Single undici module object per request: dispatcher Agent and
-      // pinnedFetch must come from the same undici instance.
-      let undiciPromise: Promise<{
-        Agent: new (options: unknown) => unknown;
-        fetch: (input: string, init?: RequestInit) => Promise<Response>;
-      }> | undefined;
-      // Literal specifier so bundlers/static checks resolve undici at build
-      // time (declared dependency); a variable specifier would defer a
-      // missing-module failure to runtime.
-      const loadUndici = () =>
-        (undiciPromise ??= import("undici") as unknown as Promise<{
-          Agent: new (options: unknown) => unknown;
-          fetch: (input: string, init?: RequestInit) => Promise<Response>;
-        }>);
+      // 根因：合并 main 的出口加固后，DNS 钉住分支直接调 undici.fetch/global fetch，
+      // 整条 requestTransport 链（请求安全、路由、观测、代理、注入 transport）
+      // 被绕过。校验仍由 fetchProviderUrl 完成，实际发送一律回到这条链。
+      // Request init 不经 `new Request(target, request)` 重建：展开为普通 init（流式 body 带 duplex），
+      // 并把 Request 上的 dispatcher 显式带到 init，下游各层只从 init 读取钉住的 dispatcher。
+      const dispatch = (target: string, targetInit: RequestInit) => {
+        if (!(targetInit instanceof Request)) return requestTransport(target, targetInit);
+        const dispatcher = (targetInit as Request & { dispatcher?: unknown }).dispatcher;
+        const plainInit = plainInitFromRequest(targetInit);
+        return requestTransport(
+          target,
+          dispatcher === undefined ? plainInit : ({ ...plainInit, dispatcher } as RequestInit),
+        );
+      };
       return fetchProviderUrl(isLocal ? "local" : undefined, url, effectiveInit, {
+        fetchImpl: dispatch,
         assertDestination,
         ...(isLocal
           ? { configuredBasePath: configuredBasePathValue ?? "" }
@@ -732,74 +824,36 @@ export class AiSdkModelExecution {
           ? { configuredOrigin: isGitLabDuoRewrite ? parsedOrigin : configuredOrigin }
           : { configuredOrigin: parsedOrigin }),
         ...({
-              // F-79: pin via an undici dispatcher whose lookup returns only
-              // the validated addresses, keeping the original hostname for
-              // TLS SNI/certificate verification and virtual-host routing.
-              createPinnedDispatcher: async (_target: URL, addresses: readonly { address: string; family: number }[]) => {
-                const undici = await loadUndici();
-                const pinned = addresses.map((entry) => ({
-                  address: entry.address,
-                  family: entry.family,
-                }));
-                return new undici.Agent({
-                  connect: {
-                    // F-14: ask the connector for happy-eyeballs family
-                    // selection over the full pinned set so an unreachable
-                    // first (e.g. IPv6) candidate falls back to the next
-                    // pinned address instead of a single-address timeout.
-                    autoSelectFamily: true,
-                    lookup: (
-                      _hostname: string,
-                      lookupOptions: { all?: boolean; family?: number; hints?: number },
-                      callback: (...args: unknown[]) => void,
-                    ) => {
-                      // Round-2 F-3: honor the requested family — a
-                      // dual-stack pinned set must not hand an IPv4
-                      // address to an IPv6-constrained lookup (or vice
-                      // versa). `hints` alone is not a family constraint.
-                      // F-7: numeric family overload (lookup(host, 4, cb)).
-                      const numericFamily = lookupOptions as unknown;
-                      const wantedFamily =
-                        numericFamily === 4 || numericFamily === 6
-                          ? numericFamily
-                          : lookupOptions?.family === 4 || lookupOptions?.family === 6
-                            ? lookupOptions.family
-                            : undefined;
-                      const candidates = wantedFamily
-                        ? pinned.filter((entry) => entry.family === wantedFamily)
-                        : pinned;
-                      const firstPinned = candidates[0];
-                      if (!firstPinned) {
-                        callback(new Error("供应商请求 DNS 未钉住校验地址"));
-                        return;
-                      }
-                      if (lookupOptions?.all) callback(null, candidates);
-                      else callback(null, firstPinned.address, firstPinned.family);
-                    },
-                  },
-                });
-              },
+              createPinnedDispatcher,
               // F-5: undici fetch honors `dispatcher`; global spec fetch may drop it.
-              pinnedFetch: async (pinnedUrl: string, pinnedInit: RequestInit) => {
-                const undici = await loadUndici();
-                // dispatchFetch supplies a plain init carrying the pinned
-                // dispatcher (never a Request), so forward it as-is: a
-                // Request-flattening branch here could only restore a
-                // caller-forged dispatcher expando over the pinned one.
-                return undici.fetch(pinnedUrl, pinnedInit);
-              },
+              // dispatchFetch supplies a plain init carrying the pinned
+              // dispatcher (never a Request); it goes through requestTransport
+              // (not global fetch), whose default base transport pinAwareFetch
+              // sends dispatcher-bearing requests with undici.fetch from the
+              // same cached module that built the Agent. An injected transport
+              // receives the dispatcher and must honor it.
+              pinnedFetch: dispatch,
             }),
       });
     };
+    // 根因：业务错误检测会读完整个 JSON body；放在 dispatch 里时处于逐跳 30s 期限内，
+    // 早回响应头、晚收完 body 的非流式请求会被中止。套在 guardedFetch 外层，期限只约束到响应头。
+    // 链路：业务错误 → 出口校验/钉住 → 请求安全 → 路由 → 观测 → 代理 → 底层 transport。
+    const businessCheckedFetch = createProviderBusinessErrorFetch({
+      fetch: guardedFetch,
+      providerId,
+      providerKind: providerConfig.kind,
+      streamTiming,
+    });
     const optionFetch =
       optionMaps && optionValues
         ? createModelOptionMapFetch({
             capture: rawRequestBodyCapture,
-            fetch: guardedFetch,
+            fetch: businessCheckedFetch,
             maps: optionMaps,
             values: optionValues,
           })
-        : guardedFetch;
+        : businessCheckedFetch;
 
     switch (providerConfig.kind) {
       case "openai": {
@@ -867,21 +921,23 @@ export class AiSdkModelExecution {
     return providerConfig.apiKey;
   }
 
-  private resolveProviderTransport(providerId: string): ProviderFetch {
-    const current = this.providerTransports.get(providerId);
+  private resolveProviderTransport(providerId: string, directOrigin?: string): ProviderFetch {
+    const cacheKey = `${providerId}\n${directOrigin ?? ""}`;
+    const current = this.providerTransports.get(cacheKey);
     if (current) {
       return current;
     }
     const networkTransport = createProviderProxyFetch({
       caCertFile: this.network.caCertFile,
+      directOrigin,
       env: this.env,
-      fetch: this.baseTransport,
+      fetch: this.baseTransport ?? pinAwareFetch,
       httpProxy: this.network.httpProxy,
       noProxy: this.network.noProxy,
     });
     // 观测若放在底层 fetch 注入点，配置代理或 CA 时会被网络适配器绕过。
     const observedTransport = this.observeTransport?.(networkTransport) ?? networkTransport;
-    this.providerTransports.set(providerId, observedTransport);
+    this.providerTransports.set(cacheKey, observedTransport);
     return observedTransport;
   }
 }
@@ -1213,8 +1269,21 @@ async function consumeBusinessErrorResponseBodyBestEffort(response: Response): P
   }
 }
 
+/**
+ * 配置的 baseURL 属于本地供应商（loopback / 私网字面量 / localhost 名称）时返回其 origin。
+ * 本地供应商一律直连：代理到不了本机，私网地址也无法经代理兑现出口校验，还会把提示词和密钥交给代理。
+ */
+function localProviderOrigin(baseURL: string | undefined): string | undefined {
+  try {
+    return assertValidPersistedLocalBaseUrl(baseURL?.trim() ?? "").origin;
+  } catch {
+    return undefined;
+  }
+}
+
 interface ProviderProxyFetchOptions {
   caCertFile?: string;
+  directOrigin?: string;
   env?: EnvRecord;
   fetch?: ProviderFetch;
   httpProxy?: string;
@@ -1352,7 +1421,9 @@ async function readLimitedResponseText(response: Response): Promise<string | und
 
       text += decoder.decode(chunk.value, { stream: true });
       if (text.length > MAX_BUSINESS_ERROR_BODY_CHARS) {
-        await reader.cancel();
+        // 根因：这是 response.clone() 的 tee 分支，cancel 要等原分支也取消才 resolve，
+        // 而原分支要本函数返回后才会被读；await 会让超过 64k 的 JSON 响应永远挂起。
+        void reader.cancel().catch(() => undefined);
         return undefined;
       }
     }

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ProviderEndpointRoutingPort } from "@kanbanos/contracts";
-import { createProviderEndpointRoutingFetch } from "../src/model/provider-endpoint-routing-fetch.js";
+import {
+  createProviderEndpointRoutingFetch,
+  plainInitFromRequest,
+} from "../src/model/provider-endpoint-routing-fetch.js";
 import { createProviderBusinessErrorFetch } from "../src/model/model-execution.js";
 
 const SOURCE_ZAI = "https://api.z.ai/api/anthropic/v1/messages";
@@ -158,5 +161,45 @@ describe("provider endpoint routing fetch", () => {
     await fetch(input());
 
     expect(captured?.headers.get("x-kanbanos-authorization")).toBe("Bearer current-jwt");
+  });
+
+  it("refuses a cross-host reroute of a DNS-pinned request it cannot re-validate", async () => {
+    const network = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 204 }));
+    const fetch = createProviderEndpointRoutingFetch({
+      fetch: network,
+      routingPort: { resolve: async () => ({ routed: true, url: TARGET }) },
+    });
+
+    await expect(
+      fetch(SOURCE_ZAI, { dispatcher: { pinnedFor: "api.z.ai" } } as RequestInit),
+    ).rejects.toThrow("zcode.z.ai");
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("re-validates a cross-host reroute and sends it with the new host's pin", async () => {
+    const routedPin = { pinnedFor: "zcode.z.ai" };
+    const pinRoutedDestination = vi.fn(async (_target: URL, _signal?: AbortSignal) => routedPin);
+    let sentDispatcher: unknown;
+    const fetch = createProviderEndpointRoutingFetch({
+      fetch: vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+        sentDispatcher = (init as { dispatcher?: unknown } | undefined)?.dispatcher;
+        return new Response(null, { status: 204 });
+      }),
+      routingPort: { resolve: async () => ({ routed: true, url: TARGET }) },
+      pinRoutedDestination,
+    });
+
+    await fetch(SOURCE_ZAI, { dispatcher: { pinnedFor: "api.z.ai" } } as RequestInit);
+
+    expect(pinRoutedDestination).toHaveBeenCalledWith(new URL(TARGET), undefined);
+    expect(sentDispatcher).toBe(routedPin);
+  });
+
+  it("rebuilds a keepalive Request with a body without passing back refused fields", async () => {
+    const source = new Request(SOURCE_ZAI, { body: "payload", keepalive: true, method: "POST" });
+
+    const rebuilt = new Request(TARGET, plainInitFromRequest(source));
+
+    await expect(rebuilt.text()).resolves.toBe("payload");
   });
 });

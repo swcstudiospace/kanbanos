@@ -222,6 +222,26 @@ describe("AI SDK Provider execution", () => {
     }
   });
 
+  it("passes through a JSON body larger than the business-error cap without hanging", async () => {
+    let chunks = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunks === 8) return controller.close();
+        chunks += 1;
+        controller.enqueue(new TextEncoder().encode("x".repeat(16_000)));
+      },
+    });
+    const fetch = createProviderBusinessErrorFetch({
+      fetch: async () => new Response(body, { headers: { "content-type": "application/json" } }),
+      providerId: "test-provider",
+      providerKind: "openai-compatible",
+    });
+
+    const response = await fetch("https://provider.example.com/v1", {});
+
+    expect((await response.text()).length).toBe(128_000);
+  });
+
   it("preserves retry headers on provider business errors", async () => {
     let originalResponse: Response | undefined;
     const fetch = createProviderBusinessErrorFetch({
@@ -549,7 +569,8 @@ describe("AI SDK Provider execution", () => {
       const upstreamRequest = http.request(
         {
           headers: clientRequest.headers,
-          hostname: target.hostname,
+          // 目标是不可解析的占位域名（loopback 不走代理），由代理转到本地上游。
+          hostname: "127.0.0.1",
           method: clientRequest.method,
           path: `${target.pathname}${target.search}`,
           port: target.port,
@@ -577,7 +598,8 @@ describe("AI SDK Provider execution", () => {
         providerKind: "openai-compatible",
       });
 
-      const response = await fetch(`${upstreamBaseUrl}/v1/chat/completions?stream=true`, {
+      const targetBaseUrl = upstreamBaseUrl.replace("127.0.0.1", "provider.example");
+      const response = await fetch(`${targetBaseUrl}/v1/chat/completions?stream=true`, {
         headers: { "content-type": "application/json" },
         method: "POST",
         body: JSON.stringify({ model: "glm-5.1" }),
@@ -587,7 +609,7 @@ describe("AI SDK Provider execution", () => {
         path: "/v1/chat/completions?stream=true",
         success: true,
       });
-      expect(proxyRequests).toEqual([`${upstreamBaseUrl}/v1/chat/completions?stream=true`]);
+      expect(proxyRequests).toEqual([`${targetBaseUrl}/v1/chat/completions?stream=true`]);
     } finally {
       await closeServer(proxy);
       await closeServer(upstream);
