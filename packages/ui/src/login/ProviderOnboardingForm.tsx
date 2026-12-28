@@ -48,7 +48,7 @@ interface ProviderOnboardingFormProps {
   onCancel: () => void;
   onSaved: () => void | Promise<void>;
   /** 提供时列表页显示“跳过”；记录 skipped 由调用方负责。 */
-  onSkipped?: () => void;
+  onSkipped?: () => void | Promise<void>;
 }
 
 /** 本地（keyless）供应商模板 id；其端点没有远端 Key，保存时只要求填写 baseUrl。 */
@@ -128,6 +128,7 @@ export function ProviderOnboardingForm({
   const loginCatalog = useProviderLoginCatalog();
   const [progress, setProgress] = useState<"idle" | "validating" | "saving">("idle");
   const busy = progress !== "idle";
+  const [skipping, setSkipping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<Exclude<ProviderCredentialCheck, { status: "ok" }> | null>(
     null,
@@ -214,15 +215,24 @@ export function ProviderOnboardingForm({
   // 根因修复：登录表单以前没接完成回调，首启登录成功后既不记录步骤状态也不离开本步。
   const finishLogin = async (login: KanbanOSProviderLoginCatalogProvider) => {
     let addedNoProvider = false;
+    // 根因：刷新与读视图曾共用一个 try，读视图失败被记成“刷新失败”。两者任一失败都无法断定
+    // “没有新增供应商”（刷新失败时视图仍是旧值），按原流程结束本步。
+    let refreshed = false;
     try {
       // 登录由 CLI 落盘，先刷新本进程的供应商视图，否则可用性仍是旧值。
       await providerSettingsService.refresh("provider-login");
-      addedNoProvider = !resolveProviderAvailabilityState({
-        modelSelectionView: await modelSelectionService.getView(),
-      }).hasUsableProvider;
+      refreshed = true;
     } catch (cause) {
-      // 读不到视图时无法断定“没有新增供应商”，按原流程结束本步。
       logger.warn("[provider-onboarding] 登录后刷新供应商失败", { error: String(cause) });
+    }
+    if (refreshed) {
+      try {
+        addedNoProvider = !resolveProviderAvailabilityState({
+          modelSelectionView: await modelSelectionService.getView(),
+        }).hasUsableProvider;
+      } catch (cause) {
+        logger.warn("[provider-onboarding] 登录后读取模型选择视图失败", { error: String(cause) });
+      }
     }
     // 修复根因：没有模板的登录不会创建供应商，以前仍关闭本步，用户进入应用后没有可用模型也没有说明。
     if (addedNoProvider) {
@@ -232,6 +242,18 @@ export function ProviderOnboardingForm({
       return;
     }
     await finishSave(null);
+  };
+
+  // 跳过按钮在调用方完成前禁用，避免连点重复记录与重复结束登录入口。
+  const skip = async () => {
+    setSkipping(true);
+    try {
+      await onSkipped?.();
+    } catch (cause) {
+      logger.error("[provider-onboarding] 跳过供应商步骤失败", { error: String(cause) });
+    } finally {
+      setSkipping(false);
+    }
   };
 
   /** 返回 true 表示可以继续保存；否则提示已写入 check。 */
@@ -792,7 +814,8 @@ export function ProviderOnboardingForm({
           type="button"
           variant="ghost"
           className="h-10"
-          onClick={onSkipped}
+          disabled={skipping}
+          onClick={() => void skip()}
           data-testid="provider-onboarding-skip"
         >
           {intl.formatMessage({ id: "login.skip" })}
