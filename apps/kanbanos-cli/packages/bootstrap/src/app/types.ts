@@ -247,10 +247,10 @@ export interface KanbanOSAppOptions {
   connectorWithheldCommandNamesByRoot?: ReadonlyMap<string, ReadonlySet<string>>;
   /** 协议宿主注入的内置 Hook（Core 提示词路由）；直接交给 runtime 的 HookRunner，不经配置/信任链。 */
   internalHooks?: readonly HookRegistration[];
-  /** 内置 connector（Swarm 名册）提供的子代理 profile；用户与插件同名定义优先。 */
-  connectorSubagentProfiles?: readonly AgentProfile[];
-  /** 协议宿主提供的会话工具（swarm_*）；直接交给 runtime，子代理同样继承。 */
-  hostTools?: readonly ToolEntry[];
+  /** 内置 connector（Swarm 名册）提供的子代理 profile；用户与插件同名定义优先。函数形式每次装配/加载时现取，开关切换即对存活会话生效。 */
+  connectorSubagentProfiles?: readonly AgentProfile[] | (() => readonly AgentProfile[]);
+  /** 协议宿主提供的会话工具（swarm_*）；直接交给 runtime，子代理同样继承。函数形式在子会话构造与工具调用时现取。 */
+  hostTools?: readonly ToolEntry[] | (() => readonly ToolEntry[]);
   mcpPort?: McpPort;
   /** protocol host 注入的进程级 catalog；不持有 live MCP client。 */
   mcpToolCatalogPort?: McpToolCatalogPort;

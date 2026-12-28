@@ -410,8 +410,8 @@ export interface AgentRuntimeDeps {
   permissionBroker?: PermissionBrokerPort;
   toolScheduler?: ToolScheduler;
   toolRegistry?: ToolRegistry;
-  /** 宿主提供的会话工具（如 swarm_*）；与内置工具受同一 allow/deny 名单，并传给子代理。 */
-  hostTools?: readonly ToolEntry[];
+  /** 宿主提供的会话工具（如 swarm_*）；与内置工具受同一 allow/deny 名单，并传给子代理。函数形式在每次 runtime 构造时现取，子会话构造即读当前值。 */
+  hostTools?: readonly ToolEntry[] | (() => readonly ToolEntry[]);
   toolExecutor?: ToolExecutor;
   hookRunner?: HookRunner;
   workspaceHookAdmission?: WorkspaceHookRuntimeAdmissionPort;

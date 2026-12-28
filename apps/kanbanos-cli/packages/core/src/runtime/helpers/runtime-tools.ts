@@ -111,10 +111,11 @@ function registerRuntimeBuiltInTools(runtime: AgentRuntimeInternal, deps: AgentR
 
 /** 宿主工具与内置工具走同一 allow/deny 名单，子代理的工具面限制对它们同样成立。 */
 function registerHostTools(runtime: AgentRuntimeInternal, deps: AgentRuntimeDeps): void {
-  if (!deps.hostTools?.length) return;
+  const hostTools = typeof deps.hostTools === "function" ? deps.hostTools() : deps.hostTools;
+  if (!hostTools?.length) return;
   const allowed = resolveBuiltInToolAllowlist(runtime.config);
   const disallowed = createToolRuleNameSet(resolveRuntimeDisallowedTools(runtime.config));
-  for (const entry of deps.hostTools) {
+  for (const entry of hostTools) {
     const { name } = entry.metadata;
     if ((allowed && !allowed.includes(name)) || disallowed?.has(name)) continue;
     runtime.registry.register(entry);

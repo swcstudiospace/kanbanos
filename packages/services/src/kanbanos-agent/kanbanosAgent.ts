@@ -762,14 +762,14 @@ export interface IKanbanOSAgentService {
    * 注册表无此会话时 `sessions` 为空。
    */
   getSubstrateAttachStatus(
-    params: KanbanOSAgentSessionTarget,
+    params?: Partial<KanbanOSAgentSessionTarget>,
   ): Promise<KanbanOSSubstrateAttachStatusResult>;
   /**
    * 暂停/恢复该会话的 Live Session Steering 自动应用（substrate/steeringPause），路由同上；
    * 未知会话返回 typed unknown-session 错误且不新建状态。
    */
   pauseSubstrateSteering(
-    params: KanbanOSAgentSessionTarget & { paused: boolean },
+    params: { sessionId: string; paused: boolean } & Partial<KanbanOSAgentWorkspaceTarget>,
   ): Promise<KanbanOSSteeringPauseResult>;
   /** F-8: substrate/steering intake (service wrapper mirroring pause wrappers). */
   receiveSubstrateSteering(params: {

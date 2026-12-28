@@ -11,7 +11,6 @@ import {
 } from "@kanbanos/connectors";
 import { entryUrls, isSubstrateBearerEntry, urlTargets7410, urlTargetsLoopback7410 } from "@kanbanos/shared/substrate-mcp-entry";
 import {
-  kanbanosProtocolEmptyResultSchema,
   kanbanosProtocolErrorCodes,
   kanbanosSteeringPauseParamsSchema,
   kanbanosSteeringPauseResultSchema,

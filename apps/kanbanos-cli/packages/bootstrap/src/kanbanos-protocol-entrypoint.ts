@@ -2600,8 +2600,8 @@ export async function runKanbanOSProtocolAgent(
           // Core 路由与 Substrate 内置 hook（SessionStart 登记 + turn-boundary steering 排空）：
           // 与协议宿主注入的其它 internalHooks 并列，直接交给 runtime HookRunner。
           internalHooks: assembleSessionHooks(appOptions.internalHooks),
-          connectorSubagentProfiles: swarmRuntime?.agentProfiles() ?? [],
-          hostTools: swarmRuntime?.tools() ?? [],
+          connectorSubagentProfiles: () => swarmRuntime?.agentProfiles() ?? [],
+          hostTools: () => swarmRuntime?.tools() ?? [],
           env: (() => {
             const env: Record<string, string | undefined> = {
               ...sessionEnv,

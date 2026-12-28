@@ -103,6 +103,34 @@ describe("swarm runtime", () => {
     expect(runtime.tools()).toEqual([]);
   });
 
+  it("registers no swarm tools when the roster cannot be loaded", async () => {
+    const emptyRoot = await mkdtemp(join(tmpdir(), "swarm-runtime-empty-"));
+    try {
+      const lateBoot = {
+        rootsReady: Promise.resolve(),
+        connectorsRoot: () => emptyRoot,
+        snapshot: () => ({ swarm: { status: { state: "ready" } } }),
+      } as unknown as SwarmRuntimeOptions["boot"];
+      const runtime = createSwarmRuntime({ boot: lateBoot, logger });
+      await runtime.ready;
+      expect(runtime.agentProfiles()).toEqual([]);
+      expect(runtime.tools()).toEqual([]);
+    } finally {
+      await rm(emptyRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses already-registered swarm tools after toggle-off", async () => {
+    const runtime = createSwarmRuntime({ boot, logger });
+    await runtime.ready;
+    const [tool] = runtime.tools();
+    runtime.setEnabled(false);
+    await expect(tool!.handler({}, {} as never)).resolves.toMatchObject({
+      result: false,
+      message: expect.stringContaining("disabled"),
+    });
+  });
+
   it("answers swarm tools with a typed unavailable failure", async () => {
     const runtime = createSwarmRuntime({ boot, logger });
     await runtime.ready;

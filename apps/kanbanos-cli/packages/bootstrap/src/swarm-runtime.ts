@@ -30,7 +30,6 @@ export interface SwarmRuntime {
   setEnabled(enabled: boolean): void;
 }
 
-const EMPTY_ROSTER: SwarmRoster = { agents: [], quarantined: [] };
 /** slug 会拼进文件路径，只接受清单约定的小写短横线形态。 */
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
 
@@ -53,13 +52,13 @@ export function createSwarmRuntime(options: SwarmRuntimeOptions): SwarmRuntime {
     enabled ??= options.boot.snapshot()?.swarm.status.state !== "disabled";
     const root = options.boot.connectorsRoot();
     if (root === undefined) return;
-    available = true;
     const checkout = join(root, SWARM_CHECKOUT_RELATIVE_PATH);
     try {
       const roster: SwarmRoster = parseSwarmRoster(
         await readFile(join(checkout, "agents.json"), "utf8"),
       );
       profiles = await Promise.all(roster.agents.map((agent) => toAgentProfile(checkout, agent)));
+      available = true;
       if (roster.quarantined.length > 0) {
         logger.warn("Swarm roster entries quarantined", {
           event: "kanbanos.swarm.roster_quarantined",
@@ -71,7 +70,7 @@ export function createSwarmRuntime(options: SwarmRuntimeOptions): SwarmRuntime {
     }
   };
   const ready = load().catch((error: unknown) => warn("Swarm runtime failed to start", error));
-  const tools = SWARM_TOOLS.map(createSwarmToolEntry);
+  const tools = SWARM_TOOLS.map((spec) => createSwarmToolEntry(spec, () => enabled === true && available));
 
   return {
     ready,
@@ -130,7 +129,7 @@ const SWARM_TOOLS: readonly SwarmToolSpec[] = [
 const SWARM_TOOL_MAX_BYTES = 64_000;
 const OPEN_OBJECT_SCHEMA = { type: "object", additionalProperties: true } as const;
 
-function createSwarmToolEntry(spec: SwarmToolSpec): ToolEntry {
+function createSwarmToolEntry(spec: SwarmToolSpec, isLive: () => boolean = () => true): ToolEntry {
   const riskLevel = spec.readOnly ? "low" : "medium";
   return {
     capability: spec.description,
@@ -145,7 +144,11 @@ function createSwarmToolEntry(spec: SwarmToolSpec): ToolEntry {
       riskLevel,
       needsApproval: !spec.readOnly,
     },
-    handler: async () => ({ result: false, errorCode: 1, message: SWARM_UNAVAILABLE_MESSAGE }),
+    handler: async () => ({
+      result: false,
+      errorCode: 1,
+      message: isLive() ? SWARM_UNAVAILABLE_MESSAGE : "swarm unavailable (disabled): Swarm is turned off",
+    }),
     inputSchema: OPEN_OBJECT_SCHEMA,
     outputSchema: OPEN_OBJECT_SCHEMA,
     permission: {
