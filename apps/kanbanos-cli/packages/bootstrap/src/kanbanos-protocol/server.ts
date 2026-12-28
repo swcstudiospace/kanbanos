@@ -415,6 +415,8 @@ export class KanbanOSProtocolAgentServer {
     // F-3: bound list/disconnect awaits too — an unbounded stall would leave
     // this promise unsettled, wedging the substrateRefreshInFlight dedupe
     // entry forever and never reaching the final revocation proof.
+    // op 不再接受额外的 `| undefined`：旧签名下 race 结果为 `T | undefined`，与返回类型 Promise<T> 不符；需要 undefined 的调用方由 T 自身承载。
+    // boundedApp 是本方法内的局部闭包，所有调用点（listMcpServers / disconnectMcpServer）都在下方，且 T 均由 op 推断，不影响外部契约。
     const boundedApp = async <T>(op: () => Promise<T> | T, label: string): Promise<T> => {
       assertCurrent();
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -546,10 +548,13 @@ export class KanbanOSProtocolAgentServer {
     // dedup map entry forever (caller timeout races keep stacking otherwise).
     const reloadBounded = async () => {
       assertCurrent();
+      // 闭包内类型收窄失效；显式守卫，方法缺失时抛出明确错误而非 TypeError。
+      const reloadWorkspaceMcpTrust = record.app.reloadWorkspaceMcpTrust;
+      if (reloadWorkspaceMcpTrust === undefined) throw new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust unavailable for session ${sessionId}`);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const result = await Promise.race([
-          record.app.reloadWorkspaceMcpTrust!(),
+          reloadWorkspaceMcpTrust.call(record.app),
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => reject(new Error(`refreshSessionMcpTrust: reloadWorkspaceMcpTrust timed out for session ${sessionId}`)), 25_000);
             timer.unref?.();
@@ -679,10 +684,17 @@ export class KanbanOSProtocolAgentServer {
     // F-8: abort/clear MCP-UI calls+tools keyed by sessionId (toolkit toggle-off /
     // releaseSessionRecord parity) so they cannot bleed into a reused sessionId.
     // 这两个符号此前未导入：ReferenceError 被下面的 catch 吞掉，MCP-UI 清理从未执行。
+    // 现在清理真正执行；失败不能阻断驱逐，但必须留下 warn 而非静默吞掉（与 releaseSessionRecord 的 mcp_ui_release 上报对齐）。
     try {
       abortMcpUiToolCallsForSession(sessionId);
       clearMcpUiAppToolsForSession(this.context, sessionId);
-    } catch { /* eviction continues */ }
+    } catch (error) {
+      this.logger?.warn("Substrate revocation eviction: MCP-UI cleanup failed", {
+        event: "kanbanos_protocol.substrate.evict_mcp_ui_cleanup_failed",
+        sessionId,
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+    }
     // Release the v4 gateway projection like releaseSessionRecord, so no
     // gateway residue keyed by sessionId survives eviction/reuse. F-3: re-check
     // identity before each awaited gateway call — if the id was released and

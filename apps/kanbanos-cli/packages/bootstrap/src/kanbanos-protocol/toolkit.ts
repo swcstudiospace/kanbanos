@@ -379,6 +379,8 @@ export async function toggleToolkitTool(
         // observed via onLate so a late-completing reload that reconnects
         // the substrate entry triggers re-verification/eviction instead of
         // leaving the token-bearing entry live unobserved.
+        // op 不再接受额外的 `| undefined`：旧签名下 race 结果为 `T | undefined`，与返回类型 Promise<T> 不符；需要 undefined 的调用方（如 close?.()）由 T 自身承载。
+        // boundedApp 是本函数内的局部闭包，全部调用点都在下方，T 由 op 推断（close?.() 推断为含 undefined 的类型），不影响外部契约。
         const boundedApp = async <T>(op: () => Promise<T> | T, ms: number, label: string, onLate?: (value: T) => void): Promise<T> => {
           let timer: ReturnType<typeof setTimeout> | undefined;
           let timedOut = false;
