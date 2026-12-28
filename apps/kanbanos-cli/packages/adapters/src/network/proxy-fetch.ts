@@ -129,7 +129,9 @@ export function createNetworkWebSocketCtor(options: {
       : resolveProxyUrlForRequest(httpUrl, policy);
     const ca = loadTlsCaBundle(policy);
     if (proxyUrl) {
-      return new UndiciProxyAgent({ uri: proxyUrl, requestTls: { ca }, proxyTls: { ca } });
+      // 根因：undici 只认 socks5/socks，socks5h 会让构造抛错；它的 SOCKS 通道本来就由代理解析域名。
+      const uri = proxyUrl.replace(/^socks5h:/i, "socks5:");
+      return new UndiciProxyAgent({ uri, requestTls: { ca }, proxyTls: { ca } });
     }
     return ca ? new UndiciAgent({ connect: { ca } }) : undefined;
   };
