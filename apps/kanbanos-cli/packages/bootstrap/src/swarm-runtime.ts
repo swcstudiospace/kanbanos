@@ -14,6 +14,15 @@ export const SWARM_CHECKOUT_RELATIVE_PATH = "connectors/swarm";
 /** Phoenix 的请求线格式不在任何 pinned 检出里（phoenix-supervision.md Status），不臆造成功。 */
 export const SWARM_UNAVAILABLE_MESSAGE =
   "swarm unavailable (no-wire-contract): no Phoenix dispatch wire contract is pinned yet";
+export const SWARM_LOAD_FAILED_MESSAGE =
+  "swarm unavailable (load-failed): Swarm roster could not be loaded";
+export const SWARM_DISABLED_MESSAGE = "swarm unavailable (disabled): Swarm is turned off";
+
+/** Distinguish intentional toggle-off from a roster/root load failure. */
+export function swarmUnavailableMessage(enabled: boolean | undefined, available: boolean): string {
+  if (enabled !== true) return SWARM_DISABLED_MESSAGE;
+  return available ? SWARM_UNAVAILABLE_MESSAGE : SWARM_LOAD_FAILED_MESSAGE;
+}
 
 export interface SwarmRuntimeOptions {
   readonly boot: Pick<ConnectorBootHandle, "rootsReady" | "snapshot" | "connectorsRoot">;
@@ -70,7 +79,9 @@ export function createSwarmRuntime(options: SwarmRuntimeOptions): SwarmRuntime {
     }
   };
   const ready = load().catch((error: unknown) => warn("Swarm runtime failed to start", error));
-  const tools = SWARM_TOOLS.map((spec) => createSwarmToolEntry(spec, () => enabled === true && available));
+  const tools = SWARM_TOOLS.map((spec) =>
+    createSwarmToolEntry(spec, () => swarmUnavailableMessage(enabled, available)),
+  );
 
   return {
     ready,
@@ -129,7 +140,10 @@ const SWARM_TOOLS: readonly SwarmToolSpec[] = [
 const SWARM_TOOL_MAX_BYTES = 64_000;
 const OPEN_OBJECT_SCHEMA = { type: "object", additionalProperties: true } as const;
 
-function createSwarmToolEntry(spec: SwarmToolSpec, isLive: () => boolean = () => true): ToolEntry {
+function createSwarmToolEntry(
+  spec: SwarmToolSpec,
+  unavailableMessage: () => string = () => SWARM_UNAVAILABLE_MESSAGE,
+): ToolEntry {
   const riskLevel = spec.readOnly ? "low" : "medium";
   return {
     capability: spec.description,
@@ -147,7 +161,7 @@ function createSwarmToolEntry(spec: SwarmToolSpec, isLive: () => boolean = () =>
     handler: async () => ({
       result: false,
       errorCode: 1,
-      message: isLive() ? SWARM_UNAVAILABLE_MESSAGE : "swarm unavailable (disabled): Swarm is turned off",
+      message: unavailableMessage(),
     }),
     inputSchema: OPEN_OBJECT_SCHEMA,
     outputSchema: OPEN_OBJECT_SCHEMA,

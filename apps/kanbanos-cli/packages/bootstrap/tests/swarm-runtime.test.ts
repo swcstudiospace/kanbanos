@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { HookEventName } from "@kanbanos/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSessionHookAssembler } from "../src/core-prompt-router.js";
-import { createSwarmRuntime, type SwarmRuntimeOptions } from "../src/swarm-runtime.js";
+import {
+  createSwarmRuntime,
+  swarmUnavailableMessage,
+  type SwarmRuntimeOptions,
+} from "../src/swarm-runtime.js";
 
 const logger = {
   child: () => logger,
@@ -101,6 +105,13 @@ describe("swarm runtime", () => {
     runtime.setEnabled(false);
     expect(runtime.agentProfiles()).toEqual([]);
     expect(runtime.tools()).toEqual([]);
+  });
+
+  it("does not misattribute a load failure (enabled but unavailable) as toggle-off", () => {
+    expect(swarmUnavailableMessage(true, false)).toContain("load-failed");
+    expect(swarmUnavailableMessage(true, false)).not.toContain("disabled");
+    expect(swarmUnavailableMessage(false, false)).toContain("disabled");
+    expect(swarmUnavailableMessage(true, true)).toContain("no-wire-contract");
   });
 
   it("registers no swarm tools when the roster cannot be loaded", async () => {
