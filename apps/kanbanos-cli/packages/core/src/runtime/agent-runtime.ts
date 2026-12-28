@@ -265,6 +265,7 @@ export class AgentRuntime {
   private workingDirectory: string;
   private workspaceRoot: string;
   private sessionStore?: SessionStorePort;
+  private turnSteering?: import("./types.js").TurnSteeringPort;
   private sessionPersisted = false;
   private needsPlanModeExitReminder = false;
   private pendingPreviousRuntimeAgentNotice?: string;
@@ -353,6 +354,7 @@ export class AgentRuntime {
     this.eventReducer = new EventReducer();
     this.eventStore = deps.eventStore;
     this.sessionStore = deps.sessionStore;
+    this.turnSteering = deps.turnSteering;
     this.rootTraceContext = deps.traceContext ?? createRootTraceContext({ sessionId });
     this.appVersion = deps.appVersion ?? "0.0.0";
     this.logger = deps.logger?.child({

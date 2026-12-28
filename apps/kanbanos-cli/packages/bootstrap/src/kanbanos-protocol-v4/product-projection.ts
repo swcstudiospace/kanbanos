@@ -34,6 +34,7 @@ import type {
   PluginUiResourceUpdatedPayload,
   SessionEvent,
   SessionForkedPayload,
+  SteeringAppliedPayload,
   WorktreeCreatedPayload,
   SessionInputPromotedPayload,
   StreamRecoveryRetryStartedPayload,
@@ -2342,6 +2343,8 @@ export class ProductProjection {
         return this.onSessionForked(event);
       case SessionEventType.WorktreeCreated:
         return this.onWorktreeCreated(event);
+      case SessionEventType.SteeringApplied:
+        return this.onSteeringApplied(event);
       case SessionEventType.RewindTriggered:
         return this.onRewindTriggered(event);
       case SessionEventType.BackgroundTaskStarted:
@@ -6684,6 +6687,21 @@ export class ProductProjection {
         parentSessionId: String(payload.originalSessionId),
         parentRowId: 0,
       },
+    };
+    return [{ op: "row.appended", row }];
+  }
+
+  // ── steering marker（specs/phoenix-supervision.md §Steering 规则 4）──
+
+  private onSteeringApplied(event: SessionEvent): ConversationDelta[] {
+    const { requestId, fromAgentId, message } = event.payload as SteeringAppliedPayload;
+    const row: TimelineMarkerRow = {
+      ...this.rowBase(event, this.turnIdOf(event), `steering-applied:${requestId}`),
+      kind: "timelineMarker",
+      // 轮顶边界：渲染在本轮输入之前、永不折叠。修复原因：turnTailBoundary 只提升连续的轮尾
+      // 后缀，本行在轮首写入，会被收进完成后默认折叠的「已工作」分组，违反可见性要求。
+      lane: "lightBoundary",
+      marker: { type: "steeringApplied", requestId, fromAgentId, message },
     };
     return [{ op: "row.appended", row }];
   }

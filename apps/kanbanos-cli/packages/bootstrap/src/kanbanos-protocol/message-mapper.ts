@@ -195,6 +195,7 @@ function mapMessagePart(part: MessagePart): KanbanOSMessagePart {
         targetMessageId:
           part.timelineType === "session_fork" ? String(part.targetMessageId) : undefined,
         time: part.time,
+        steering: part.timelineType === "steering_applied" ? { ...part.steering } : undefined,
         timelineType: part.timelineType,
         toModel: part.timelineType === "model_change" ? part.toModel : undefined,
         trigger: part.timelineType === "context_compaction" ? part.trigger : undefined,

@@ -87,6 +87,8 @@ export const SessionEventType = {
   SessionForked: "session_forked",
   // 受管 worktree 创建结果（docs/git/worktree.md §6.6.4）；投影为 worktreeCreated 时间线标记。
   WorktreeCreated: "worktree_created",
+  /** 另一 Agent 的 steering 在本轮边界被应用（specs/phoenix-supervision.md §Steering）。 */
+  SteeringApplied: "steering_applied",
   SessionCompacted: "session_compacted",
   SessionTitleUpdated: "session_title_updated",
   SessionModeChanged: "session_mode_changed",
@@ -224,6 +226,13 @@ export interface SessionForkedPayload {
   targetMessageId?: MessageId;
   /** @deprecated Use targetMessageId for message-level forks. */
   forkPoint: number;
+}
+
+/** 与 SteeringAppliedFact 同形。 */
+export interface SteeringAppliedPayload {
+  requestId: string;
+  fromAgentId: string;
+  message: string;
 }
 
 /** 与 WorktreeCreationFact 同形；事件层不依赖 session-store 端口类型。 */
@@ -1376,6 +1385,7 @@ export type SessionEventPayload =
   | SessionResumedPayload
   | SessionForkedPayload
   | WorktreeCreatedPayload
+  | SteeringAppliedPayload
   | SessionCompactedPayload
   | SessionTitleUpdatedPayload
   | SessionModeChangedPayload

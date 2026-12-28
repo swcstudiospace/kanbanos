@@ -378,6 +378,16 @@ export interface MemoryRuntimeConfig {
 
 export type McpStartupPolicy = "blocking" | "background";
 
+export interface TurnSteeringPort {
+  /** `visible` 为 false（无法写时间线）时来源方不交付任何请求。 */
+  drain(
+    sessionId: string,
+    visible: boolean,
+  ): Promise<readonly import("@kanbanos/contracts").SteeringAppliedFact[]>;
+  /** 时间线写入失败的请求：让来源方忘掉已持久化的 id。 */
+  release(sessionId: string, requestIds: string[]): Promise<void>;
+}
+
 export interface AgentRuntimeDeps {
   /** 只读目录入口；必须同步读取内存，不在请求收集阶段进行 I/O。 */
   getAgentDefinitions?: GetAgentDefinitions;
@@ -395,6 +405,8 @@ export interface AgentRuntimeDeps {
    * 不经过配置/信任链；是否对客户端可见由各自 descriptor.clientVisible 决定。
    */
   internalHooks?: readonly HookRegistration[];
+  /** 轮次边界的 Substrate steering 来源；只有桌面装配（Main 持有队列）注入。 */
+  turnSteering?: TurnSteeringPort;
   modelFactory: RuntimeModelFactory;
   /** 可选宿主能力：解析未来执行的显式意图；不用于修改已冻结 Model。 */
   resolveEffectiveModelSelection?: EffectiveModelSelectionResolver;

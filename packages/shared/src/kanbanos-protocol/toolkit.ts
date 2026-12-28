@@ -215,20 +215,43 @@ export type KanbanOSSubstrateSessionBindingParams = z.infer<
 >;
 export const kanbanosSubstrateSessionBindingResultSchema = z.object({}).strict();
 
+/**
+ * 被签名或代表身份的文本按原字节通过。修复原因：`nonEmptyString` 会 trim，改写了发送方签过名的
+ * 字段（例如以换行结尾的 message），验签必然失败，展示的原文也不再是收到的原文。
+ */
+const exactString = z.string().min(1);
+
+/** `substrate/steering`：`signature` 覆盖域标签与其余五个字段（specs/phoenix-supervision.md §6）。 */
 export const kanbanosSteeringRequestSchema = z
   .object({
-    requestId: nonEmptyString,
-    targetSessionId: nonEmptyString,
-    fromAgentId: nonEmptyString,
-    message: nonEmptyString.max(8_000),
-    /** Per-attach steering secret of the sender session; token-less external senders fail closed in the production verifier. */
-    fromAgentToken: nonEmptyString.max(256).optional(),
-    // F-24: no `signature`/`expiresAt` fields — a security field the registry
-    // does not verify must not be accepted-and-ignored (strict rejects them);
-    // they land only atomically with a verifying consumer (spec amendment).
+    /** 发送方任选，因此限定为短的安全记号：它进日志与持久化记录，不能夹带正文。 */
+    requestId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/),
+    targetSessionId: exactString,
+    fromAgentId: exactString.max(256),
+    message: exactString.max(8_000).refine((message) => message.trim() !== ""),
+    /** base64url Ed25519，发送方 Agent 在 fabric 登记的密钥。 */
+    signature: exactString.max(128),
+    /** ISO-8601 UTC。 */
+    expiresAt: z.string().datetime(),
   })
   .strict();
 export type KanbanOSSteeringRequest = z.infer<typeof kanbanosSteeringRequestSchema>;
+
+export const kanbanosSteeringDropReasonSchema = z.enum([
+  "unknown-session",
+  "detached",
+  "paused",
+  "self",
+  "duplicate",
+  "unverified-sender",
+  "untrusted-sender",
+  "idempotency-full",
+  "visibility-unavailable",
+  "persist-failed",
+  "queue-full",
+  "invalid-content",
+]);
+export type KanbanOSSteeringDropReason = z.infer<typeof kanbanosSteeringDropReasonSchema>;
 
 export const kanbanosSteeringReceiveResultSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("accepted"), requestId: nonEmptyString }).strict(),
@@ -236,20 +259,50 @@ export const kanbanosSteeringReceiveResultSchema = z.discriminatedUnion("status"
     .object({
       status: z.literal("dropped"),
       requestId: nonEmptyString,
-      reason: z.enum([
-        "unknown-session",
-        "detached",
-        "paused",
-        "self",
-        "duplicate",
-        "invalid",
-        "capacity",
-        "unauthenticated",
-      ]),
+      reason: kanbanosSteeringDropReasonSchema,
     })
     .strict(),
 ]);
 export type KanbanOSSteeringReceiveResult = z.infer<typeof kanbanosSteeringReceiveResultSchema>;
+
+/**
+ * CLI → Host `substrate/steeringDrain`（轮次边界）。`visible`：本进程能否写时间线条目；
+ * `deadlineMs`：CLI 放弃等待的时刻（epoch ms），过后 Main 不再记为已应用。
+ */
+export const kanbanosSteeringDrainParamsSchema = z
+  .object({
+    sessionId: nonEmptyString,
+    visible: z.boolean(),
+    deadlineMs: z.number().int().positive(),
+  })
+  .strict();
+export const kanbanosSteeringApplicationSchema = z
+  .object({ requestId: exactString, fromAgentId: exactString, message: exactString })
+  .strict();
+export type KanbanOSSteeringApplication = z.infer<typeof kanbanosSteeringApplicationSchema>;
+export const kanbanosSteeringDrainResultSchema = z
+  .object({ applications: z.array(kanbanosSteeringApplicationSchema) })
+  .strict();
+
+/** CLI → Host `substrate/steeringRelease`：时间线条目写入失败，释放已持久化的 id。 */
+export const kanbanosSteeringReleaseParamsSchema = z
+  .object({ sessionId: nonEmptyString, requestIds: z.array(nonEmptyString) })
+  .strict();
+export const kanbanosSteeringReleaseResultSchema = z.object({}).strict();
+
+/** `substrate/trustedSteeringSenders`：可信发送方名单的唯一写入口，一次一个发送方。 */
+export const kanbanosTrustedSteeringSendersParamsSchema = z
+  .object({ sessionId: nonEmptyString, agentId: exactString, trusted: z.boolean() })
+  .strict();
+export type KanbanOSTrustedSteeringSendersParams = z.infer<
+  typeof kanbanosTrustedSteeringSendersParamsSchema
+>;
+
+export const kanbanosSteeringSenderSchema = z
+  // 名称来自 fabric 登记表：一个空白名称不能让整份名单作废。
+  .object({ agentId: exactString, name: z.string().optional(), trusted: z.boolean() })
+  .strict();
+export type KanbanOSSteeringSender = z.infer<typeof kanbanosSteeringSenderSchema>;
 
 export const kanbanosSteeringPauseParamsSchema = z
   .object({ sessionId: nonEmptyString, paused: z.boolean() })
@@ -433,6 +486,9 @@ export const KANBANOS_TOOLKIT_METHODS = {
   substrateAttachStatus: "substrate/attachStatus",
   substrateSteeringPause: "substrate/steeringPause",
   substrateSteering: "substrate/steering",
+  substrateSteeringDrain: "substrate/steeringDrain",
+  substrateSteeringRelease: "substrate/steeringRelease",
+  substrateTrustedSteeringSenders: "substrate/trustedSteeringSenders",
   providerLoginCatalog: "provider/loginCatalog",
   providerLoginBegin: "provider/loginBegin",
   providerLoginPoll: "provider/loginPoll",

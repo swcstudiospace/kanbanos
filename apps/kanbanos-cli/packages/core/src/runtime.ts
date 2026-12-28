@@ -29,6 +29,7 @@ export type {
   StopActiveForegroundExecutionResult,
   StableConversationForkTargetCwd,
   TurnResult,
+  TurnSteeringPort,
   WorkspaceCheckpointSummary,
   WorkspaceFileRewindApplyResult,
   WorkspaceFileRewindPreview,

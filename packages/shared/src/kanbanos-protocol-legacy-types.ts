@@ -339,6 +339,7 @@ export const kanbanosTimelinePartSchema = partBaseSchema
       "session_fork",
       "model_change",
       "worktree_creation",
+      "steering_applied",
     ]),
     display: z.enum(["separator", "worklog"]),
     status: z.string().optional(),
@@ -377,6 +378,11 @@ export const kanbanosTimelinePartSchema = partBaseSchema
       .extend({
         label: nonEmptyString,
       })
+      .optional(),
+    // timelineType = steering_applied：本轮应用的 steering（specs/phoenix-supervision.md §Steering）。
+    steering: z
+      .object({ requestId: z.string(), fromAgentId: z.string(), message: z.string() })
+      .strict()
       .optional(),
     // timelineType = worktree_creation：受管 worktree 的创建结果（docs/git/worktree.md §6.6.4）。
     worktreeCreation: z

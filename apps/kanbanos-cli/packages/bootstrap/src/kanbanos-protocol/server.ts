@@ -103,7 +103,6 @@ import {
   liveSubstrateMcpEntryNames,
   provablyLiveSubstrateMcpEntryNames,
   pauseSubstrateSteering,
-  receiveSubstrateSteering,
   toggleToolkitTool,
 } from "./toolkit.js";
 import {
@@ -339,7 +338,7 @@ export class KanbanOSProtocolAgentServer {
     routeMcpServerNotification(this.context, notification);
   }
 
-  get officialMcpAuthRequestContext(): Pick<KanbanOSProtocolAgentServerContext, "requestClient"> {
+  get hostRequestContext(): Pick<KanbanOSProtocolAgentServerContext, "requestClient"> {
     return this.context;
   }
 
@@ -1402,8 +1401,6 @@ export class KanbanOSProtocolAgentServer {
         return await pauseSubstrateSteering(this.context, request.params);
       case kanbanosProtocolMethods.substrateSessionBinding:
         return await bindSubstrateSession(this.context, request.params);
-      case kanbanosProtocolMethods.substrateSteering:
-        return await receiveSubstrateSteering(this.context, request.params);
       case kanbanosProtocolMethods.providerLoginCatalog:
         return await listProviderLoginCatalog(this.context, request.params);
       case kanbanosProtocolMethods.providerLoginBegin:

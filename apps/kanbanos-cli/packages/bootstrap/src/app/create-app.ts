@@ -1070,6 +1070,7 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
       sessionStore,
       sessionMailboxPort,
       ...(options.internalHooks ? { internalHooks: options.internalHooks } : {}),
+      ...(options.turnSteering ? { turnSteering: options.turnSteering } : {}),
       ...(options.hostTools?.length ? { hostTools: options.hostTools } : {}),
       logger,
       executionPort,

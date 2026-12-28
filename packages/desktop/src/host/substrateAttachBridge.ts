@@ -65,6 +65,40 @@ export function createSubstrateAttachBridge(post: (message: unknown) => void): {
         if (!status) throw new Error("invalid substrate attach reply");
         return status;
       },
+      async receiveSteering(request) {
+        const { steeringResult } = await query((requestId) => ({
+          kind: "steering-receive",
+          requestId,
+          request,
+        }));
+        if (!steeringResult) throw new Error("invalid substrate attach reply");
+        return steeringResult;
+      },
+      drainSteering: async (sessionId, clientPid, visible, deadlineMs) =>
+        (
+          await query((requestId) => ({
+            kind: "steering-drain",
+            requestId,
+            sessionId,
+            clientPid,
+            visible,
+            deadlineMs,
+          }))
+        ).applications ?? [],
+      releaseSteering: (sessionId, clientPid, requestIds) =>
+        send({ kind: "steering-release", sessionId, clientPid, requestIds }),
+      async steeringSenders(sessionId) {
+        const { senders } = await query((requestId) => ({
+          kind: "steering-senders",
+          requestId,
+          sessionId,
+        }));
+        if (!senders) throw new Error("invalid substrate attach reply");
+        return senders;
+      },
+      async setTrustedSteeringSender(params) {
+        await query((requestId) => ({ kind: "steering-trust", requestId, ...params }));
+      },
       onBinding(listener) {
         bindingListeners.add(listener);
         return { dispose: () => void bindingListeners.delete(listener) };

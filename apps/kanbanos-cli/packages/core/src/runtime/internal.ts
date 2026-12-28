@@ -193,6 +193,7 @@ export interface AgentRuntimeInternal
   workingDirectory: string;
   workspaceRoot: string;
   sessionStore?: SessionStorePort;
+  turnSteering?: import("./types.js").TurnSteeringPort;
   sessionMailboxPort?: SessionMailboxPort;
   sessionPersisted: boolean;
   needsPlanModeExitReminder: boolean;
