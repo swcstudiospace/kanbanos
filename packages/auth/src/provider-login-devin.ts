@@ -5,7 +5,7 @@
 // report 不可用（fetchUsage 返回 null）时即存未识别凭据，本实现同口径直接以交换凭据完成。
 import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
-import type { FetchLike } from "#auth/oauth/http";
+import { boundedFetch, type FetchLike } from "#auth/oauth/http";
 import { Secret } from "#auth/secret";
 import { isRecord } from "#auth/util";
 
@@ -39,21 +39,20 @@ export async function exchangeDevinCode(
   codeVerifier: Secret,
   nowMs: number,
 ): Promise<OAuthCredential> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DEVIN_TOKEN_TIMEOUT_MS);
-  timer.unref?.();
   let response: Response;
   try {
-    response = await fetchFn(tokenEndpoint, {
-      method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({ code: code.reveal(), code_verifier: codeVerifier.reveal() }),
-      signal: controller.signal,
-    });
+    response = await boundedFetch(
+      fetchFn,
+      tokenEndpoint,
+      {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify({ code: code.reveal(), code_verifier: codeVerifier.reveal() }),
+      },
+      { timeoutMs: DEVIN_TOKEN_TIMEOUT_MS },
+    );
   } catch {
     throw new AuthError("offline", "Devin token exchange request failed");
-  } finally {
-    clearTimeout(timer);
   }
   if (!response.ok) {
     throw new AuthError(

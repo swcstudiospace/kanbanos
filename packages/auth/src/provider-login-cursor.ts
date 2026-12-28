@@ -2,7 +2,7 @@
 // access/refresh token 对；到期时间取 access token JWT 的 exp（减 5 分钟时钟偏移），解析失败回落 1h。
 // GetMe 资料补全（email）在 oh-my-pi 是尽力而为、失败忽略；KanbanOS 凭据不存 email,故跳过。
 import { AuthError } from "#auth/errors";
-import type { FetchLike } from "#auth/oauth/http";
+import { boundedFetch, type FetchLike } from "#auth/oauth/http";
 import { Secret } from "#auth/secret";
 import type { OAuthCredential } from "#auth/credential";
 import { isRecord } from "#auth/util";
@@ -52,19 +52,15 @@ export function cursorPollUrl(uuid: string, verifier: Secret): string {
 
 /** GET auth/poll；网络失败统一 offline（轮询层按连续失败计数处理）。 */
 export async function fetchCursorPoll(fetchFn: FetchLike, url: string): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), CURSOR_REQUEST_TIMEOUT_MS);
-  timer.unref?.();
   try {
-    return await fetchFn(url, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-    });
+    return await boundedFetch(
+      fetchFn,
+      url,
+      { method: "GET", headers: { Accept: "application/json" } },
+      { timeoutMs: CURSOR_REQUEST_TIMEOUT_MS },
+    );
   } catch {
     throw new AuthError("offline", "Cursor sign-in request failed");
-  } finally {
-    clearTimeout(timer);
   }
 }
 

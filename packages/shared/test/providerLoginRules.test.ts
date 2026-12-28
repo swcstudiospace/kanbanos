@@ -120,6 +120,8 @@ describe("declarativeProviderLoginFlow", () => {
         tokenEndpoint: "https://gitlab.com/oauth/token",
         scopes: ["api"],
         redirectUri: "vscode://gitlab.gitlab-workflow/authentication",
+        // 规则原样透传；非回环 redirectUri 时引擎不建监听，端口回退不生效。
+        portFallback: true,
       },
     });
   });
@@ -194,6 +196,7 @@ describe("declarativeProviderLoginFlow", () => {
           "api.connectors.invoke",
         ],
         redirectUri: "http://localhost:1455/auth/callback",
+        fallbackPort: 1457,
         extraAuthorizeParams: {
           id_token_add_organizations: "true",
           codex_cli_simplified_flow: "true",
@@ -250,6 +253,8 @@ describe("declarativeProviderLoginFlow", () => {
         scopes: [],
         extraAuthorizeParams: { prompt: "select_account" },
         callbackPort: 59653,
+        callbackHost: "127.0.0.1",
+        portFallback: true,
         callbackPath: "/callback",
         afterExchange: "devin-identity",
         tokenRequestBody: "json-code-verifier",
@@ -390,6 +395,8 @@ describe("declarativeProviderLoginFlow", () => {
         authorizationEndpoint: "https://auth.stencil.so/oauth/authorize",
         tokenEndpoint: "https://auth.stencil.so/oauth/token",
         callbackPort: 54547,
+        callbackHost: "127.0.0.1",
+        portFallback: true,
         callbackPath: "/callback",
         scopes: ["openid", "profile", "email", "offline_access"],
       },

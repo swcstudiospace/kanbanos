@@ -36,7 +36,11 @@ import {
 } from "../http/public-egress-policy.js";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { readStreamTextWithin } from "./wire-readers.js";
-import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
+import {
+  createGitLabDuoFetch,
+  createGitLabDuoProxyFetch,
+  isGitLabDuoProxyBaseUrl,
+} from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
 import { createAzureOpenAIResponsesFetch } from "./azure-openai-fetch.js";
 import { createBedrockConverseFetch } from "./bedrock-converse-fetch.js";
@@ -375,6 +379,7 @@ export class AiSdkModelExecution {
       providerConfig.kind === "anthropic" &&
       providerConfig.providerOptions?.apiFormat === "gitlab-duo-agent" &&
       !!apiKey;
+    const isGitLabDuoProxy = !!apiKey && isGitLabDuoProxyBaseUrl(providerConfig.baseURL);
     // SDK 会合并 factory 默认 header；必须在这里去掉静态来源，才能保证缺失时真正省略。
     const headers = withoutContextOwnedModelHeaders(providerConfig.headers);
     const networkTransport = observeProviderFetch(
@@ -766,10 +771,10 @@ export class AiSdkModelExecution {
       // A root gitlab.com base would otherwise pin "" to "/" in
       // fetchProviderUrl and reject the non-inference exchange path.
       const isGitLabDuoExchange =
-        isGitLabDuoWrapper &&
-        pinnedOrigin !== undefined &&
-        pinnedOrigin === duoConfiguredOrigin &&
-        duoConfiguredOrigin === "https://gitlab.com" &&
+        ((isGitLabDuoWrapper &&
+          pinnedOrigin === duoConfiguredOrigin &&
+          duoConfiguredOrigin === "https://gitlab.com") ||
+          (isGitLabDuoProxy && pinnedOrigin === "https://cloud.gitlab.com")) &&
         parsedOrigin === "https://gitlab.com" &&
         duoDecodedPath !== null &&
         !hasEncodedTraversalForPin(parsed.pathname) &&
@@ -779,6 +784,7 @@ export class AiSdkModelExecution {
         pinnedOrigin &&
         parsedOrigin !== pinnedOrigin &&
         !isGitLabDuoRewrite &&
+        !isGitLabDuoExchange &&
         !isBedrockRegionRepoint &&
         !isVertexLocationRepoint
       ) {
@@ -866,7 +872,10 @@ export class AiSdkModelExecution {
         ...(configuredOrigin
           ? {
               configuredOrigin:
-                isGitLabDuoRewrite || isBedrockRegionRepoint || isVertexLocationRepoint
+                isGitLabDuoRewrite ||
+                isGitLabDuoExchange ||
+                isBedrockRegionRepoint ||
+                isVertexLocationRepoint
                   ? parsedOrigin
                   : configuredOrigin,
             }
@@ -903,6 +912,9 @@ export class AiSdkModelExecution {
           })
         : inner;
     const optionFetch = withOptionMaps(businessCheckedFetch);
+    // exchange 走 guardedFetch：模型 option 映射不能改写 direct_access 的请求体。
+    const withDuoProxyAuth = (underlying: ProviderFetch): ProviderFetch =>
+      isGitLabDuoProxy ? createGitLabDuoProxyFetch(underlying, guardedFetch, apiKey!) : underlying;
 
     switch (providerConfig.kind) {
       case "openai": {
@@ -920,11 +932,13 @@ export class AiSdkModelExecution {
                   apiKey &&
                   isChatGptBaseUrl(providerConfig.baseURL)
                 ? createOpenAIResponsesJsonCompatFetch(createOpenAICodexFetch(optionFetch, apiKey))
-                : createOpenAIResponsesJsonCompatFetch(
-                    createGenericKindFetch(optionFetch, providerConfig, {
-                      label: "OpenAI Responses",
-                      envPinName: "KANBANOS_OPENAI_BASE_URL",
-                    }),
+                : withDuoProxyAuth(
+                    createOpenAIResponsesJsonCompatFetch(
+                      createGenericKindFetch(optionFetch, providerConfig, {
+                        label: "OpenAI Responses",
+                        envPinName: "KANBANOS_OPENAI_BASE_URL",
+                      }),
+                    ),
                   );
         const provider = createOpenAI({
           // 根因：apiKey 缺省时 SDK 回退读 OPENAI_API_KEY，无 key 的本机端点会收到操作者的云端密钥。
@@ -938,12 +952,14 @@ export class AiSdkModelExecution {
 
       case "anthropic": {
         const anthropicFetch = isGitLabDuoWrapper
-          ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), optionFetch, apiKey!)
-          : createAnthropicCompatFetch(
-              createGenericKindFetch(optionFetch, providerConfig, {
-                label: "Anthropic Messages",
-                envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
-              }),
+          ? createGitLabDuoFetch(createAnthropicCompatFetch(optionFetch), guardedFetch, apiKey!)
+          : withDuoProxyAuth(
+              createAnthropicCompatFetch(
+                createGenericKindFetch(optionFetch, providerConfig, {
+                  label: "Anthropic Messages",
+                  envPinName: "KANBANOS_ANTHROPIC_BASE_URL",
+                }),
+              ),
             );
         const provider = createAnthropic({
           // 同 openai 分支：固定传值，阻止 SDK 回退读 ANTHROPIC_API_KEY。
@@ -1006,11 +1022,13 @@ export class AiSdkModelExecution {
                       stsFetch: requestTransport,
                     }),
                   )
-                : createGenericKindFetch(optionFetch, providerConfig, {
-                    label: "OpenAI-compatible",
-                    envPinName: "KANBANOS_OPENAI_COMPATIBLE_BASE_URL",
-                    keyless: !apiKey,
-                  }),
+                : withDuoProxyAuth(
+                    createGenericKindFetch(optionFetch, providerConfig, {
+                      label: "OpenAI-compatible",
+                      envPinName: "KANBANOS_OPENAI_COMPATIBLE_BASE_URL",
+                      keyless: !apiKey,
+                    }),
+                  ),
           headers,
           // OpenAI Compatible 流式 usage 需要显式请求，Usage 是执行结果的一部分。
           includeUsage: true,

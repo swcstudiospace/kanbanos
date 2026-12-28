@@ -70,7 +70,12 @@ import { resolveProcessProviderEndpointRoutingPort } from "./provider-endpoint-r
 import { StartupTimer, startupNow } from "./startup-logging.js";
 import { installKanbanOSProtocolAiSdkWarningLogger } from "./kanbanos-protocol/ai-sdk-warning-logger.js";
 import { createMuseBridgePortFromEnv } from "./muse-bridge-port.js";
-import { createProviderLoginPortFromEnv, materializeLoginProvider } from "./provider-login-port.js";
+import {
+  createLoginProviderOriginsFromEnv,
+  createProviderLoginPortFromEnv,
+  createTemplateProbeTargetResolver,
+  materializeLoginProvider,
+} from "./provider-login-port.js";
 import {
   createOfficialCommandAuthHeadersPort,
   createOfficialMcpAuthHeadersPort,
@@ -2246,11 +2251,13 @@ export async function runKanbanOSProtocolAgent(
     );
     options.lifecycle?.signal.throwIfAborted();
     const providerConfigService = providerRegistryRuntime?.runtime.configService;
+    const loginProviderOrigins = createLoginProviderOriginsFromEnv(options.env ?? process.env);
     const providerLoginPort = await createProviderLoginPortFromEnv({
       env: options.env ?? process.env,
       ...(providerConfigService === undefined
         ? {}
         : {
+            probeTarget: createTemplateProbeTargetResolver(providerConfigService),
             materialize: async (entry, accessToken, endpoint) => {
               const createdProviderIds = await materializeLoginProvider(providerConfigService, {
                 providerId: entry.id,
@@ -2258,6 +2265,7 @@ export async function runKanbanOSProtocolAgent(
                 accessToken,
                 ...(entry.templateIds === undefined ? {} : { templateIds: entry.templateIds }),
                 ...(endpoint === undefined ? {} : { endpoint }),
+                origins: loginProviderOrigins,
               });
               // 修复依据：登录成功但没有命中 Built-in 模板时不会产生可用 provider，此前只记 info，难以发现。
               // 现在显式告警，缺口由 provider-login.test.ts 的模板覆盖名单固定（见 specs/provider-onboarding.md）。
@@ -2284,6 +2292,7 @@ export async function runKanbanOSProtocolAgent(
                 providerId: "muse",
                 providerName: "Muse AI",
                 accessToken,
+                origins: loginProviderOrigins,
               });
               logger.info("Muse AI bridge connected; materialized personal providers", {
                 createdProviderIds,

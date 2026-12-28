@@ -21,7 +21,7 @@ Bridge status (`museBridge/status`, `disconnect`): `{ connected: boolean, endpoi
 
 - Endpoint resolution order: connect request `endpoint` → previously saved endpoint → host environment `KANBANOS_MUSE_BRIDGE_URL`.
 - If no endpoint resolves: `{ ok: false, reason: "not_configured" }`.
-- Endpoints must be `http:`/`https:` (REST bridge) or `ws:`/`wss:` (WebSocket bridge) URLs without embedded userinfo; otherwise `{ ok: false, reason: "invalid_endpoint" }`.
+- Endpoints must be `http:`/`https:` (REST bridge) or `ws:`/`wss:` (WebSocket bridge) URLs without embedded userinfo. Plaintext `http:`/`ws:` is accepted only for loopback hosts (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`); every other host needs `https:`/`wss:`. Otherwise `{ ok: false, reason: "invalid_endpoint" }`.
 - Probe: `GET <endpoint>` with headers `Authorization: Bearer <token>` and `Accept: application/json`, `redirect: "error"`, 10 s timeout.
   - 2xx → valid.
   - 401/403 → `token_rejected`.
