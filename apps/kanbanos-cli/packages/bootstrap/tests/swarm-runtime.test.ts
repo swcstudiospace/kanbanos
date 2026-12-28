@@ -64,6 +64,37 @@ describe("swarm runtime", () => {
     });
   });
 
+  it("falls back to manifest instructions when one agent .md is unreadable (non-ENOENT)", async () => {
+    const lateRoot = await mkdtemp(join(tmpdir(), "swarm-runtime-unreadable-"));
+    try {
+      const checkout = join(lateRoot, "connectors/swarm");
+      // A directory where a01's .md should be: readFile fails EISDIR, not ENOENT.
+      await mkdir(join(checkout, ".claude/agents/a01-agent.md"), { recursive: true });
+      const agents = ["a01", "a02"].map((slug, index) => ({
+        id: `A0${index + 1}`,
+        slug: `${slug}-agent`,
+        name: `Agent ${index + 1}`,
+        description: "does work",
+        tools: ["Read"],
+        registered_tools: [{ name: "swarm_status" }],
+      }));
+      await writeFile(join(checkout, "agents.json"), JSON.stringify({ schema: "swarm.manifest.v1", agents }));
+      const lateBoot = {
+        rootsReady: Promise.resolve(),
+        connectorsRoot: () => lateRoot,
+        snapshot: () => ({ swarm: { status: { state: "ready" } } }),
+      } as unknown as SwarmRuntimeOptions["boot"];
+      const runtime = createSwarmRuntime({ boot: lateBoot, logger });
+      await runtime.ready;
+      const profiles = runtime.agentProfiles();
+      expect(profiles).toHaveLength(2);
+      expect(profiles[0]?.systemPrompt).toContain("does work");
+      expect(profiles[0]?.systemPrompt).toContain("`a01-agent`");
+    } finally {
+      await rm(lateRoot, { recursive: true, force: true });
+    }
+  });
+
   it("withdraws agents and tools on toggle-off", async () => {
     const runtime = createSwarmRuntime({ boot, logger });
     await runtime.ready;

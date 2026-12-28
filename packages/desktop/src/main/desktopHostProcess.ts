@@ -372,16 +372,23 @@ export function spawnHostProcess(
 
     if (result.data.type === HostResponseTypes.SwarmHealthRequest) {
       const { requestId } = result.data;
-      void dependencies.swarmSupervision
-        ?.health()
-        .then((health) => {
-          if (!exitedHostProcesses.has(child)) {
-            child.postMessage({ type: HostMessageTypes.SwarmHealthResult, requestId, health });
-          }
-        })
-        .catch((error: unknown) => {
-          dependencies.logger.warn("[spawnHostProcess] swarm health request failed", error);
-        });
+      const downHealth = { status: "down", generation: 0, roster: [], quarantined: [] } as const;
+      const reply = (health: unknown) => {
+        if (!exitedHostProcesses.has(child)) {
+          child.postMessage({ type: HostMessageTypes.SwarmHealthResult, requestId, health });
+        }
+      };
+      if (dependencies.swarmSupervision === undefined) {
+        reply(downHealth);
+      } else {
+        void dependencies.swarmSupervision
+          .health()
+          .then(reply)
+          .catch((error: unknown) => {
+            dependencies.logger.warn("[spawnHostProcess] swarm health request failed", error);
+            reply(downHealth);
+          });
+      }
       return;
     }
 

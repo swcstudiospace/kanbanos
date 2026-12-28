@@ -107,11 +107,22 @@ export function createSwarmSupervision(options: SwarmSupervisionOptions): SwarmS
     };
     return checkout;
   };
-  const loadOnce = (): Promise<SwarmCheckout | undefined> =>
-    (loading ??= load().catch((error: unknown) => {
-      options.warn("Swarm checkout could not be loaded", error);
-      return undefined;
-    }));
+  const loadOnce = (): Promise<SwarmCheckout | undefined> => {
+    if (loading === undefined) {
+      loading = load()
+        .catch((error: unknown) => {
+          options.warn("Swarm checkout could not be loaded", error);
+          return undefined;
+        })
+        .then((result) => {
+          // A failed/absent first load must not cache forever: the 30s
+          // recheck (and health()) retry so a checkout appearing later loads.
+          if (result === undefined) loading = undefined;
+          return result;
+        });
+    }
+    return loading;
+  };
 
   const apply = (supervisor: SwarmSupervisorPort, next: boolean): void => {
     if (next === supervising) return;

@@ -117,7 +117,11 @@ export function ToolkitSettings() {
         }),
       kanbanosAgentService
         .getSwarmHealth()
-        .then(setSwarmHealth)
+        .then((health) =>
+          setSwarmHealth((prev) =>
+            prev !== undefined && health.generation < prev.generation ? prev : health,
+          ),
+        )
         .catch((error: unknown) => {
           setSwarmHealth(undefined);
           logger.warn("[settings] 读取 Swarm 健康状态失败", { error: String(error) });

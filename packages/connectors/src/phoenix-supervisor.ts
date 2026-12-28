@@ -711,7 +711,10 @@ export class PhoenixSupervisor {
     this.#probeAbortController?.abort(); // F-1: cancel any in-flight readiness probe so drain settles promptly
     this.#lifecycleGeneration += 1; // F-1: invalidate any crash-relaunch captured before drain
     const wasListening = this.#phase === "listening";
-    this.#stopReason = "cancelled";
+    // Only a not-yet-serving (starting) episode is cancelled; a listening
+    // episode keeps its reason until settlement below (drained/drain-timeout),
+    // so a repeated drain can never overwrite a terminal reason with cancelled.
+    if (!wasListening) this.#stopReason = "cancelled";
     this.#phase = "draining";
     if (this.#inFlight > 0) {
       const timeout = sleepCancellable(this.#drainTimeoutMs);
