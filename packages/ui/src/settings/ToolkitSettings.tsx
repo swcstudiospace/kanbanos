@@ -312,12 +312,12 @@ function SubstrateTrustedSenders() {
           <SettingsRow
             key={`${sessionId}:${sender.agentId}`}
             controlLayout="wide"
-            label={sender.name ?? sender.agentId}
+            label={sender.name?.trim() || sender.agentId}
             description={`${session} · ${sender.agentId}`}
             control={
               <Switch
                 data-testid="settings-substrate-sender"
-                aria-label={`${session} · ${sender.name ?? sender.agentId}`}
+                aria-label={`${session} · ${sender.name?.trim() || sender.agentId}`}
                 checked={sender.trusted}
                 disabled={saving}
                 onCheckedChange={(trusted) => void save(sessionId, sender.agentId, trusted)}

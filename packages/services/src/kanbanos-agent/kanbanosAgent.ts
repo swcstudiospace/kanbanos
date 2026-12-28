@@ -740,6 +740,7 @@ export interface KanbanOSSubstrateAttachPort {
     sessionId: string,
     clientPid: number,
     visible: boolean,
+    deadlineMs: number,
   ): Promise<KanbanOSSteeringApplication[]>;
   releaseSteering(sessionId: string, clientPid: number, requestIds: string[]): void;
   /** Settings 可信发送方选择器的候选名单（fabric Agent 登记表）。 */

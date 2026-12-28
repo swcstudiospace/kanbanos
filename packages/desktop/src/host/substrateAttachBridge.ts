@@ -74,7 +74,7 @@ export function createSubstrateAttachBridge(post: (message: unknown) => void): {
         if (!steeringResult) throw new Error("invalid substrate attach reply");
         return steeringResult;
       },
-      drainSteering: async (sessionId, clientPid, visible) =>
+      drainSteering: async (sessionId, clientPid, visible, deadlineMs) =>
         (
           await query((requestId) => ({
             kind: "steering-drain",
@@ -82,6 +82,7 @@ export function createSubstrateAttachBridge(post: (message: unknown) => void): {
             sessionId,
             clientPid,
             visible,
+            deadlineMs,
           }))
         ).applications ?? [],
       releaseSteering: (sessionId, clientPid, requestIds) =>

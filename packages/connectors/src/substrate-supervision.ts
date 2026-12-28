@@ -96,6 +96,7 @@ export interface SubstrateSupervision {
     sessionId: string,
     cli: Pick<SubstrateCli, "pid" | "owner">,
     visible: boolean,
+    deadlineMs: number,
   ): Promise<KanbanOSSteeringApplication[]>;
   /** The CLI could not write the timeline entry for requests it just drained. */
   releaseSteering(
@@ -553,8 +554,8 @@ export function createSubstrateSupervision(
       return statusOf(record);
     },
     receiveSteering: (request) => gate.receive(request),
-    async drainSteering(sessionId, cli, visible) {
-      return isHostedBy(sessionId, cli) ? gate.drain(sessionId, visible) : [];
+    async drainSteering(sessionId, cli, visible, deadlineMs) {
+      return isHostedBy(sessionId, cli) ? gate.drain(sessionId, visible, deadlineMs) : [];
     },
     async releaseSteering(sessionId, cli, requestIds) {
       if (isHostedBy(sessionId, cli)) await gate.release(sessionId, requestIds);

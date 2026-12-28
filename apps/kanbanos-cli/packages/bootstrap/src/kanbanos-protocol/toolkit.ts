@@ -624,7 +624,7 @@ export function createMainSubstrateBinding(options: MainSubstrateBindingOptions)
       if (!sessions.get(sessionId)) return [];
       const result = await options.requestHost(
         kanbanosProtocolMethods.substrateSteeringDrain,
-        { sessionId, visible },
+        { sessionId, visible, deadlineMs: Date.now() + STEERING_REQUEST_TIMEOUT_MS },
         kanbanosSteeringDrainResultSchema,
         { timeoutMs: STEERING_REQUEST_TIMEOUT_MS },
       );

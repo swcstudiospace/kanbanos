@@ -6698,8 +6698,9 @@ export class ProductProjection {
     const row: TimelineMarkerRow = {
       ...this.rowBase(event, this.turnIdOf(event), `steering-applied:${requestId}`),
       kind: "timelineMarker",
-      // 轮尾边界：不折进「已工作」分组，用户始终能看到。
-      lane: "turnTailBoundary",
+      // 轮顶边界：渲染在本轮输入之前、永不折叠。修复原因：turnTailBoundary 只提升连续的轮尾
+      // 后缀，本行在轮首写入，会被收进完成后默认折叠的「已工作」分组，违反可见性要求。
+      lane: "lightBoundary",
       marker: { type: "steeringApplied", requestId, fromAgentId, message },
     };
     return [{ op: "row.appended", row }];

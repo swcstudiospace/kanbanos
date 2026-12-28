@@ -399,8 +399,8 @@ export interface AgentRuntimeTurnMethods {
   persistPendingModelChangeTimeline(traceContext: TraceContext): Promise<void>;
   recordPendingWorktreeCreation(fact: import("@kanbanos/contracts").WorktreeCreationFact): void;
   persistPendingWorktreeCreationTimeline(traceContext: TraceContext): Promise<void>;
-  /** 返回本轮要追加到 UserPromptSubmit 上下文的 steering。 */
-  applyTurnSteering(traceContext: TraceContext): Promise<string[]>;
+  /** 轮次边界应用 steering：写时间线并把完整正文作为独立上下文写入历史。 */
+  applyTurnSteering(traceContext: TraceContext, signal?: AbortSignal): Promise<void>;
   persistSyntheticUserNotice(
     messageID: MessageId,
     text: string,

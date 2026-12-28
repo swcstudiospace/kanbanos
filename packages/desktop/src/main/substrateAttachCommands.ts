@@ -74,6 +74,7 @@ export function handleSubstrateAttachCommand(
           command.sessionId,
           { owner: host, pid: command.clientPid },
           command.visible,
+          command.deadlineMs,
         ),
       }));
       return;

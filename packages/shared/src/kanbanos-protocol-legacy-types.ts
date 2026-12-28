@@ -381,7 +381,7 @@ export const kanbanosTimelinePartSchema = partBaseSchema
       .optional(),
     // timelineType = steering_applied：本轮应用的 steering（specs/phoenix-supervision.md §Steering）。
     steering: z
-      .object({ requestId: nonEmptyString, fromAgentId: nonEmptyString, message: nonEmptyString })
+      .object({ requestId: z.string(), fromAgentId: z.string(), message: z.string() })
       .strict()
       .optional(),
     // timelineType = worktree_creation：受管 worktree 的创建结果（docs/git/worktree.md §6.6.4）。

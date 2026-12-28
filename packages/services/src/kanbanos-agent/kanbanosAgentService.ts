@@ -1465,9 +1465,9 @@ async function handleSubstrateSteeringRequest(
     return;
   }
   if ("visible" in parsed.data) {
-    const { sessionId, visible } = parsed.data;
+    const { sessionId, visible, deadlineMs } = parsed.data;
     await client.respond(request.id, {
-      applications: await port.drainSteering(sessionId, pid, visible),
+      applications: await port.drainSteering(sessionId, pid, visible, deadlineMs),
     });
     return;
   }

@@ -23,6 +23,12 @@ import {
 
 export const STEERING_DOMAIN_TAG = "kanbanos-substrate-steering/v1";
 export const STEERING_MAX_PENDING = 16;
+/** Signature verifications in flight at once; further arrivals are refused rather than queued. */
+export const STEERING_MAX_VERIFYING = 8;
+/** Encoded characters handed to one turn; fits the largest single message. The rest stays held. */
+export const STEERING_TURN_BUDGET_CHARS = 50_000;
+/** Time the reply needs to reach the CLI before it stops waiting. */
+const REPLY_MARGIN_MS = 1_000;
 const CLOCK_SKEW_MS = 60_000;
 /** The signer's 5-minute bound plus the skew allowance. */
 const MAX_FUTURE_MS = 6 * 60_000;
@@ -44,6 +50,20 @@ export function steeringSigningPayload(request: Omit<KanbanOSSteeringRequest, "s
 
 interface PendingSteering extends KanbanOSSteeringApplication {
   readonly expiresAtMs: number;
+  /** Arrival order; verifications finish out of order. */
+  readonly arrival: number;
+}
+
+/**
+ * Control, bidi, zero-width and other format characters, and tag characters: they would make the
+ * text the user sees differ from what the model reads. Tab, newlines and the joiners stay.
+ */
+const HIDDEN_CHARACTERS =
+  /(?![\t\n\r\u200C\u200D])[\p{Cc}\p{Cf}\u{E0000}-\u{E007F}]/u;
+
+/** Size of one application as the runtime encodes it into model context. */
+function encodedLength({ fromAgentId, message }: KanbanOSSteeringApplication): number {
+  return JSON.stringify({ fromAgentId, message }).replaceAll("<", "\\u003c").length;
 }
 
 /** Per-session steering state, discarded with the session. */
@@ -100,7 +120,12 @@ export interface SteeringGateOptions {
 
 export interface SteeringGate {
   receive(request: KanbanOSSteeringRequest): Promise<KanbanOSSteeringReceiveResult>;
-  drain(sessionId: string, visible: boolean): Promise<KanbanOSSteeringApplication[]>;
+  /** Nothing is recorded as applied once the caller's `deadlineMs` is too close to answer. */
+  drain(
+    sessionId: string,
+    visible: boolean,
+    deadlineMs: number,
+  ): Promise<KanbanOSSteeringApplication[]>;
   release(sessionId: string, requestIds: readonly string[]): Promise<void>;
   senders(target: SteeringTarget): Promise<KanbanOSSteeringSender[]>;
   setTrusted(target: SteeringTarget, agentId: string, trusted: boolean): Promise<void>;
@@ -114,13 +139,16 @@ export interface SteeringGate {
 
 export function createSteeringGate(options: SteeringGateOptions): SteeringGate {
   const now = options.now ?? Date.now;
-  // Intake and drain run one at a time: duplicate checks stay atomic and a flood cannot fan out.
+  // Admission, drain and release run one at a time, so duplicate checks stay atomic. Verification
+  // (network) stays outside: a slow or flooded registry must not delay a turn's drain.
   let queue: Promise<unknown> = Promise.resolve();
   function serialized<T>(operation: () => Promise<T>): Promise<T> {
     const run = queue.then(operation);
     queue = run.catch(() => {});
     return run;
   }
+  let verifying = 0;
+  let arrivals = 0;
 
   /** Records a drop without the message or the sender-chosen ids. */
   function record(sessionId: string, requestId: string, reason: KanbanOSSteeringDropReason): void {
@@ -184,117 +212,149 @@ export function createSteeringGate(options: SteeringGateOptions): SteeringGate {
 
   async function intake(
     request: KanbanOSSteeringRequest,
-    arrival: { readonly pauseEpoch: number; readonly generation: number },
     target: SteeringTarget,
   ): Promise<KanbanOSSteeringDropReason | undefined> {
-    const { steering } = target;
+    const { steering, generation } = target;
+    // Captured on arrival: a pause or detach during verification still drops the request.
+    const pauseEpoch = steering.paused ? -1 : steering.pauseEpoch;
+    const arrival = ++arrivals;
     const blocked = (): KanbanOSSteeringDropReason | undefined => {
       if (options.lookup(target.sessionId) !== target) return "unknown-session";
-      if (target.state !== "attached" || target.generation !== arrival.generation) {
-        return "detached";
-      }
-      if (steering.paused || steering.pauseEpoch !== arrival.pauseEpoch) return "paused";
+      if (target.state !== "attached" || target.generation !== generation) return "detached";
+      if (steering.paused || steering.pauseEpoch !== pauseEpoch) return "paused";
       return undefined;
     };
     const before = blocked();
     if (before) return before;
     if (request.fromAgentId === target.agentId) return "self";
-    const expiresAtMs = Date.parse(request.expiresAt);
-    const signed = await verified(target, request, expiresAtMs);
-    const after = blocked();
-    if (after) return after;
-    if (!signed) return "unverified-sender";
-    if (!steering.trustedSenders.has(request.fromAgentId)) return "untrusted-sender";
-    if (steering.pending.some((held) => held.requestId === request.requestId)) return "duplicate";
-    if (options.store === undefined) return "persist-failed";
-    let known: "free" | "duplicate" | "full";
-    try {
-      known = await options.store.check(target.sessionId, request.requestId);
-    } catch (error) {
-      options.warn("[substrate] steering id store unreadable", error);
-      return "persist-failed";
+    if (HIDDEN_CHARACTERS.test(request.fromAgentId) || HIDDEN_CHARACTERS.test(request.message)) {
+      return "invalid-content";
     }
-    if (known === "duplicate") return "duplicate";
-    if (known === "full") return "idempotency-full";
-    const late = blocked();
-    if (late) return late;
-    if (steering.pending.length >= STEERING_MAX_PENDING) return "queue-full";
-    const { requestId, fromAgentId, message } = request;
-    steering.pending.push({ requestId, fromAgentId, message, expiresAtMs });
-    return undefined;
+    if (verifying >= STEERING_MAX_VERIFYING) return "queue-full";
+    const expiresAtMs = Date.parse(request.expiresAt);
+    verifying += 1;
+    let signed: boolean;
+    try {
+      signed = await verified(target, request, expiresAtMs);
+    } finally {
+      verifying -= 1;
+    }
+    return serialized(async () => {
+      const after = blocked();
+      if (after) return after;
+      if (!signed) return "unverified-sender";
+      if (!steering.trustedSenders.has(request.fromAgentId)) return "untrusted-sender";
+      if (steering.pending.some((held) => held.requestId === request.requestId)) {
+        return "duplicate";
+      }
+      if (options.store === undefined) return "persist-failed";
+      let known: "free" | "duplicate" | "full";
+      try {
+        known = await options.store.check(target.sessionId, request.requestId);
+      } catch (error) {
+        options.warn("[substrate] steering id store unreadable", error);
+        return "persist-failed";
+      }
+      if (known === "duplicate") return "duplicate";
+      if (known === "full") return "idempotency-full";
+      const late = blocked();
+      if (late) return late;
+      if (steering.pending.length >= STEERING_MAX_PENDING) return "queue-full";
+      const { requestId, fromAgentId, message } = request;
+      steering.pending.push({ requestId, fromAgentId, message, expiresAtMs, arrival });
+      steering.pending.sort((a, b) => a.arrival - b.arrival);
+      return undefined;
+    });
   }
 
   return {
-    receive(request) {
-      // Captured on arrival: a pause or detach while this waits its turn still drops it.
+    async receive(request) {
       const target = options.lookup(request.targetSessionId);
-      const arrival = target && {
-        pauseEpoch: target.steering.paused ? -1 : target.steering.pauseEpoch,
-        generation: target.generation,
-      };
-      return serialized(async () => {
-        const reason =
-          target && arrival ? await intake(request, arrival, target) : "unknown-session";
-        const { requestId } = request;
-        if (reason === undefined) return { status: "accepted", requestId };
-        record(request.targetSessionId, requestId, reason);
-        return { status: "dropped", requestId, reason };
-      });
+      const reason = target ? await intake(request, target) : "unknown-session";
+      const { requestId } = request;
+      if (reason === undefined) return { status: "accepted", requestId };
+      record(request.targetSessionId, requestId, reason);
+      return { status: "dropped", requestId, reason };
     },
 
-    drain(sessionId, visible) {
+    drain(sessionId, visible, deadlineMs) {
       return serialized(async () => {
         const target = options.lookup(sessionId);
         if (target === undefined) return [];
         const { steering, generation } = target;
         const { pauseEpoch } = steering;
-        const held = steering.pending;
-        steering.pending = [];
-        steering.applying = new Set();
         const stale = (): boolean =>
           options.lookup(sessionId) !== target ||
           target.state !== "attached" ||
           target.generation !== generation ||
           steering.paused ||
           steering.pauseEpoch !== pauseEpoch;
-        const applications: KanbanOSSteeringApplication[] = [];
-        for (const { expiresAtMs, ...application } of held) {
+        const staleReason = () => (steering.paused ? "paused" : "detached");
+        const late = (): boolean => now() > deadlineMs - REPLY_MARGIN_MS;
+        const held = steering.pending;
+        steering.pending = [];
+        steering.applying = new Set();
+        const taken: PendingSteering[] = [];
+        const deferred: PendingSteering[] = [];
+        let budget = STEERING_TURN_BUDGET_CHARS;
+        for (const item of held) {
           const drop = (reason: KanbanOSSteeringDropReason) =>
-            record(sessionId, application.requestId, reason);
+            record(sessionId, item.requestId, reason);
           // Checked before the persist, so a runtime that cannot show it consumes no slot.
           if (!visible) drop("visibility-unavailable");
-          else if (stale()) drop(steering.paused ? "paused" : "detached");
-          else if (!steering.trustedSenders.has(application.fromAgentId)) drop("untrusted-sender");
-          else if (expired(expiresAtMs)) drop("unverified-sender");
-          else {
+          else if (stale()) drop(staleReason());
+          else if (!steering.trustedSenders.has(item.fromAgentId)) drop("untrusted-sender");
+          else if (expired(item.expiresAtMs)) drop("unverified-sender");
+          else if (deferred.length > 0 || encodedLength(item) > budget || late()) {
+            deferred.push(item);
+          } else {
             try {
               const reserved = await options.store!.reserve(
                 sessionId,
-                application.requestId,
-                expiresAtMs + CLOCK_SKEW_MS,
+                item.requestId,
+                item.expiresAtMs + CLOCK_SKEW_MS,
               );
-              if (reserved === "reserved") applications.push(application);
-              else drop(reserved === "full" ? "idempotency-full" : reserved);
+              if (reserved === "reserved") {
+                taken.push(item);
+                budget -= encodedLength(item);
+              } else drop(reserved === "full" ? "idempotency-full" : reserved);
             } catch (error) {
               options.warn("[substrate] steering id could not be persisted", error);
               drop("persist-failed");
             }
           }
         }
-        // A pause, detach or removal that landed during a write wins.
-        const survivors = applications.filter(
-          (application) => !stale() && steering.trustedSenders.has(application.fromAgentId),
+        // A pause, detach, removal or missed deadline that landed during a write wins.
+        const answerable = !late();
+        const survivors = taken.filter(
+          (item) => answerable && !stale() && steering.trustedSenders.has(item.fromAgentId),
         );
-        const withdrawn = applications.filter((application) => !survivors.includes(application));
+        const withdrawn = taken.filter((item) => !survivors.includes(item));
         if (withdrawn.length > 0) {
-          const ids = withdrawn.map((application) => application.requestId);
-          for (const id of ids) record(sessionId, id, steering.paused ? "paused" : "detached");
           await options
-            .store!.release(sessionId, ids)
+            .store!.release(
+              sessionId,
+              withdrawn.map((item) => item.requestId),
+            )
             .catch((error: unknown) => options.warn("[substrate] steering release failed", error));
         }
-        steering.applying = new Set(survivors.map((application) => application.requestId));
-        return survivors;
+        // Whatever was not handed out waits for the next turn, unless it may no longer apply.
+        const waiting = answerable ? deferred : [...withdrawn, ...deferred];
+        for (const item of answerable ? withdrawn : []) {
+          record(sessionId, item.requestId, staleReason());
+        }
+        for (const item of waiting) {
+          if (stale()) record(sessionId, item.requestId, staleReason());
+          else if (!steering.trustedSenders.has(item.fromAgentId)) {
+            record(sessionId, item.requestId, "untrusted-sender");
+          } else steering.pending.push(item);
+        }
+        steering.applying = new Set(survivors.map((item) => item.requestId));
+        return survivors.map(({ requestId, fromAgentId, message }) => ({
+          requestId,
+          fromAgentId,
+          message,
+        }));
       });
     },
 

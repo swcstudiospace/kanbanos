@@ -653,14 +653,11 @@ export async function executeTurnCommand(
             projection,
           };
         }
-        const steeringContexts = options?.skipUserPromptSubmitHooks
-          ? []
-          : await this.applyTurnSteering(turnTraceContext);
         // UserPromptSubmit 的上下文交给本轮第一次输入附件收集，排在 prompt 之后、输入附件批次末尾；
         // rewind / retry 切到这条 prompt 时一起删除，不会重复。
         const userPromptHookContext = buildLifecycleHookContextEntry(
           HookEventName.UserPromptSubmit,
-          [...userPromptHookResult.additionalContexts, ...steeringContexts],
+          userPromptHookResult.additionalContexts,
         );
         injectReferencedSessionContextReminderIntoMessageHistory.call(this, input, options);
         // 话题原文由标准文本附件按需读取，可信来源归档不能再次生成隐藏上下文。
@@ -847,6 +844,12 @@ export async function executeTurnCommand(
         const loopModel = submissionModel ?? admittedModel;
         if (!loopModel) {
           throw new Error("Turn model was not created before execution");
+        }
+        // 排在所有可能让本轮放弃的关口之后、输入落库之后：记为已应用的 steering 一定进历史，
+        // 冷恢复也归入本轮。
+        if (!options?.skipUserPromptSubmitHooks) {
+          await this.applyTurnSteering(turnTraceContext, turnAbortSignal);
+          throwIfTurnAborted(turnAbortSignal);
         }
         startProjectMemoryRecallPrefetch(
           this,
