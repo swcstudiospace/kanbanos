@@ -350,10 +350,10 @@ describe("Node logging adapter", () => {
       });
 
       await expect(readdir(logDir).then((files) => files.sort())).resolves.toEqual([
-        "other-2026-04-30.jsonl",
         "kanbanos-2026-04-30.txt",
         "kanbanos-2026-05-02.jsonl",
         "kanbanos-2026-05-08.jsonl",
+        "other-2026-04-30.jsonl",
       ]);
       expect(result).toMatchObject({
         cutoffDate: "2026-05-02",

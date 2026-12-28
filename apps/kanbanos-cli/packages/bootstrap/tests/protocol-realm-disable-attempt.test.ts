@@ -556,10 +556,15 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
           .split("\n")
           .flatMap((line) => {
             try {
-              const parsed = JSON.parse(line) as { event?: unknown; source?: unknown };
+              // 日志适配器把自定义字段归到 context 下。
+              const parsed = JSON.parse(line) as {
+                event?: unknown;
+                context?: { source?: unknown };
+              };
+              const source = parsed.context?.source;
               return parsed.event === "kanbanos_protocol.realm_env.disable_attempt" &&
-                typeof parsed.source === "string"
-                ? [parsed.source]
+                typeof source === "string"
+                ? [source]
                 : [];
             } catch {
               return [];
@@ -969,10 +974,13 @@ describe("recordProtocolRealmDisableAttemptsOnFailure (F-3 catch path)", () => {
     const plugins: { close(): Promise<void> }[] = [plugin];
     let spliceFails = true;
     const realSplice = plugins.splice.bind(plugins);
-    plugins.splice = ((index: number, count: number) => {
-      if (spliceFails) throw new Error("transient registry failure");
-      return realSplice(index, count);
-    }) as typeof plugins.splice;
+    // 不可枚举：toEqual 会比较数组的自有可枚举属性。
+    Object.defineProperty(plugins, "splice", {
+      value: ((index: number, count: number) => {
+        if (spliceFails) throw new Error("transient registry failure");
+        return realSplice(index, count);
+      }) as typeof plugins.splice,
+    });
     const errors: unknown[] = [];
     expect(await disposePerSessionRealmPlugin(plugins, plugin, (e) => errors.push(e), { closeTimeoutMs: 20 })).toBe(false);
     const waiter = disposePerSessionRealmPlugin(plugins, plugin, (e) => errors.push(e));

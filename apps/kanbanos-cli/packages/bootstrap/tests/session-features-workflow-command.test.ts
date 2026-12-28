@@ -41,6 +41,8 @@ async function withApp(
       runtimeConfig: {
         workingDirectory: root,
         titleGeneration: { enabled: false },
+        // 后台记忆提取是另一条模型请求，会混进逐轮请求序列。
+        memory: { enabled: false },
         ...runtimeConfig,
       },
       sessionStore,

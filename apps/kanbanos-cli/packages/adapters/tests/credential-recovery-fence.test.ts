@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import * as fileSystem from "node:fs/promises";
 import { fork } from "node:child_process";
 import { once } from "node:events";
@@ -17,6 +17,12 @@ import { createSharedKanbanOSCredentialStore } from "../src/auth/shared-credenti
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
   return { ...actual, readFile: vi.fn(actual.readFile), mkdir: vi.fn(actual.mkdir) };
+});
+
+// 无钥匙串的机器（CI、headless）上系统凭据库不可用：用受管密钥让用例自带加密材料。
+beforeEach(() => {
+  vi.stubEnv("KANBANOS_CREDENTIAL_SECRET", "hermetic-test-secret-0123456789abcdef");
+  vi.stubEnv("KANBANOS_CREDENTIAL_SECRET_FILE", undefined);
 });
 
 it("正常读取不等待另一进程的写锁", async () => {

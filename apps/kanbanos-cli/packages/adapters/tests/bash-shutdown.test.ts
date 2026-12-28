@@ -1,5 +1,5 @@
 import { spawn, execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,40 +12,50 @@ const adapterSource = fileURLToPath(
   new URL("../src/exec/node-execution-adapter.ts", import.meta.url),
 );
 
+// 子进程树用独立的极小脚本：打包后的 driver 有数万行，满载机器上每层 node 解析它要数秒，
+// 会让下面的超时/就绪期限测到解析耗时而不是进程清理。
+const childSource = `
+const { spawn } = require('node:child_process');
+const { existsSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const mode = process.argv[2], ready = join(process.argv[3], 'worker.pid');
+if (mode === 'worker') {
+  process.on('SIGTERM', () => {});
+  writeFileSync(ready, String(process.pid));
+  setInterval(() => {}, 1000);
+} else {
+  spawn(process.execPath, [__filename, 'worker', process.argv[3]], { stdio: ['ignore', 1, 2] });
+  // worker 就绪后才产出：否则 output_limit 会在 worker 写 pid 之前就杀掉整个进程组。
+  const waiting = setInterval(() => {
+    if (!existsSync(ready)) return;
+    clearInterval(waiting);
+    process.stdout.write('root output');
+    setInterval(() => {}, 1000);
+  }, 20);
+}
+`;
+
 // 不能在 Vitest worker 内验证保活：框架的 IPC/定时器会掩盖 Node 在 close 尚未完成时退出。
 const driverSource = `
 import { NodeExecutionAdapter } from ${JSON.stringify(adapterSource)};
-import { spawn } from 'node:child_process';
-import { writeFile, access } from 'node:fs/promises';
+import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 async function main() {
   const mode = process.argv[2], root = process.argv[3];
   const ready = join(root, 'worker.pid');
-  if (mode === 'worker') {
-    process.on('SIGTERM', () => {});
-    await writeFile(ready, String(process.pid));
-    setInterval(() => {}, 1000);
-    return;
-  }
-  if (mode === 'root') {
-    spawn(process.execPath, [process.argv[1], 'worker', root], { stdio: ['ignore', 1, 2] });
-    process.stdout.write('root output');
-    setInterval(() => {}, 1000);
-    return;
-  }
   const adapter = new NodeExecutionAdapter({ outputRootDir: root, ...(mode === 'crash' ? { bashOutputTempDir: root } : {}) });
   const controller = new AbortController();
   const request = {
     command: {
       mode: 'shell', shellProfile: 'posix-bash',
       shellOverride: { path: '/bin/bash', dialect: 'posix', source: 'user-config', display: { name: 'bash' } },
-      command: '"$TEST_NODE" "$TEST_DRIVER" root "$TEST_ROOT"',
+      command: '"$TEST_NODE" "$TEST_CHILD" root "$TEST_ROOT"',
     },
     cwd: root,
-    timeoutMs: mode === 'timeout' ? 2000 : 10000,
-    env: { set: { TEST_NODE: process.execPath, TEST_DRIVER: process.argv[1], TEST_ROOT: root } },
+    timeoutMs: mode === 'timeout' ? 5000 : 20000,
+    env: { set: { TEST_NODE: process.execPath, TEST_CHILD: join(root, '..', 'child.cjs'), TEST_ROOT: root } },
     outputLimit: { persistOutput: 'always', ...(mode === 'output_limit' ? { maxPersistedBytes: 1 } : {}) },
   };
   const options = { signal: controller.signal, onEvent: (event) => {
@@ -56,7 +66,7 @@ async function main() {
     : adapter.run(request, options);
   const background = mode === 'background' || mode === 'crash' ? await pending : undefined;
   if (background) console.log('ROOT_PID ' + background.task.pid);
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 10000;
   while (true) {
     try { await access(ready); break; } catch {}
     if (Date.now() >= deadline) throw new Error('Worker did not start');
@@ -97,6 +107,7 @@ describe.skipIf(process.platform === "win32")("Bash shutdown in an isolated Node
   beforeAll(async () => {
     directory = await mkdtemp(join(tmpdir(), "kanbanos-bash-shutdown-"));
     driver = join(directory, "driver.cjs");
+    await writeFile(join(directory, "child.cjs"), childSource);
     await build({
       stdin: { contents: driverSource, resolveDir: process.cwd() },
       bundle: true,
@@ -122,7 +133,7 @@ describe.skipIf(process.platform === "win32")("Bash shutdown in an isolated Node
     });
     const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
     try {
-      await vi.waitFor(() => expect(stdout).toContain("OUTPUT_PATH "), { timeout: 10_000 });
+      await vi.waitFor(() => expect(stdout).toContain("OUTPUT_PATH "), { timeout: 30_000 });
       const path = /OUTPUT_PATH ([^\r\n]+)/u.exec(stdout)![1]!;
       expect(path).toContain("kanbanos-bash-");
       expect(await readFile(path, "utf8")).toBe("root output");
@@ -140,7 +151,7 @@ describe.skipIf(process.platform === "win32")("Bash shutdown in an isolated Node
         }
       }
     }
-  }, 15_000);
+  }, 45_000);
 
   it.each(["abort", "close", "background", "timeout", "output_limit"])(
     "finishes cleanup before process exit after %s",
@@ -158,7 +169,7 @@ describe.skipIf(process.platform === "win32")("Bash shutdown in an isolated Node
       child.stderr!.on("data", (chunk) => {
         stderr += chunk;
       });
-      const deadline = setTimeout(() => child.kill("SIGKILL"), 15000);
+      const deadline = setTimeout(() => child.kill("SIGKILL"), 40000);
       try {
         const code = await new Promise<number | null>((resolve, reject) => {
           child.once("error", reject);
@@ -182,6 +193,6 @@ describe.skipIf(process.platform === "win32")("Bash shutdown in an isolated Node
         }
       }
     },
-    20000,
+    45000,
   );
 });

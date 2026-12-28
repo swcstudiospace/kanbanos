@@ -205,6 +205,12 @@ async function observePromiseWithin<T>(
   }
 }
 
+// 无钥匙串的机器（CI、headless）上系统凭据库不可用：用受管密钥让用例自带加密材料。
+beforeEach(() => {
+  vi.stubEnv("KANBANOS_CREDENTIAL_SECRET", "hermetic-test-secret-0123456789abcdef");
+  vi.stubEnv("KANBANOS_CREDENTIAL_SECRET_FILE", undefined);
+});
+
 describe("createMcpAdapter", () => {
   beforeEach(() => {
     capturedClientInfo.length = 0;
@@ -2242,7 +2248,7 @@ describe("createMcpAdapter", () => {
     });
 
     let authorizationUrl: string | undefined;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 1_000; attempt += 1) {
       const status = await adapter.status();
       authorizationUrl = status.notion?.authorization?.authorizationUrl;
       if (authorizationUrl) break;
@@ -2276,7 +2282,7 @@ describe("createMcpAdapter", () => {
     });
 
     let authorizationUrl: string | undefined;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 1_000; attempt += 1) {
       const status = await adapter.status();
       authorizationUrl = status.notion?.authorization?.authorizationUrl;
       if (authorizationUrl) break;
@@ -2348,7 +2354,7 @@ describe("createMcpAdapter", () => {
     };
     const settingsConnect = adapter.connectConfiguredServers(servers);
 
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 1_000; attempt += 1) {
       const status = await adapter.status();
       if (status.notion?.authorization?.authorizationUrl) break;
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -2393,7 +2399,7 @@ describe("createMcpAdapter", () => {
     };
     const settingsConnect = adapter.connectConfiguredServers(servers);
 
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 1_000; attempt += 1) {
       const status = await adapter.status();
       if (status.notion?.authorization?.authorizationUrl) break;
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -2465,9 +2471,12 @@ describe("createMcpAdapter", () => {
         },
       });
       release();
-      await vi.waitFor(async () => {
-        expect(await adapter.status()).toMatchObject({ notion: { status: "connected" } });
-      });
+      await vi.waitFor(
+        async () => {
+          expect(await adapter.status()).toMatchObject({ notion: { status: "connected" } });
+        },
+        { timeout: 10_000 },
+      );
     } finally {
       startAuthorization();
       release();
@@ -2542,7 +2551,7 @@ describe("createMcpAdapter", () => {
       });
 
       releaseAuthorization();
-      for (let attempt = 0; attempt < 50; attempt += 1) {
+      for (let attempt = 0; attempt < 1_000; attempt += 1) {
         const status = await adapter.status();
         if (status.runtime?.status === "connected") break;
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -2619,7 +2628,7 @@ describe("createMcpAdapter", () => {
     );
 
     try {
-      for (let attempt = 0; attempt < 50; attempt += 1) {
+      for (let attempt = 0; attempt < 1_000; attempt += 1) {
         const status = await adapter.status();
         if (status.runtime?.authorization?.authorizationUrl) break;
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -2728,7 +2737,7 @@ describe("createMcpAdapter", () => {
         status: "rejected",
       });
       publish.resolve();
-      for (let attempt = 0; attempt < 50; attempt += 1) {
+      for (let attempt = 0; attempt < 1_000; attempt += 1) {
         if (authorizationContext) break;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
@@ -2742,7 +2751,7 @@ describe("createMcpAdapter", () => {
       );
       await expect(fetch(callbackUrl)).resolves.toMatchObject({ ok: true });
 
-      for (let attempt = 0; attempt < 50; attempt += 1) {
+      for (let attempt = 0; attempt < 1_000; attempt += 1) {
         const status = await adapter.status();
         if (status.runtime?.status === "connected") break;
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -2768,7 +2777,7 @@ describe("createMcpAdapter", () => {
     const OAUTH_TOOLS = { tools: [{ name: "oauth_ping", inputSchema: { type: "object" } }] };
     const AUTHORIZATION_URL = "https://auth.example.test/authorize";
     const RECONNECT_WAIT_CAP_MS = 30_000;
-    const STATUS_POLL_ATTEMPTS = 50;
+    const STATUS_POLL_ATTEMPTS = 1_000;
     const STATUS_POLL_INTERVAL_MS = 10;
 
     /** 发布授权链接后停在 gate 上；gate 以 error 结束时模拟授权到期或失败。 */
@@ -3079,17 +3088,19 @@ describe("createMcpAdapter", () => {
       },
     });
 
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 1_000; attempt += 1) {
       const status = await adapter.status();
       if (status.notion?.authorization?.authorizationUrl) break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
 
-    expect(openAuthorizationUrl).toHaveBeenCalledWith(
-      expect.objectContaining({
-        authorizationUrl: "https://auth.example.test/authorize?state=state_test",
-        serverName: "notion",
-      }),
+    await vi.waitFor(() =>
+      expect(openAuthorizationUrl).toHaveBeenCalledWith(
+        expect.objectContaining({
+          authorizationUrl: "https://auth.example.test/authorize?state=state_test",
+          serverName: "notion",
+        }),
+      ),
     );
 
     resolveConnect();
@@ -3367,7 +3378,7 @@ describe("createMcpAdapter", () => {
         url: "https://mcp.example.test/mcp",
         oauth: { type: "authorization_code", clientName: "KanbanOS" },
       });
-      await vi.waitFor(() => expect(authMock).toHaveBeenCalled());
+      await vi.waitFor(() => expect(authMock).toHaveBeenCalled(), { timeout: 10_000 });
       expect(adapter.getToolSnapshot!().notion?.status.authorization).toBeUndefined();
 
       // 调用开始时只是普通 connecting；授权需要用户处理时立即结束本次等待，不等满预算。

@@ -1,10 +1,21 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { inspectKanbanOSSkill, listKanbanOSSkills } from "../src/skills.js";
 
 describe("inspectKanbanOSSkill", () => {
+  // 全局 skill 根（~/.agents/skills 等）取自 HOME；隔离掉开发机上已装的 skill 及其诊断。
+  let home: string;
+  beforeAll(async () => {
+    home = await mkdtemp(join(tmpdir(), "kanbanos-bootstrap-skill-home-"));
+    vi.stubEnv("HOME", home);
+  });
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await rm(home, { force: true, recursive: true });
+  });
+
   it("loads one discovered skill through the configured skill adapter", async () => {
     const dir = await mkdtemp(join(tmpdir(), "kanbanos-bootstrap-skill-"));
     const skillDir = join(dir, ".kanbanos", "skills", "demo");

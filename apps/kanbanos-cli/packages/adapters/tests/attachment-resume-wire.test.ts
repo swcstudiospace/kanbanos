@@ -249,7 +249,12 @@ describe("attachment history across durable cold resume", () => {
       await f.runtime.persistUserPrompt(createMessageId("path-text"), "Inspect.", [attachment], {
         traceId: "fixture",
       });
-      expect((await f.cold()).history.toRuntimeEntries()).toEqual(f.history.toRuntimeEntries());
+      // 冷恢复按持久化行补上条目时间（仅静默提醒使用，不发给 provider）；本夹具的 live 历史没有时钟。
+      const [system, ...live] = f.history.toRuntimeEntries();
+      expect((await f.cold()).history.toRuntimeEntries()).toEqual([
+        system,
+        ...live.map((entry) => ({ ...entry, time: expect.any(Number) })),
+      ]);
     } finally {
       await f.close();
     }

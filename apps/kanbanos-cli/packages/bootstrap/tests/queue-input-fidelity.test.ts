@@ -77,7 +77,11 @@ describe("Todo151 Queue 提交事实往返", () => {
       };
       projection.applyEvent(queuedEvent(1, submitted));
       const item = queueItemSchema.parse(projection.getSnapshot().queue.items[0]);
-      expect(inputIntentMetadataFromQueueItem(item, item.text)).toEqual(submitted);
+      // 队列项里的正文已是解析后的最终文本，提升时必须标记 resolved，避免被再次解析。
+      expect(inputIntentMetadataFromQueueItem(item, item.text)).toEqual({
+        ...submitted,
+        inputSyntax: "resolved",
+      });
     },
   );
 
@@ -89,6 +93,7 @@ describe("Todo151 Queue 提交事实往返", () => {
     expect(inputIntentMetadataFromQueueItem(item, item.text)).toEqual({
       ...intent,
       text: "修改正文",
+      inputSyntax: "resolved",
     });
   });
 });

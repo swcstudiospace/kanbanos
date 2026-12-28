@@ -411,11 +411,12 @@ async function nextTask(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
-it("timeout reports failure but retains store until the actual owner drain completes", async () => {
+it("a slow owner drain only logs a diagnostic; store stays open until the drain completes", async () => {
   vi.useFakeTimers();
   const drain = deferred<void>();
   const closeStore = vi.fn();
   const closeExecution = vi.fn(async () => {});
+  const warn = vi.fn();
   const facade = createSessionFacade({
     configResult: { config: DefaultRuntimeConfig },
     runtime: {
@@ -423,24 +424,31 @@ it("timeout reports failure but retains store until the actual owner drain compl
       closeOwnedWork: () => drain.promise,
       closeBrowserSession: async () => {},
     },
-    logger: { warn: vi.fn() },
+    logger: { warn },
     ownsSessionStore: true,
     sessionStore: { close: closeStore },
     ownsExecutionPort: true,
     executionPort: { close: closeExecution },
   } as never);
   try {
-    const closing = facade.close!();
-    const failed = expect(closing).rejects.toThrow();
-    await vi.advanceTimersByTimeAsync(6001);
-    await failed;
+    let settled = false;
+    const closing = facade.close!().finally(() => {
+      settled = true;
+    });
+    // close 的结果代表真实完成：超时只记诊断，退出预算由外层进程 owner 负责。
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect(warn).toHaveBeenCalledWith(
+      "Session resources are still closing",
+      expect.objectContaining({ pendingResources: ["runtime_work"] }),
+    );
+    expect(settled).toBe(false);
     expect(closeStore).not.toHaveBeenCalled();
     expect(closeExecution).not.toHaveBeenCalled();
     drain.resolve();
-    await vi.runAllTimersAsync();
+    await closing;
+    await facade.close!();
     expect(closeStore).toHaveBeenCalledOnce();
     expect(closeExecution).toHaveBeenCalledOnce();
-    await expect(facade.close!()).rejects.toThrow();
   } finally {
     drain.resolve();
     vi.useRealTimers();

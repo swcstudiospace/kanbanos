@@ -365,7 +365,8 @@ it("runs all eight session tools in a standalone CLI process and reopens its SQL
   let exited: Promise<[number | null, NodeJS.Signals | null]> | undefined;
   const errors: unknown[] = [];
   try {
-    await writeConfig(directory, provider.baseURL);
+    // 出口钉扎只放行根本地 base 下的推理前缀路径，OpenAI 兼容端点须带 /v1。
+    await writeConfig(directory, `${provider.baseURL.replace(/\/$/, "")}/v1`);
     // 另一个进程在另一个 workspace 留下的历史：只写持久层，不由本次 CLI 托管。
     const seeded = await createSqliteSessionStore({ dbPath: database });
     try {

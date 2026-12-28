@@ -5,6 +5,7 @@ import {
   runSqliteSessionMigrationsAsync,
   type SqliteMigrationProgress,
 } from "../src/storage/session-store/migration-runner.js";
+import { SQLITE_MIGRATIONS } from "../src/storage/session-store/migrations.js";
 import { runSessionDatabaseIdentityMigration } from "@kanbanos/shared/sqlite-migrations";
 
 it.each(["source-first", "agent-first"])(
@@ -25,7 +26,9 @@ it.each(["source-first", "agent-first"])(
           .get(),
       ).toEqual(initial);
       expect(db.prepare("SELECT * FROM kanbanos_database_identity").all()).toEqual([]);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migration").get()?.n).toBe(24);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migration").get()?.n).toBe(
+        SQLITE_MIGRATIONS.length,
+      );
     } finally {
       db.close();
     }
