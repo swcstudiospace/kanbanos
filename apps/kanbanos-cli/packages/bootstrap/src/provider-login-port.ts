@@ -869,6 +869,16 @@ export function createProviderLoginPort(
     async validate(
       params: KanbanOSProviderValidateParams,
     ): Promise<KanbanOSProviderValidateResult> {
+      // 根因：字段录入类登录（Snowflake/Bedrock/Vertex/Kiro/Azure 等）没有探测路由，UI 在登录前调
+      // validate 会一律得到“无法验证”而挡住登录；这里只做字段检查，格式校验仍由 begin 完成。
+      const entry = entryById.get(params.providerId);
+      const mapping = entry === undefined ? undefined : declarativeProviderLoginFlow(entry);
+      if (
+        mapping?.ok &&
+        (mapping.flow.kind === "credential-entry" || mapping.flow.kind === "snowflake-oauth")
+      ) {
+        return validateProviderFields(params);
+      }
       return probeProviderCredentials(params, options.probeTarget, options.env);
     },
   };

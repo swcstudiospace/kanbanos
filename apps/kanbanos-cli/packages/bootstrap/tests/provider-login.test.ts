@@ -687,6 +687,15 @@ describe("provider login protocol handlers", () => {
 // 修复依据（first version, 2026-12-21）：登录成功后只有命中 Built-in 模板才会创建 Personal Provider；
 // 没有模板的可登录供应商会在登录完成后静默地不产生任何可用 provider。这里对真实生成文件和 Built-in 配置
 // 做核对，把现存缺口显式列出：新增模板后必须从名单里删除对应 id，名单才会收缩。
+const generatedRules = providerLoginRulesFileSchema.parse(
+  JSON.parse(
+    readFileSync(
+      new URL("../../../../../config/provider/omp-provider-login.generated.json", import.meta.url),
+      "utf8",
+    ),
+  ),
+);
+
 describe("provider login template coverage (generated rules vs built-in templates)", () => {
   const builtinTemplateIds = new Set(
     (
@@ -698,15 +707,6 @@ describe("provider login template coverage (generated rules vs built-in template
       ).config.providerConfigRules.templateRules as { templateId: string }[]
     ).map((template) => template.templateId),
   );
-  const generatedRules = providerLoginRulesFileSchema.parse(
-    JSON.parse(
-      readFileSync(
-        new URL("../../../../../config/provider/omp-provider-login.generated.json", import.meta.url),
-        "utf8",
-      ),
-    ),
-  );
-
   it("offers only sign-ins whose rule templates exist in the built-in config", async () => {
     const port = createProviderLoginPort({
       rules: generatedRules,
@@ -752,6 +752,19 @@ describe("provider/validate probe", () => {
       await new Promise((resolve) => server.close(resolve));
     }
     await expect(validate(baseUrl)).resolves.toEqual({ status: "invalid", reason: "network" });
+  });
+
+  it("does not probe field-entry sign-ins, which have no probe route", async () => {
+    const login = createProviderLoginPort({
+      rules: generatedRules,
+      onCredential: async () => undefined,
+    });
+    await expect(
+      login.validate({ providerId: "snowflake", fields: { account: "acme-xy12345" } }),
+    ).resolves.toEqual({ status: "configured" });
+    await expect(
+      login.validate({ providerId: "snowflake", fields: {} }),
+    ).resolves.toMatchObject({ status: "partial" });
   });
 
   it("sends a built-in template probe through the configured proxy, never a custom one", async () => {
