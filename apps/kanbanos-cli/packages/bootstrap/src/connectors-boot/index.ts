@@ -262,6 +262,17 @@ async function withDeadline<T>(promise: Promise<T>, ms: number, label: string): 
   }
 }
 
+/**
+ * 根因：单文件（SEA）产物里 __dirname 是可执行文件所在目录，向上走会采信任何人放在上层目录的锁
+ * 并执行其中的二进制；SEA 不随附 connectors/，只认可执行文件同级。
+ */
+function singleExecutableCeiling(): string | undefined {
+  const getBuiltinModule = process.getBuiltinModule as
+    | ((id: "node:sea") => { isSea(): boolean })
+    | undefined;
+  return getBuiltinModule?.("node:sea").isSea() ? dirname(process.execPath) : undefined;
+}
+
 export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBootHandle {
   const deps: ConnectorBootDeps = { ...defaultBootDeps, ...options.deps };
   const env = options.env ?? process.env;
@@ -409,7 +420,14 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
           : await withDeadline(
               resolveConnectorsRoot({
                 env,
-                moduleDir: options.moduleDir ?? dirname(fileURLToPath(import.meta.url)),
+                // 根因：随桌面内置的 kanbanos.cjs 是 CJS 产物，import.meta.url 为 undefined，
+                // fileURLToPath 直接抛错，五个内置工具全部降级为“本构建不包含”（即使设置了根目录覆盖）。
+                moduleDir:
+                  options.moduleDir ??
+                  (typeof __dirname === "string"
+                    ? __dirname
+                    : dirname(fileURLToPath(import.meta.url))),
+                ceiling: singleExecutableCeiling(),
                 pathExists: deps.pathExists,
               }),
               resolutionRemainingMs(),
