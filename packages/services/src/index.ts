@@ -150,6 +150,7 @@ export type {
 export {
   IKanbanOSAgentService,
   type KanbanOSAgentLocalRuntimeChildProcesses,
+  type KanbanOSSwarmSupervisionPort,
   KANBANOS_AGENT_RUNTIME_UNAVAILABLE_CODE,
 } from "./kanbanos-agent/kanbanosAgent.js";
 export {

@@ -1099,6 +1099,9 @@ importers:
       '@kanbanos/client':
         specifier: workspace:*
         version: link:../client
+      '@kanbanos/connectors':
+        specifier: workspace:*
+        version: link:../connectors
       '@kanbanos/e2e-report':
         specifier: workspace:*
         version: link:../e2e-report

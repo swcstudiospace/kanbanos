@@ -155,6 +155,7 @@ describe("toolkit protocol validators", () => {
       kanbanosSwarmHealthSchema.safeParse({
         status: "ok",
         port: 70_000,
+        generation: 1,
         roster: [],
         quarantined: [],
       }).success,
@@ -162,6 +163,7 @@ describe("toolkit protocol validators", () => {
     expect(
       kanbanosSwarmHealthSchema.safeParse({
         status: "port-collision",
+        generation: 1,
         roster: [],
         quarantined: [{ id: "a07", reason: "bad manifest entry" }],
       }).success,

@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   aggregateSlashCommands,
+  collectConnectorDisableAttempts,
   CONNECTOR_IDS,
+  CONNECTORS_LOCK_RELATIVE_PATH,
+  CONNECTORS_ROOT_ENV,
   ConnectorRegistry,
   createConnectorAdapter,
   DEFAULT_PRECEDENCE,
@@ -14,8 +17,10 @@ import {
   hasRetryableFailure,
   nextProbeDelayMs,
   parseConnectorLock,
+  resolveConnectorsRoot,
 } from "@kanbanos/connectors";
 import type {
+  ConnectorDisableAttempt,
   AdapterDeps,
   AggregateResult,
   ConnectorId,
@@ -24,11 +29,15 @@ import type {
   ConnectorWarning,
 } from "@kanbanos/connectors";
 import type { CustomCommandRoot, Logger, SkillRoot } from "@kanbanos/contracts";
-// 本地类型导入不可省：下方 `export ... from` 不会在本模块内创建绑定，而 ConnectorBootOptions.disabledConnectors 引用了该类型。
-import { collectConnectorDisableAttempts, type ConnectorDisableAttempt } from "./disable-attempts.js";
 
 export { ULTRATHINK_HOST_ENV_KEY, ULTRATHINK_HOST_ID, resolveUltrathinkHostEnv } from "./ultrathink-host.js";
-export { collectConnectorDisableAttempts, type ConnectorDisableAttempt } from "./disable-attempts.js";
+export {
+  collectConnectorDisableAttempts,
+  CONNECTORS_LOCK_RELATIVE_PATH,
+  CONNECTORS_ROOT_ENV,
+  resolveConnectorsRoot,
+  type ConnectorDisableAttempt,
+} from "@kanbanos/connectors";
 export { REALM_DISABLE_ENV_KEYS } from "@kanbanos/realm-client";
 
 /**
@@ -43,9 +52,6 @@ export { REALM_DISABLE_ENV_KEYS } from "@kanbanos/realm-client";
  * `createKanbanOSApp`. Refer to seams by exported symbol, not by source filename,
  * so this note cannot drift when modules move.
  */
-
-export const CONNECTORS_ROOT_ENV = "KANBANOS_CONNECTORS_ROOT";
-export const CONNECTORS_LOCK_RELATIVE_PATH = "connectors/connectors.lock.json";
 
 /**
  * Connector roots sort ahead of every root the adapters assign themselves: configured
@@ -197,68 +203,6 @@ export interface ConnectorBootHandle {
   setEnabled(id: string, enabled: boolean, source: string): void;
 }
 
-
-/**
- * The highest directory the lock walk may inspect. In a dev checkout that
- * is the filesystem root (depth-capped below). When the module lives
- * under a `node_modules` directory, the trusted tree ends at the owning
- * package's root: everything above `node_modules` is the consuming
- * workspace, and a lock planted there must never be adopted as
- * scope:"system" roots.
- */
-function trustedWalkCeiling(startDir: string): string {
-  const resolved = resolve(startDir);
-  const segments = resolved.split(sep);
-  const nodeModulesIndex = segments.lastIndexOf("node_modules");
-  if (nodeModulesIndex === -1) return resolve(sep);
-  const scoped = segments[nodeModulesIndex + 1]?.startsWith("@") ?? false;
-  const packageSegments = segments.slice(0, nodeModulesIndex + (scoped ? 3 : 2));
-  return packageSegments.join(sep) || resolve(sep);
-}
-
-async function walkUpForLock(
-  startDir: string,
-  pathExists: (path: string) => Promise<boolean>,
-): Promise<string | undefined> {
-  const ceiling = trustedWalkCeiling(startDir);
-  let current = resolve(startDir);
-  for (let depth = 0; depth < 16; depth++) {
-    if (await pathExists(join(current, CONNECTORS_LOCK_RELATIVE_PATH))) return current;
-    if (current === ceiling) return undefined;
-    const parent = dirname(current);
-    if (parent === current) return undefined;
-    current = parent;
-  }
-  return undefined;
-}
-
-/**
- * Resolves the directory that contains `connectors/connectors.lock.json`.
- * An explicit `KANBANOS_CONNECTORS_ROOT` that does not contain the lock is an error
- * (reported, never silently ignored); without an override, ONLY the CLI module's
- * own tree is walked up to the checkout root. The working directory is never
- * walked: resolved roots become scope:"system" command/skill roots, so a lock
- * planted in an untrusted workspace must not be adopted — a packaged build
- * that fails to bundle `connectors/` degrades to `unavailable` with the
- * remediation instead of trusting whatever checkout the user happens to open.
- */
-export async function resolveConnectorsRoot(input: {
-  readonly env?: NodeJS.ProcessEnv;
-  readonly moduleDir: string;
-  readonly pathExists: (path: string) => Promise<boolean>;
-}): Promise<{ readonly root?: string; readonly reason?: string }> {
-  const override = input.env?.[CONNECTORS_ROOT_ENV]?.trim();
-  if (override !== undefined && override.length > 0) {
-    const root = resolve(override);
-    if (await input.pathExists(join(root, CONNECTORS_LOCK_RELATIVE_PATH))) return { root };
-    return {
-      reason: `${CONNECTORS_ROOT_ENV}=${override} does not contain ${CONNECTORS_LOCK_RELATIVE_PATH}`,
-    };
-  }
-  const root = await walkUpForLock(input.moduleDir, input.pathExists);
-  if (root !== undefined) return { root };
-  return { reason: `no ${CONNECTORS_LOCK_RELATIVE_PATH} found above the CLI module` };
-}
 
 function isWithinDir(base: string, candidate: string): boolean {
   return candidate === base || candidate.startsWith(`${base}${sep}`);

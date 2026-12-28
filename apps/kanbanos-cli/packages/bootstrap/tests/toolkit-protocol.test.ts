@@ -48,6 +48,16 @@ describe("toolkit/snapshot", () => {
     expect(result.tools.realm.status).toEqual({ state: "disabled", source: "slash:/toolkit" });
   });
 
+  it("reports a ready Substrate with no credential as unavailable(credentials-missing)", async () => {
+    const snapshot = snapshotWith();
+    const context = {
+      toolkit: { snapshot: async () => snapshot, toggle: async () => snapshot },
+      substrate: { hasCredential: () => false },
+    } as unknown as KanbanOSProtocolAgentServerContext;
+    const result = await getToolkitSnapshot(context, {});
+    expect(result.tools.substrate.status).toEqual({ state: "unavailable", reason: "credentials-missing" });
+  });
+
   it("returns every tool as not-bundled when the connectors root could not be resolved", async () => {
     const result = await getToolkitSnapshot(contextWith({ snapshot: async () => undefined, toggle: async () => undefined }), {});
     expect(Object.values(result.tools).map((tool) => tool.status)).toEqual(

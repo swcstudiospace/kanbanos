@@ -77,6 +77,19 @@ export function formatCoreRouteContext(selection: CoreRouteSelection): string {
     .join("\n");
 }
 
+/**
+ * 会话 internalHooks 的唯一装配点。
+ * 根因：Core 路由 hook 原先只放在斜杠命令列表的 options 里（那条路径忽略 internalHooks），
+ * 从未进过任何会话 runtime。路由 hook 在这里进程内只建一次，与宿主、Substrate hook 并列。
+ */
+export function createSessionHookAssembler(
+  core: CorePromptRouterOptions,
+  builtInHooks: readonly HookRegistration[],
+): (hostHooks?: readonly HookRegistration[]) => HookRegistration[] {
+  const router = createCorePromptRouterHook(core);
+  return (hostHooks = []) => [...hostHooks, router, ...builtInHooks];
+}
+
 export function createCorePromptRouterHook(options: CorePromptRouterOptions): HookRegistration {
   const run = options.run ?? defaultRun;
   return {
