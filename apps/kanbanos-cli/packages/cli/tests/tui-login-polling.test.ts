@@ -438,7 +438,8 @@ test("TUI tells Z.AI users to sign in again after a business API 401", async (t)
 
 test(
   "TUI renders the login URL in the current session and refreshes models after authorization",
-  { timeout: 5000 },
+  // 根因：首次动态导入 opentui/React 与高亮在高负载机器上超过 5s。
+  { timeout: 60_000 },
   async (t) => {
     const f = await fixture(t);
     const runtime = await startProcessProviderRegistryRuntime(f.env, {
@@ -501,6 +502,15 @@ test(
       useThread: false,
     });
     const root = createRoot(terminal.renderer);
+    // 根因：超时后用例体停在永远不会完成的 await 上，try/finally 走不到，渲染器一直空转，
+    // 整个测试进程不退出。销毁必须挂在 t.after，超时也会执行。
+    t.after(async () => {
+      authorize();
+      await React.act(() => root.unmount());
+      terminal.renderer.destroy();
+      if (previous === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT;
+      else environment.IS_REACT_ACT_ENVIRONMENT = previous;
+    });
     let loginCompletion: ReturnType<typeof handler> | undefined;
     const seenEvents: SessionEvent[] = [];
     const options: TuiOptions = {
@@ -539,44 +549,33 @@ test(
         await terminal.renderOnce();
       });
     };
-    try {
-      await action(() =>
-        root.render(
-          React.createElement(TuiApp, {
-            options,
-            onExit() {},
-            hasCopyableSelection: () => false,
-            copySelection: async () => ({ kind: "empty" as const }),
-          }),
-        ),
-      );
-      await action(() => terminal.mockInput.typeText("/login bigmodel-coding-plan"));
-      await action(async () => {
-        terminal.mockInput.pressEnter();
-        await authorizationShown;
-      });
-      assert.equal(seenEvents.length, 1);
-      assert.equal(seenEvents[0]!.sessionId, app.sessionId);
-      assert.match(terminal.captureCharFrame(), /login\.example\.test\/authorize/);
-      assert.doesNotMatch(terminal.captureCharFrame(), /test-private-poll-token/);
-      // Waiting for the actual command completion also waits for credential and Registry barriers.
-      await action(async () => {
-        authorize();
-        await loginCompletion;
-      });
-      await action(() => terminal.mockInput.typeText("/model"));
-      assert.match(terminal.captureCharFrame(), /GLM-/);
-      assert.doesNotMatch(terminal.captureCharFrame(), /No available models/);
-    } finally {
-      await action(async () => {
-        authorize();
-        await loginCompletion;
-      });
-      await React.act(() => root.unmount());
-      terminal.renderer.destroy();
-      if (previous === undefined) delete environment.IS_REACT_ACT_ENVIRONMENT;
-      else environment.IS_REACT_ACT_ENVIRONMENT = previous;
-    }
+    await action(() =>
+      root.render(
+        React.createElement(TuiApp, {
+          options,
+          onExit() {},
+          hasCopyableSelection: () => false,
+          copySelection: async () => ({ kind: "empty" as const }),
+        }),
+      ),
+    );
+    await action(() => terminal.mockInput.typeText("/login bigmodel-coding-plan"));
+    await action(async () => {
+      terminal.mockInput.pressEnter();
+      await authorizationShown;
+    });
+    assert.equal(seenEvents.length, 1);
+    assert.equal(seenEvents[0]!.sessionId, app.sessionId);
+    assert.match(terminal.captureCharFrame(), /login\.example\.test\/authorize/);
+    assert.doesNotMatch(terminal.captureCharFrame(), /test-private-poll-token/);
+    // Waiting for the actual command completion also waits for credential and Registry barriers.
+    await action(async () => {
+      authorize();
+      await loginCompletion;
+    });
+    await action(() => terminal.mockInput.typeText("/model"));
+    assert.match(terminal.captureCharFrame(), /GLM-/);
+    assert.doesNotMatch(terminal.captureCharFrame(), /No available models/);
   },
 );
 

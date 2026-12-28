@@ -845,6 +845,12 @@ export async function executeTurnCommand(
         if (!loopModel) {
           throw new Error("Turn model was not created before execution");
         }
+        // 排在所有可能让本轮放弃的关口之后、输入落库之后：记为已应用的 steering 一定进历史，
+        // 冷恢复也归入本轮。
+        if (!options?.skipUserPromptSubmitHooks) {
+          await this.applyTurnSteering(turnTraceContext, turnAbortSignal);
+          throwIfTurnAborted(turnAbortSignal);
+        }
         startProjectMemoryRecallPrefetch(
           this,
           {

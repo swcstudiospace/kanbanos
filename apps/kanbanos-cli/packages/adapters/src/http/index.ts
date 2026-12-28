@@ -15,7 +15,7 @@ import {
   type HttpClientRunOptions,
 } from "@kanbanos/contracts";
 import {
-  loadTlsCaCertificates,
+  loadTlsCaBundle,
   resolveProxyForRequest,
   resolveWebFetchProxyForRequest,
 } from "../network/http-config.js";
@@ -44,7 +44,7 @@ export interface NodeHttpClientAdapterOptions {
 }
 
 export class NodeHttpClientAdapter implements HttpClientPort {
-  private tlsCaCertificates: Buffer | undefined;
+  private tlsCaCertificates: (string | Buffer)[] | undefined;
   private tlsCaLoaded = false;
 
   constructor(private readonly options: NodeHttpClientAdapterOptions = {}) {}
@@ -129,9 +129,9 @@ export class NodeHttpClientAdapter implements HttpClientPort {
     }
   }
 
-  private resolveTlsCaCertificates(): Buffer | undefined {
+  private resolveTlsCaCertificates(): (string | Buffer)[] | undefined {
     if (!this.tlsCaLoaded) {
-      this.tlsCaCertificates = loadTlsCaCertificates({
+      this.tlsCaCertificates = loadTlsCaBundle({
         caCertFile: this.options.caCertFile,
         env: this.options.env,
       });
@@ -161,7 +161,7 @@ function fetchHttpResponse(
   request: HttpClientRequest,
   signal: AbortSignal,
   proxyUrl: string | undefined,
-  tlsCaCertificates: Buffer | undefined,
+  tlsCaCertificates: (string | Buffer)[] | undefined,
   publicDnsLookup: DnsLookup | undefined,
 ): Promise<ResponseLike & { statusText: string; url?: string }> {
   const useCustomTlsAgent = url.protocol === "https:" && tlsCaCertificates !== undefined;
@@ -242,7 +242,7 @@ function normalizeUrl(value: string): URL {
 function createRequestAgent(
   url: URL,
   proxyUrl: string | undefined,
-  tlsCaCertificates: Buffer | undefined,
+  tlsCaCertificates: (string | Buffer)[] | undefined,
   signal: AbortSignal,
 ): http.Agent | undefined {
   if (proxyUrl) {
@@ -275,7 +275,7 @@ function assertPublicEgressProxyBoundary(url: URL, proxyUrl: string | undefined)
 
 function buildEgressInfo(
   proxy: ReturnType<typeof resolveProxyForRequest>,
-  tlsCaCertificates: Buffer | undefined,
+  tlsCaCertificates: (string | Buffer)[] | undefined,
 ): HttpClientEgressInfo {
   return {
     customCa: tlsCaCertificates !== undefined,

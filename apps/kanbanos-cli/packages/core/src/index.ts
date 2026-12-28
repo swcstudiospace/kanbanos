@@ -185,6 +185,7 @@ export type {
   ActiveTurnInfo,
   AgentRuntimeConfig,
   AgentRuntimeDeps,
+  TurnSteeringPort,
   ConversationRewindResult,
   EditPendingInputOptions,
   EditPendingInputResult,

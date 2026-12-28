@@ -90,6 +90,7 @@ interface TranscriptFootprint {
   goalVerificationCount: number;
   modelChangeCount: number;
   worktreeCreatedCount: number;
+  steeringAppliedCount: number;
 }
 
 interface ParsedSubagentOutput {
@@ -693,6 +694,8 @@ export const TRANSCRIPT_DERIVED_EVENT_TYPES = new Set<string>([
   SessionEventType.SessionCreated,
   // 受管 worktree 创建结果：权威事实是 transcript 中的 worktree_creation timeline part。
   SessionEventType.WorktreeCreated,
+  // 已应用的 steering：权威事实是 transcript 中的 steering_applied timeline part。
+  SessionEventType.SteeringApplied,
   SessionEventType.TurnStarted,
   SessionEventType.ModelSelected,
   SessionEventType.ModelStreaming,
@@ -735,6 +738,15 @@ function worktreeCreationOfMessage(
     if (part.type === "timeline" && part.timelineType === "worktree_creation") {
       return part.worktreeCreation;
     }
+  }
+  return undefined;
+}
+
+/** 本轮应用的 steering（specs/phoenix-supervision.md §Steering 规则 4）。 */
+function steeringAppliedOfMessage(message: MessageWithParts) {
+  if (getConversationMessageProjectionPolicy(message) !== "timelineOnly") return undefined;
+  for (const part of message.parts) {
+    if (part.type === "timeline" && part.timelineType === "steering_applied") return part.steering;
   }
   return undefined;
 }
@@ -1560,6 +1572,12 @@ function collectTurnOutput(options: {
       index += 1;
       continue;
     }
+    const innerSteering = steeringAppliedOfMessage(message);
+    if (innerSteering) {
+      push(SessionEventType.SteeringApplied, { ...innerSteering }, turnId);
+      index += 1;
+      continue;
+    }
     const innerWorktreeCreation = worktreeCreationOfMessage(message);
     if (innerWorktreeCreation) {
       push(SessionEventType.WorktreeCreated, { ...innerWorktreeCreation }, turnId);
@@ -1898,6 +1916,12 @@ export function synthesizeEventsFromMessages(
       index += 1;
       continue;
     }
+    const steering = steeringAppliedOfMessage(message);
+    if (steering) {
+      push(SessionEventType.SteeringApplied, { ...steering });
+      index += 1;
+      continue;
+    }
     const worktreeCreation = worktreeCreationOfMessage(message);
     if (worktreeCreation) {
       // 新建 worktree 会话：首轮之前的宿主消息；投影暂存到首个 TurnStarted 落在轮顶。
@@ -2158,6 +2182,7 @@ function transcriptFootprint(
     goalVerificationCount: 0,
     modelChangeCount: 0,
     worktreeCreatedCount: 0,
+    steeringAppliedCount: 0,
   };
   // 只在开轮时消耗选型；guide 等内联消息不另开一轮。
   let lastModelKey: string | null = null;
@@ -2221,6 +2246,10 @@ function transcriptFootprint(
         footprint.worktreeCreatedCount += 1;
         continue;
       }
+      if (part.type === "timeline" && part.timelineType === "steering_applied") {
+        footprint.steeringAppliedCount += 1;
+        continue;
+      }
       const compact =
         part.type === "timeline"
           ? compactPayloadFromTimelinePart(part)
@@ -2275,6 +2304,9 @@ function projectionFootprint(
     worktreeCreatedCount: rows.filter(
       (row) => row.kind === "timelineMarker" && row.marker.type === "worktreeCreated",
     ).length,
+    steeringAppliedCount: rows.filter(
+      (row) => row.kind === "timelineMarker" && row.marker.type === "steeringApplied",
+    ).length,
   };
 }
 
@@ -2297,6 +2329,7 @@ function footprintCovered(expected: TranscriptFootprint, actual: TranscriptFootp
     actual.goalVerificationCount >= expected.goalVerificationCount &&
     actual.modelChangeCount >= expected.modelChangeCount &&
     actual.worktreeCreatedCount >= expected.worktreeCreatedCount &&
+    actual.steeringAppliedCount >= expected.steeringAppliedCount &&
     valuesCover(expected.assistantTexts, actual.assistantTexts) &&
     valuesCover(expected.reasoningTexts, actual.reasoningTexts) &&
     valuesCover(expected.toolCallIds, actual.toolCallIds)

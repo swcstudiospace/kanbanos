@@ -25,8 +25,6 @@ import {
   kanbanosSubstrateAttachStatusResultSchema,
   kanbanosSteeringPauseParamsSchema,
   kanbanosSteeringPauseResultSchema,
-  kanbanosSteeringReceiveResultSchema,
-  kanbanosSteeringRequestSchema,
   kanbanosSubstrateSessionBindingParamsSchema,
   kanbanosSubstrateSessionBindingResultSchema,
 } from "./toolkit.js";
@@ -4565,7 +4563,9 @@ export const kanbanosProtocolMethods = {
   toolkitToggle: "toolkit/toggle",
   substrateAttachStatus: "substrate/attachStatus",
   substrateSteeringPause: "substrate/steeringPause",
-  substrateSteering: "substrate/steering",
+  // CLI → Host：轮次边界向 Main 取已验证的 steering；时间线写入失败时释放。
+  substrateSteeringDrain: "substrate/steeringDrain",
+  substrateSteeringRelease: "substrate/steeringRelease",
   // Host → CLI：下发/撤销会话的 Substrate 代理绑定（specs/phoenix-supervision.md §7）。
   substrateSessionBinding: "substrate/sessionBinding",
   // Provider 登录会话（首次启动引导与设置共用；规格 specs/provider-onboarding.md）。
@@ -4745,10 +4745,6 @@ export const kanbanosProtocolSessionMethodContracts = {
   [kanbanosProtocolMethods.substrateSteeringPause]: {
     params: kanbanosSteeringPauseParamsSchema,
     result: kanbanosSteeringPauseResultSchema,
-  },
-  [kanbanosProtocolMethods.substrateSteering]: {
-    params: kanbanosSteeringRequestSchema,
-    result: kanbanosSteeringReceiveResultSchema,
   },
   [kanbanosProtocolMethods.substrateSessionBinding]: {
     params: kanbanosSubstrateSessionBindingParamsSchema,

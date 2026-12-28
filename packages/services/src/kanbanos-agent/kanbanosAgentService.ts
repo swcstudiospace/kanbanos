@@ -7,6 +7,7 @@ import {
 } from "@kanbanos/shared/kanbanos-protocol-v4";
 import { sessionLifecycleSnapshotSchema, type SessionLifecycleSnapshot } from "@kanbanos/shared";
 import { credentialCipherRequestSchema } from "@kanbanos/shared";
+import type { KanbanOSProtocolRequest } from "@kanbanos/shared";
 import {
   executeCredentialCipherRequest,
   type CredentialCipher,
@@ -124,7 +125,9 @@ import {
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleResultSchema,
   kanbanosSteeringPauseResultSchema,
-  kanbanosSteeringReceiveResultSchema,
+  kanbanosSteeringRequestSchema,
+  kanbanosSteeringDrainParamsSchema,
+  kanbanosSteeringReleaseParamsSchema,
   kanbanosSubstrateAttachStatusResultSchema,
   kanbanosSubstrateSessionBindingResultSchema,
   kanbanosSubstrateSessionLifecycleSchema,
@@ -1442,6 +1445,35 @@ function assertNoHostOnlyWorktreeFields(envelope: CommandEnvelope): void {
       ? payload.cwd !== undefined || payload.worktreeCreation !== undefined
       : envelope.type === "forkAssistant" && payload.targetCwd !== undefined;
   if (forbidden) throw new Error("worktree.host-only-field");
+}
+
+/** `substrate/steeringDrain` 与 `substrate/steeringRelease`：CLI 进程的轮次边界请求。 */
+async function handleSubstrateSteeringRequest(
+  client: KanbanOSProtocolClient,
+  request: KanbanOSProtocolRequest,
+  port: KanbanOSSubstrateAttachPort | undefined,
+): Promise<void> {
+  const pid = client.substrateClientPid;
+  const drain = request.method === kanbanosProtocolMethods.substrateSteeringDrain;
+  const parsed = drain
+    ? kanbanosSteeringDrainParamsSchema.safeParse(request.params)
+    : kanbanosSteeringReleaseParamsSchema.safeParse(request.params);
+  if (!port || pid === undefined || !parsed.success) {
+    await client.respondError(request.id, {
+      code: -32602,
+      message: "Substrate steering is unavailable",
+    });
+    return;
+  }
+  if ("visible" in parsed.data) {
+    const { sessionId, visible, deadlineMs } = parsed.data;
+    await client.respond(request.id, {
+      applications: await port.drainSteering(sessionId, pid, visible, deadlineMs),
+    });
+    return;
+  }
+  port.releaseSteering(parsed.data.sessionId, pid, parsed.data.requestIds);
+  await client.respond(request.id, {});
 }
 
 export function createKanbanOSAgentService(
@@ -3099,6 +3131,16 @@ export function createKanbanOSAgentService(
         }
       }),
       client.onRequest((request) => {
+        // Main 持有 steering 队列；按发起请求的 CLI 进程与会话核对归属，不走工作区路由。
+        if (
+          request.method === kanbanosProtocolMethods.substrateSteeringDrain ||
+          request.method === kanbanosProtocolMethods.substrateSteeringRelease
+        ) {
+          void handleSubstrateSteeringRequest(client, request, options?.substrateAttach).catch(
+            () => {},
+          );
+          return;
+        }
         if (request.method === kanbanosProtocolMethods.interactionRequestCredentialCipher) {
           const parsed = credentialCipherRequestSchema.safeParse(request.params);
           if (!parsed.success || !options?.credentialCipherProvider) {
@@ -4995,16 +5037,37 @@ export function createKanbanOSAgentService(
     },
 
     async receiveSubstrateSteering(params) {
-      const client = await getPluginManagementClient();
-      await enqueueToolkitPreferenceSync(
-        client,
-        latestAppRuntimePreferences?.toolkitDisabledTools ?? [],
-      );
-      return client.request(
-        kanbanosProtocolMethods.substrateSteering,
-        params,
-        kanbanosSteeringReceiveResultSchema,
-      );
+      if (!options?.substrateAttach) {
+        throw new Error("Substrate steering is not available in this assembly");
+      }
+      // 根因：Main 对整条 Host 消息校验失败时静默丢弃，非法请求要等桥接超时且没有丢弃记录。
+      const request = kanbanosSteeringRequestSchema.safeParse(params);
+      if (!request.success) {
+        logger.warn("[substrate] steering dropped: invalid-content (schema)");
+        const requestId = typeof params.requestId === "string" ? params.requestId.trim() : "";
+        return {
+          status: "dropped",
+          requestId: requestId.slice(0, 128) || "invalid-request",
+          reason: "invalid-content",
+        };
+      }
+      return options.substrateAttach.receiveSteering(request.data);
+    },
+
+    async listSubstrateSteeringSessions() {
+      return { sessions: (await options?.substrateAttach?.status()) ?? [] };
+    },
+
+    async getSubstrateSteeringSenders({ sessionId }) {
+      if (!options?.substrateAttach) return { senders: [] };
+      return { senders: await options.substrateAttach.steeringSenders(sessionId) };
+    },
+
+    async setSubstrateTrustedSteeringSender(params) {
+      if (!options?.substrateAttach) {
+        throw new Error("Substrate steering is not available in this assembly");
+      }
+      await options.substrateAttach.setTrustedSteeringSender(params);
     },
 
     async getWorkspaceRuntimeIdentity(params: KanbanOSAgentWorkspaceTarget) {

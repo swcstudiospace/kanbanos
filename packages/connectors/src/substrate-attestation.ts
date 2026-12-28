@@ -48,12 +48,13 @@ function isEd25519PublicKey(key: KeyObject): boolean {
   } catch { return false; }
 }
 
-/** F-2/F-4: the normative pin channel is named ..._FINGERPRINT, so a bare
+/** Also parses a fabric Agent's steering key.
+ * F-2/F-4: the normative pin channel is named ..._FINGERPRINT, so a bare
  * 64-hex value is the raw 32-byte key ONLY, and a `sha256:<64-hex>` hash pin binds the
  * key the responder presents (its SHA-256 must equal the pin) before
  * that key's signature is trusted — trust never derives from an
  * unpinned presented key. `raw:`/`spki:`/PEM carry key material directly. */
-function presentedKeyFromHeader(material: string): KeyObject | null {
+export function parseEd25519PublicKey(material: string): KeyObject | null {
   const m = material.trim(); if (m === "") return null;
   try {
     if (m.includes("BEGIN")) { const k = createPublicKey(m); return isEd25519PublicKey(k) ? k : null; }
@@ -114,11 +115,11 @@ export function verifyAttestation(headers: IncomingMessage["headers"], nonce: st
   // dual interpretation would accept a key under an unintended meaning.
   const hashPin = /^(?:sha256:)?([0-9a-fA-F]{64})$/i.exec(fpTrim)?.[1]; // bare 64-hex fingerprint is a SHA-256 hash pin, as is the sha256:-prefixed form
   if (hashPin !== undefined) {
-    const presented = presentedKeyFromHeader(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
+    const presented = parseEd25519PublicKey(headerValue(headers, SUBSTRATE_PUBLIC_KEY_HEADER));
     if (presented !== null) {
       try {
         // F-4: a `sha256:` pin binds the presented key in ANY form
-        // presentedKeyFromHeader accepts (raw 32-byte, PEM, prefixed, or
+        // parseEd25519PublicKey accepts (raw 32-byte, PEM, prefixed, or
         // SPKI): normalize to the key, then accept iff the SHA-256 of its
         // SPKI DER (or of its raw 32 bytes) equals the pin — digest
         // compared in constant time. A canonical-encoding-only gate here

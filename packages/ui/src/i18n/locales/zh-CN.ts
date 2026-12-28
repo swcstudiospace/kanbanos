@@ -4222,6 +4222,17 @@ const zhCN: Record<string, string> = {
   "chat.substrate.paused": "{state} · 已暂停",
   "chat.substrate.pauseLabel": "暂停实时引导（{state}）",
   "chat.substrate.pauseError": "无法更改实时引导状态，请重试。",
+  "chat.steering.applied": "已应用来自 {agent} 的引导",
+  "settings.substrate.senders.title": "可信引导发送方",
+  "settings.substrate.senders.description":
+    "只有你打开的 Agent 可以引导对应会话。会话结束后选择会清除。",
+  "settings.substrate.senders.none": "当前没有接入 Substrate 的会话。",
+  "settings.substrate.senders.empty": "没有登记其他 Agent。",
+  "settings.substrate.senders.session": "会话 {session}",
+  "settings.substrate.senders.refresh": "刷新",
+  "settings.substrate.senders.loadError": "无法读取 Agent 登记表。",
+  "settings.substrate.senders.saveError": "无法更新可信发送方，请重试。",
+  "settings.substrate.senders.unknown": "该 Agent 已不在登记表中。",
   "settings.askUserQuestionAutoResolution": "提问自动继续",
   "settings.askUserQuestionAutoResolutionDescription":
     "开启后，Agent 提问 5 分钟未回答会自动继续；关闭后，当前和后续提问会一直等待你的回答。",

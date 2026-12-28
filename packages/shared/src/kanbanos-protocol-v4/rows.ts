@@ -395,6 +395,13 @@ export const timelineMarkerPayloadSchema = z.union([
     toModel: z.string(),
     toThought: z.string(),
   }),
+  // 另一 Agent 的 steering 在本轮被应用；fromAgentId 是 Main 验证过的身份，message 原样展示。
+  z.object({
+    type: z.literal("steeringApplied"),
+    requestId: z.string(),
+    fromAgentId: z.string(),
+    message: z.string(),
+  }),
   // 受管 worktree 的创建结果，出现在 worktree 任务第一轮（docs/git/worktree.md §6.6.4）。
   z.object({
     type: z.literal("worktreeCreated"),

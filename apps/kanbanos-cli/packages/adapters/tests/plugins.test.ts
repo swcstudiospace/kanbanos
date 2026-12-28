@@ -1458,9 +1458,8 @@ describe("NodePluginAdapter", () => {
 
       const known = await ensureDefaultPluginMarketplaces(storageRoot);
 
-      // 默认市场现在有两个：claude-plugins-official（已有记录不被覆盖）+ 唯一 KanbanOS
-      // 官方市场 kanbanos-plugins-official（缺失时补种）。
-      expect(known).toHaveLength(2);
+      // 唯一的默认市场是 claude-plugins-official：厂商 CDN 移除后 KanbanOS 官方市场不再带默认远端源。
+      expect(known).toHaveLength(1);
       const claude = known.find((record) => record.id === "claude-plugins-official");
       expect(claude).toMatchObject({
         description: "Custom Claude mirror",
@@ -1476,11 +1475,11 @@ describe("NodePluginAdapter", () => {
             description: "Custom Claude mirror",
             pluginCount: 123,
           },
-          {
-            id: "kanbanos-plugins-official",
-          },
         ],
       });
+      expect(await ensureDefaultPluginMarketplaces(join(dir, "fresh"))).toMatchObject([
+        { id: "claude-plugins-official", source: { source: "github" } },
+      ]);
     } finally {
       await rm(dir, { force: true, recursive: true });
     }

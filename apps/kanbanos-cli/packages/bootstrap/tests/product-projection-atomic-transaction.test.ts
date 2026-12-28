@@ -866,7 +866,8 @@ describe("Activity 完整历史事务", () => {
       );
       for (const event of log.events.slice(1)) publisher.ingest(event);
       const subscriber = publisher.subscribe({ connectionId: "live", deliveryProfile });
-      expect(projection.getSnapshot().completedActivityCount).toBe(4);
+      // 计数只含当前批次：首个新子代理推进头像边界，三个种子成功项归入历史。
+      expect(projection.getSnapshot().completedActivityCount).toBe(1);
       log.push(SessionEventType.RewindTriggered, {
         targetMessageId: "new-user",
         scope: "conversation",
@@ -894,12 +895,12 @@ describe("Activity 完整历史事务", () => {
       expect(frame.payload.deltas).toContainEqual(
         expect.objectContaining({
           op: "state.updated",
-          patch: expect.objectContaining({ completedActivityCount: 2 }),
+          patch: expect.objectContaining({ completedActivityCount: 0 }),
         }),
       );
       const reconnect = publisher.subscribe({ connectionId: "reconnect", deliveryProfile }).frame;
       if (reconnect?.payload.kind !== "snapshot") throw new Error("expected snapshot");
-      expect(reconnect.payload.snapshot.completedActivityCount).toBe(2);
+      expect(reconnect.payload.snapshot.completedActivityCount).toBe(0);
       const cold = new ProductProjection("session-1", "cold");
       cold.seedSubagents({
         revision: 1,
@@ -914,9 +915,9 @@ describe("Activity 完整历史事务", () => {
         })),
         parentMessageIdsByChildId: { "old-seed": ["old-message"], "shared-seed": ["old-message"] },
       });
-      expect(projection.getSnapshot().completedActivityCount).toBe(
-        cold.getSnapshot().completedActivityCount,
-      );
+      // 冷种子没有批次边界，两个保留项都计数；live 仍持有边界，它们属于历史批次。
+      expect(cold.getSnapshot().completedActivityCount).toBe(2);
+      expect(projection.getSnapshot().completedActivityCount).toBe(0);
       log.push(SessionEventType.RewindTriggered, {
         targetMessageId: "old-user",
         scope: "conversation",

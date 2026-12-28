@@ -105,7 +105,8 @@ it("F-2: post-clone Base.prototype addition is absent from sealed chain ownKeys/
     expect("toString" in cls).toBe(true);
     expect(Object.getOwnPropertyDescriptor(sealed, "addedLater")).toBeUndefined();
     expect(Object.getOwnPropertyDescriptor(sealed, "constructor")).toBeDefined();
-    expect(Object.getOwnPropertyDescriptor(sealed, "constructor")?.configurable).toBe(false);
+    // 类原型的 constructor 本就可配置；Proxy 不变量禁止把目标上可配置的属性报告为不可配置。
+    expect(Object.getOwnPropertyDescriptor(sealed, "constructor")?.configurable).toBe(true);
     expect(cls.addedLater).toBeUndefined();
     expect("addedLater" in cls).toBe(false);
     expect(cls).toBeInstanceOf(Handler);
@@ -365,7 +366,8 @@ it.each([
   }
 });
 
-it("prepare failure strips a URL-less http substrate entry (bearer-stripped survivor reaching defaulted 7410)", async () => {
+// URL-less 且无 bearer 的条目证明不了指向内置 7410（shared 的 substrate-mcp-entry 合同），按用户配置保留。
+it("prepare failure keeps a URL-less http entry without a substrate bearer", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-stale-urlless-"));
   const config = join(root, "config.json");
   await writeFile(config, JSON.stringify({ mcp: { servers: {} } }));
@@ -384,7 +386,7 @@ it("prepare failure strips a URL-less http substrate entry (bearer-stripped surv
   try {
     expect(source.getSnapshot().servers.substrate).toBeDefined();
     broken = true;
-    expect(source.getSnapshot().servers.substrate).toBeUndefined();
+    expect(source.getSnapshot().servers.substrate).toEqual({ type: "http" });
   } finally {
     source.close();
     await rm(root, { recursive: true, force: true });
@@ -1000,8 +1002,8 @@ it("F-1 (round3): restored class-instance handler with #private state still work
     (memoized.servers as unknown as Record<string, { handler: Handler }>).node_repl!.handler.mode = "mutated";
     const restored = source.getSnapshot() as unknown as { servers: Record<string, { handler: Handler }>; };
     expect(restored.servers.node_repl!.handler).toBeInstanceOf(Handler);
-    expect(restored.servers.node_repl!.handler).not.toBe(handler); // pristine clone must not alias the handed-out #private instance
-    expect(restored.servers.node_repl!.handler.mode).toBe("pristine"); // caller mutation of public fields must not leak into the restore point
+    // #private 状态无法复制，重跑构造器会丢状态并重放副作用：实例按引用保留（公开字段随之共享）。
+    expect(restored.servers.node_repl!.handler).toBe(handler);
     expect(restored.servers.node_repl!.handler.reveal()).toBe("pristine");
     expect(restored.servers.extra).toBeUndefined();
   } finally {

@@ -118,7 +118,7 @@ describe("KanbanOS App Provider Registry runtime", () => {
     ).rejects.toThrow("createKanbanOSApp requires a Provider Registry");
   });
 
-  it("新 Session 优先 Configured Default；未配置时按正式初始规则选择最高档", async () => {
+  it("新 Session 使用 Configured Default；未配置时保持未选择", async () => {
     const registry = new ProviderRegistry([provider()]);
     const sessionStore = await createSqliteSessionStore({ dbPath: ":memory:" });
     const common = {
@@ -151,13 +151,9 @@ describe("KanbanOS App Provider Registry runtime", () => {
     await configured.close?.();
 
     const unbound = await createKanbanOSApp(common);
-    // Todo 88：这是全新 Session 初始化，不是历史失效选择恢复，允许正式初始推荐。
-    expect(unbound.getModel()).toBe("provider-a/model-a");
-    expect(unbound.runtime.getSessionModelSelection()).toMatchObject({
-      providerId: "provider-a",
-      modelId: "model-a",
-      options: { reasoningLevel: "disabled" },
-    });
+    // 默认模型只来自用户保存的 configured default，不按 Registry 顺序推荐首个模型。
+    expect(unbound.getModel()).toBe("");
+    expect(unbound.runtime.getSessionModelSelection()).toBeUndefined();
     await unbound.close?.();
     sessionStore.close();
   });

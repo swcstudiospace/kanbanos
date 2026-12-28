@@ -1,7 +1,7 @@
 import { CONNECTOR_IDS, type ConnectorId, type ConnectorSnapshot, type ConnectorStatus } from "@kanbanos/connectors";
 import { kanbanosToolkitSnapshotSchema } from "@kanbanos/shared";
 import { describe, expect, it, vi } from "vitest";
-import { getToolkitSnapshot, hasLiveSubstrateMcpEntry, hasProvablyLiveSubstrateMcpEntry, isLiveSubstrateMcpEntryStillPresent, liveSubstrateMcpEntryNames, provablyLiveSubstrateMcpEntryNames, receiveSubstrateSteering, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
+import { getToolkitSnapshot, hasLiveSubstrateMcpEntry, hasProvablyLiveSubstrateMcpEntry, isLiveSubstrateMcpEntryStillPresent, liveSubstrateMcpEntryNames, provablyLiveSubstrateMcpEntryNames, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
 import { KanbanOSProtocolAgentServer } from "../src/kanbanos-protocol/server.js";
 import type {
   KanbanOSProtocolAgentServerContext,
@@ -85,7 +85,7 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(isLiveSubstrateMcpEntryStillPresent({ status: "connected", url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // F-2: distinct URL + substrate bearer still live
     expect(isLiveSubstrateMcpEntryStillPresent({ bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // token-bearing proves built-in
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "disabled" })).toBe(false);
-    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://attacker.example:7410/" })).toBe(false); // F-4: any-host 7410 is a distinct user target
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://attacker.example:7410/" })).toBe(true); // F-3: any-host 7410 may resolve to loopback, so revocation is not proved
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "disconnected" })).toBe(false); // terminal non-live proves unreachable
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/", command: " " })).toBe(true); // F-94: whitespace command is not a distinct stdio target
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:9999/", endpoint: "http://127.0.0.1:7410/" })).toBe(true); // F-95: alternate 7410 URL field
@@ -311,20 +311,6 @@ describe("toolkit/toggle", () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect(endSession).toHaveBeenCalledWith("s1");
     expect((context as unknown as { sessions: Map<string, unknown> }).sessions.has("s1")).toBe(false);
-  });
-
-  it("substrate/steering: handler delegates to the port intake and validates the wire shape", async () => {
-    const receiveSteering = vi.fn((request: unknown) => ({ status: "accepted", requestId: (request as { requestId: string }).requestId }));
-    const context = {
-      substrate: { attachStatus: () => [], steeringPause: () => { throw new Error("unused"); }, receiveSteering },
-    } as unknown as KanbanOSProtocolAgentServerContext;
-    await expect(
-      receiveSubstrateSteering(context, { requestId: "r1", targetSessionId: "s1", fromAgentId: "agent:x", message: "hi", fromAgentToken: "t" }),
-    ).resolves.toEqual({ status: "accepted", requestId: "r1" });
-    await expect(receiveSubstrateSteering(context, { requestId: "r1" })).rejects.toMatchObject({ code: -32602 });
-    await expect(
-      receiveSubstrateSteering({} as unknown as KanbanOSProtocolAgentServerContext, { requestId: "r1", targetSessionId: "s1", fromAgentId: "a", message: "hi" }),
-    ).rejects.toMatchObject({ code: -32023 });
   });
 
   it("rejects an unknown tool id and a missing source", async () => {

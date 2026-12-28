@@ -24,17 +24,20 @@ describe("runtime Memory Extraction drain", () => {
 
   it("preserves the default bounded drain used by session close", async () => {
     vi.useFakeTimers();
-    let finished = false;
-    const draining = AgentRuntime.prototype.drainMemoryExtractions
-      .call({ memoryExtractionScheduler: { drain: () => new Promise<void>(() => {}) } } as never)
-      .then(() => {
-        finished = true;
-      });
+    let settled = false;
+    // 到期必须如实失败，不能向 session 生命周期谎报提取已经收尾。
+    const rejection = expect(
+      AgentRuntime.prototype.drainMemoryExtractions
+        .call({ memoryExtractionScheduler: { drain: () => new Promise<void>(() => {}) } } as never)
+        .finally(() => {
+          settled = true;
+        }),
+    ).rejects.toThrow("Memory extraction drain timed out");
     await vi.advanceTimersByTimeAsync(59_999);
-    expect(finished).toBe(false);
+    expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    await draining;
-    expect(finished).toBe(true);
+    await rejection;
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("returns immediately when there is no scheduled work", async () => {

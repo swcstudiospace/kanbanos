@@ -88,7 +88,14 @@ describe("DB109 会话库正式数据迁移", () => {
     const ledger = db.prepare("SELECT * FROM schema_migration ORDER BY id").all();
     entry({ providerId: legacyProvider, modelId: "GLM-5.3" });
     store = await createSqliteSessionStore({ dbPath: path });
-    expect(unrelated.map((table) => db.prepare(`SELECT * FROM ${table}`).all())).toEqual(before);
+    // 0028 只给 session_target 追加可空的 pause_reason；既有列必须原样保留。
+    expect(unrelated.map((table) => db.prepare(`SELECT * FROM ${table}`).all())).toEqual(
+      before.map((rows, index) =>
+        unrelated[index] === "session_target"
+          ? rows.map((row) => ({ ...row, pause_reason: null }))
+          : rows,
+      ),
+    );
     expect(
       db.prepare("SELECT * FROM schema_migration WHERE id<? ORDER BY id").all(migrationId),
     ).toEqual(ledger);
@@ -187,6 +194,7 @@ describe("DB109 会话库正式数据迁移", () => {
       ...sessionBefore,
       time_deleted: null,
       last_outcome: null,
+      owner_project_path: null,
     });
     const history = await store.messages({ sessionID });
     expect(history[0]?.info).not.toHaveProperty("model");

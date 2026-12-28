@@ -1,7 +1,18 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateText } from "ai";
 import { AiSdkModelExecution } from "../src/model/model-execution.js";
 import type { ModelRequestSecurityState } from "../src/model/request-security.js";
+
+// 出口校验在注入的 transport 之前做公网 DNS 解析；打上全局 fetch 桩后，tests/setup/stubbed-fetch.ts
+// 返回固定公网地址，用例不再依赖真实 DNS。任何绕过注入端口的请求都会直接失败。
+beforeEach(() => {
+  vi.stubGlobal("fetch", async () => {
+    throw new Error("unexpected network request");
+  });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("model request security boundary", () => {
   it("creates one execution scope and passes final model requests through the injected port", async () => {

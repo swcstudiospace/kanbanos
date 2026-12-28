@@ -50,8 +50,11 @@ const FAULT_RETRY_OPTIONS: AiSdkModelRetryOptions = {
   maxDelayMs: 50,
 };
 
-/** hang 判决靠它变成一次 stream_idle_timeout 重试。注意：每次重试 +30s（stream-idle-timeout.ts 的增量）。 */
-const FAULT_STREAM_IDLE_TIMEOUT_MS = 300;
+/**
+ * hang 判决靠它变成一次 stream_idle_timeout 重试。注意：每次重试 +30s（stream-idle-timeout.ts 的增量）。
+ * 不能压到几百毫秒：满载机器上健康流的帧间隔就会超过它，凭空多出重试请求。
+ */
+const FAULT_STREAM_IDLE_TIMEOUT_MS = 5_000;
 
 export interface FaultProviderModelOptions {
   baseURL: string;
@@ -97,7 +100,9 @@ function createFaultProviderRegistry(options: {
     config: createApiKeyProviderConfig({
       apiFormat: options.apiFormat,
       apiKey: "fault-test-key",
-      baseURL: options.baseURL,
+      // 根路径的本地基址只放行 /v1 等推理前缀（出口固定），openai 兼容链路不会替我们补 /v1。
+      baseURL:
+        options.apiFormat === "openai-chat-completions" ? `${options.baseURL}/v1` : options.baseURL,
       models: [FAULT_MODEL_ID],
     }),
     models: [{ modelId: FAULT_MODEL_ID, config: faultModelConfig() }],
