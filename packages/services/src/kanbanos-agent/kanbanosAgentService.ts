@@ -125,6 +125,7 @@ import {
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleResultSchema,
   kanbanosSteeringPauseResultSchema,
+  kanbanosSteeringRequestSchema,
   kanbanosSteeringDrainParamsSchema,
   kanbanosSteeringReleaseParamsSchema,
   kanbanosSubstrateAttachStatusResultSchema,
@@ -5039,7 +5040,18 @@ export function createKanbanOSAgentService(
       if (!options?.substrateAttach) {
         throw new Error("Substrate steering is not available in this assembly");
       }
-      return options.substrateAttach.receiveSteering(params);
+      // 根因：Main 对整条 Host 消息校验失败时静默丢弃，非法请求要等桥接超时且没有丢弃记录。
+      const request = kanbanosSteeringRequestSchema.safeParse(params);
+      if (!request.success) {
+        logger.warn("[substrate] steering dropped: invalid-content (schema)");
+        const requestId = typeof params.requestId === "string" ? params.requestId.trim() : "";
+        return {
+          status: "dropped",
+          requestId: requestId.slice(0, 128) || "invalid-request",
+          reason: "invalid-content",
+        };
+      }
+      return options.substrateAttach.receiveSteering(request.data);
     },
 
     async listSubstrateSteeringSessions() {

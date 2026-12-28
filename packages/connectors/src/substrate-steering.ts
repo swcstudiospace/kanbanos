@@ -259,6 +259,12 @@ export function createSteeringGate(options: SteeringGateOptions): SteeringGate {
       if (known === "full") return "idempotency-full";
       const late = blocked();
       if (late) return late;
+      // 根因：过期请求此前只在 drain 里清理，空闲会话里过期的请求占满名额，仍有效的新请求被拒。
+      steering.pending = steering.pending.filter((held) => {
+        if (!expired(held.expiresAtMs)) return true;
+        record(target.sessionId, held.requestId, "unverified-sender");
+        return false;
+      });
       if (steering.pending.length >= STEERING_MAX_PENDING) return "queue-full";
       const { requestId, fromAgentId, message } = request;
       steering.pending.push({ requestId, fromAgentId, message, expiresAtMs, arrival });

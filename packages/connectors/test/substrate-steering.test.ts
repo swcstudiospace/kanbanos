@@ -267,6 +267,21 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       await Promise.all(stuck);
     });
 
+    it("expired held requests do not keep the session's queue full", async () => {
+      let offset = 0;
+      const supervision = await attached({
+        steeringStorePath: join(await temporaryDirectory(), "ids.json"),
+        now: () => Date.now() + offset,
+      });
+      await supervision.setTrustedSteeringSender(trust);
+      for (let n = 0; n < 16; n++) await supervision.receiveSteering(signed(`old-${n}`));
+      expect(await supervision.receiveSteering(signed("full"))).toMatchObject(dropped("queue-full"));
+
+      offset = 3 * 60_000;
+      const fresh = signed("fresh", { expiresAt: new Date(Date.now() + offset + 60_000).toISOString() });
+      expect(await supervision.receiveSteering(fresh)).toMatchObject(accepted);
+    });
+
     it("applies nothing when the id cannot be persisted", async () => {
       const supervision = await attached({
         steeringStorePath: join(await temporaryDirectory(), "missing", "ids.json"),
