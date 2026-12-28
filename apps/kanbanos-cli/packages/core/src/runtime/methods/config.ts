@@ -134,6 +134,9 @@ export function getActiveTurnInfo(this: AgentRuntimeInternal): ActiveTurnInfo | 
 }
 
 export function getTools(this: AgentRuntimeInternal, model?: Model): ModelToolContract[] {
+  // 函数形式 hostTools 每次现取：开关切换后 live 会话（含已注册工具的会话）同步增删，
+  // 不必等重建 runtime；集合变化才作废缓存。
+  if (this.syncHostTools?.()) this.invalidateToolCache();
   this.cachedTools ??= filterRuntimeVisibleTools.call(this, this.registry.toContracts());
   return this.cachedTools
     .filter(

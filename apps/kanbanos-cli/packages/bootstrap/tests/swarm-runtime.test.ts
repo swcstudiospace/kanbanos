@@ -94,6 +94,8 @@ describe("swarm runtime", () => {
       expect(profiles).toHaveLength(2);
       expect(profiles[0]?.systemPrompt).toContain("does work");
       expect(profiles[0]?.systemPrompt).toContain("`a01-agent`");
+      // 部分 profile 读取失败不得藏起全部 swarm_*（名册已解析即注册）。
+      expect(runtime.tools()).toHaveLength(8);
     } finally {
       await rm(lateRoot, { recursive: true, force: true });
     }
@@ -108,6 +110,9 @@ describe("swarm runtime", () => {
   });
 
   it("does not misattribute a load failure (enabled but unavailable) as toggle-off", () => {
+    // 开关未收敛（undefined，load 在途）同样不得报 disabled。
+    expect(swarmUnavailableMessage(undefined, false)).toContain("load-failed");
+    expect(swarmUnavailableMessage(undefined, false)).not.toContain("disabled");
     expect(swarmUnavailableMessage(true, false)).toContain("load-failed");
     expect(swarmUnavailableMessage(true, false)).not.toContain("disabled");
     expect(swarmUnavailableMessage(false, false)).toContain("disabled");

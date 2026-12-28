@@ -20,7 +20,9 @@ export const SWARM_DISABLED_MESSAGE = "swarm unavailable (disabled): Swarm is tu
 
 /** Distinguish intentional toggle-off from a roster/root load failure. */
 export function swarmUnavailableMessage(enabled: boolean | undefined, available: boolean): string {
-  if (enabled !== true) return SWARM_DISABLED_MESSAGE;
+  // undefined = 开关尚未从快照收敛（load 在途/根未解析）：按 load-failed 说明，
+  // 不得误报 disabled——只有显式 false 才是 toggle-off。
+  if (enabled === false) return SWARM_DISABLED_MESSAGE;
   return available ? SWARM_UNAVAILABLE_MESSAGE : SWARM_LOAD_FAILED_MESSAGE;
 }
 
@@ -57,8 +59,10 @@ export function createSwarmRuntime(options: SwarmRuntimeOptions): SwarmRuntime {
   };
 
   const load = async (): Promise<void> => {
-    await options.boot.rootsReady;
+    // 同步先收敛开关（await 之前执行）：load 在途时 handler 读到的 enabled 已确定，
+    // 不把在途/根解析失败误报为 disabled；snapshot 缺席按非 disabled 计。
     enabled ??= options.boot.snapshot()?.swarm.status.state !== "disabled";
+    await options.boot.rootsReady;
     const root = options.boot.connectorsRoot();
     if (root === undefined) return;
     const checkout = join(root, SWARM_CHECKOUT_RELATIVE_PATH);
@@ -66,8 +70,10 @@ export function createSwarmRuntime(options: SwarmRuntimeOptions): SwarmRuntime {
       const roster: SwarmRoster = parseSwarmRoster(
         await readFile(join(checkout, "agents.json"), "utf8"),
       );
-      profiles = await Promise.all(roster.agents.map((agent) => toAgentProfile(checkout, agent)));
+      // 名册已解析即视为可用：个别 profile 读取失败不得连 swarm_* 一并藏起来
+      // （toAgentProfile 自带清单兜底；此处再以 available=true 保住工具注册）。
       available = true;
+      profiles = await Promise.all(roster.agents.map((agent) => toAgentProfile(checkout, agent)));
       if (roster.quarantined.length > 0) {
         logger.warn("Swarm roster entries quarantined", {
           event: "kanbanos.swarm.roster_quarantined",

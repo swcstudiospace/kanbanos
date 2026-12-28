@@ -4892,14 +4892,15 @@ export function createKanbanOSAgentService(
     async getSubstrateAttachStatus(params?) {
       const { sessionId, workspacePath, workspaceIdentity, remoteSessionId } = params ?? {};
       // 根因：接入注册表是各工作区 CLI 的进程内状态，原先查管理面 CLI 永远看不到真实会话。
-      // 无工作区字段的旧调用（无参/{sessionId}）回落管理面 CLI，不得以空 workspace 路由。
-      const client =
-        workspacePath || workspaceIdentity || remoteSessionId
-          ? await getReadOnlyClient(
-              { workspacePath, workspaceIdentity, remoteSessionId } as KanbanOSAgentWorkspaceTarget,
-              "existing-only",
-            )
-          : await getPluginManagementClient();
+      // 无工作区字段时无法定位会话所属进程：不得以空 workspace 路由、更不得查管理面
+      // CLI（那是另一进程的注册表）。只读降级为空快照（无记录即 detached）。
+      if (!workspacePath && !workspaceIdentity && !remoteSessionId) {
+        return { sessions: [] };
+      }
+      const client = await getReadOnlyClient(
+        { workspacePath, workspaceIdentity, remoteSessionId } as KanbanOSAgentWorkspaceTarget,
+        "existing-only",
+      );
       // 先重放工具开关（substrate 关闭须已落到注册表），再读快照。
       await enqueueToolkitPreferenceSync(
         client,
@@ -4915,14 +4916,20 @@ export function createKanbanOSAgentService(
     async pauseSubstrateSteering(params) {
       const { sessionId, paused, workspacePath, workspaceIdentity, remoteSessionId } = params;
       // 根因同上：暂停必须落在持有该会话的工作区 CLI，否则恒为 unknown-session。
-      // 无工作区字段的旧调用（{sessionId, paused}）回落管理面 CLI，不得以空 workspace 路由。
-      const client =
-        workspacePath || workspaceIdentity || remoteSessionId
-          ? await getReadOnlyClient(
-              { workspacePath, workspaceIdentity, remoteSessionId } as KanbanOSAgentWorkspaceTarget,
-              "existing-only",
-            )
-          : await getPluginManagementClient();
+      // 无工作区字段时不得回落管理面 CLI——那可能在另一进程注册表对同名 sessionId
+      // 误成功（改了错进程的暂停状态）。直接按 unknown-session 拒绝，不路由、不新建状态。
+      if (!workspacePath && !workspaceIdentity && !remoteSessionId) {
+        const error = new Error(
+          `Unknown substrate session: ${sessionId}`,
+        ) as Error & { code: string; data?: { code: string } };
+        error.code = "unknown-session";
+        error.data = { code: "unknown-session" };
+        throw error;
+      }
+      const client = await getReadOnlyClient(
+        { workspacePath, workspaceIdentity, remoteSessionId } as KanbanOSAgentWorkspaceTarget,
+        "existing-only",
+      );
       // pause 不能落在尚未同步偏好的注册表上。
       await enqueueToolkitPreferenceSync(
         client,

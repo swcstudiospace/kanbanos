@@ -9,6 +9,7 @@ import {
   traceContextToLogContext,
 } from "../deps.js";
 import type { HookRunner, SessionId, ToolExecutor, TraceContext } from "../deps.js";
+import type { ToolEntry } from "../../tool/types.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import type { AgentRuntimeDeps } from "../types.js";
 import { createToolRuleNameSet } from "../../tool/tool-visibility.js";
@@ -109,17 +110,60 @@ function registerRuntimeBuiltInTools(runtime: AgentRuntimeInternal, deps: AgentR
   registerHostTools(runtime, deps);
 }
 
-/** 宿主工具与内置工具走同一 allow/deny 名单，子代理的工具面限制对它们同样成立。 */
+/** 宿主工具与内置工具走同一 allow/deny 名单，子代理的工具面限制对它们同样成立。
+ * 函数形式每次现取：getTools 前经 runtime.syncHostTools 同步增删注册（live 会话开关
+ * 切换即生效，不等重建）；handler 调用时再现取一次，工具已下线则拒绝执行——不只靠
+ * 宿主 handler 自身的开关检查。 */
 function registerHostTools(runtime: AgentRuntimeInternal, deps: AgentRuntimeDeps): void {
-  const hostTools = typeof deps.hostTools === "function" ? deps.hostTools() : deps.hostTools;
-  if (!hostTools?.length) return;
+  if (deps.hostTools === undefined) return;
   const allowed = resolveBuiltInToolAllowlist(runtime.config);
   const disallowed = createToolRuleNameSet(resolveRuntimeDisallowedTools(runtime.config));
-  for (const entry of hostTools) {
-    const { name } = entry.metadata;
-    if ((allowed && !allowed.includes(name)) || disallowed?.has(name)) continue;
-    runtime.registry.register(entry);
-  }
+  const eligible = () =>
+    (typeof deps.hostTools === "function" ? deps.hostTools() : deps.hostTools) ?? [];
+  const isEligible = (name: string) =>
+    !(allowed && !allowed.includes(name)) && !disallowed?.has(name);
+  const registered = new Map<string, ToolEntry>(); // 原始 entry（非包装对象），供身份比对
+  const wrap = (entry: ToolEntry): ToolEntry => ({
+    ...entry,
+    handler: async (input, context) => {
+      const current = eligible().find(
+        (candidate) => candidate.metadata.name === entry.metadata.name,
+      );
+      if (current === undefined || !isEligible(entry.metadata.name)) {
+        return {
+          result: false,
+          errorCode: 1,
+          message: `${entry.metadata.name} is not available in this session.`,
+        };
+      }
+      return (current === entry ? entry : current).handler(input as never, context);
+    },
+  });
+  runtime.syncHostTools = () => {
+    const desired = new Map(
+      eligible()
+        .filter((entry) => isEligible(entry.metadata.name))
+        .map((entry) => [entry.metadata.name, entry] as const),
+    );
+    let changed = false;
+    for (const name of [...registered.keys()]) {
+      if (!desired.has(name)) {
+        runtime.registry.unregister(name);
+        registered.delete(name);
+        changed = true;
+      }
+    }
+    for (const [name, entry] of desired) {
+      if (registered.get(name) !== entry) {
+        const wrapped = wrap(entry);
+        runtime.registry.register(wrapped, { silentDuplicateWarning: true });
+        registered.set(name, entry);
+        changed = true;
+      }
+    }
+    return changed;
+  };
+  runtime.syncHostTools();
 }
 
 function createRuntimeHookRunner(

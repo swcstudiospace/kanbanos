@@ -112,6 +112,8 @@ export interface AgentRuntimeInternal
   messageHistory: MessageHistory;
   readFileState: ReadFileStateMap;
   cachedTools: ModelToolContract[] | null;
+  /** 函数形式 hostTools 的实时同步：getTools 前调用，集合变化时返回 true 并作废缓存。 */
+  syncHostTools?: () => boolean;
   /** 首次装配选定的会话工具运行位置；分支刷新复用它，不能回落到另一种实现。 */
   sessionControlKind?: "cli" | "app";
   /** 工作流工具面是否已注册（launch.md「On demand: activation」）；非 onDemand 会话出生即 true。 */
