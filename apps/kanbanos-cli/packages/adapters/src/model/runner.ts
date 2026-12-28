@@ -86,6 +86,10 @@ export interface CreateAiSdkModelOptions {
   providerId: string;
   modelId: string;
   providerConfig: RegistryProviderConfig;
+  /** Registry 的模板 id（不在 providerConfig 上），登录 token 刷新按它选规格。 */
+  providerTemplateId?: string;
+  /** 发布内容里的 baseUrl，见 Provider.trustedBaseUrl。 */
+  providerTrustedBaseUrl?: string;
   modelConfig: RegistryModelConfig;
   displayName?: string;
   options?: ModelOptions;
@@ -163,6 +167,7 @@ export class AiSdkModelAdapter {
       providerId: options.providerId,
       modelId: options.modelId,
       providerConfig: options.providerConfig,
+      providerTrustedBaseUrl: options.providerTrustedBaseUrl,
       supportsJsonSchemaOutput: options.modelConfig.properties.supportsJsonSchemaOutput,
       optionSpecs: options.modelConfig.optionSpecs,
     });
@@ -175,6 +180,11 @@ export class AiSdkModelAdapter {
         : {}),
     };
     const optionSpecs = options.modelConfig.optionSpecs;
+    // 根因：Registry 的 provider.config 不带 templateId，直接传它时登录刷新规格永远匹配不到。
+    const loginProvider = {
+      access: options.providerConfig.access,
+      templateId: options.providerTemplateId,
+    };
     const toLegacyRequest = (request: ModelExecutionRequest): AiSdkModelTextRequest => {
       const context = getCurrentModelInvocationContext();
       const {
@@ -225,11 +235,11 @@ export class AiSdkModelAdapter {
                 `Account model request auth is unavailable: ${resolved.providerId}/${resolved.modelId}`,
               );
             }))
-          : loginRefreshSpecFor(options.providerConfig) !== undefined
+          : loginRefreshSpecFor(loginProvider) !== undefined
             ? // 登录 provider（snowflake/codex）：静态 apiKey 会过期，逐请求从共享凭据库取新鲜 token 并按需刷新。
               async (input: ModelRequestAuthSourceInput) => {
                 const apiKey = await resolveRefreshedLoginAccessToken(
-                  options.providerConfig,
+                  loginProvider,
                   input.abortSignal,
                 );
                 if (!apiKey) {

@@ -65,6 +65,7 @@ jobs:
       - uses: ./.github/actions/install
       - run: pnpm architecture:check
       - run: pnpm check:realm-bypass
+      - run: pnpm check:provider-catalog:complete
       - run: pnpm docs:stale-phrases:check
       # Compare against the target's schema baselines, so editing a baseline in the same change
       # cannot bypass the additive-only rule.

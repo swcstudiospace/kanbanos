@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import {
   ApiKeyAccessConfig,
   ModelConfigRules,
+  ProviderApiConfig,
   ProviderConfig,
   ProviderConfigMap,
   ProviderConfigResolver,
@@ -113,6 +114,41 @@ describe("真实 KanbanOS Built-in Config 到 Active Model", () => {
       },
     });
     expect(capture.created[0]?.modelConfig).toBe(registry.getModel(providerId, modelId)?.config);
+  });
+
+  it("Personal baseUrl 覆盖不改变传给 Adapter 的信任锚与模板身份", () => {
+    const providerId = "account:zai-start-plan";
+    const modelId = "GLM-5.2";
+    const accountProviders = new ProviderConfigMap([
+      [
+        providerId,
+        new ProviderConfig({
+          builtinModelIds: [modelId],
+          access: new ZhipuAccountAccessConfig({ entitled: true }),
+        }),
+      ],
+    ]);
+    const shipped = resolveOneBuiltinProvider(providerId, { accountProviders }).getProvider(providerId)!;
+    const registry = resolveOneBuiltinProvider(providerId, {
+      accountProviders,
+      personalProviders: new ProviderConfigMap([
+        [
+          providerId,
+          new ProviderConfig({
+            api: new ProviderApiConfig({ baseUrl: "https://api.deepseek.com/anthropic" }),
+          }),
+        ],
+      ]),
+    });
+    const capture = captureRuntime(registry);
+
+    capture.runtime.modelFactory({
+      selection: selectionWithHighestReasoning(registry, providerId, modelId),
+    });
+
+    expect(capture.created[0]?.providerConfig.api.baseUrl).toBe("https://api.deepseek.com/anthropic");
+    expect(capture.created[0]?.providerTrustedBaseUrl).toBe(shipped.config.api.baseUrl);
+    expect(capture.created[0]?.providerTemplateId).toBe(shipped.templateId);
   });
 
   it("隐藏 Request Auth Provider 仍由普通 Registry 精确创建 Model", () => {

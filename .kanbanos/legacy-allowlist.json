@@ -16,6 +16,7 @@
         "apps/kanbanos-cli/docs/design/v2/model/provider-endpoint-routing.md",
         "apps/kanbanos-cli/docs/plan/trajectory/mcs-dynamic-capability-projection-plan.md",
         "apps/kanbanos-cli/packages/adapters/src/auth/cli-oauth.ts",
+        "apps/kanbanos-cli/packages/adapters/src/model/model-execution.ts",
         "apps/kanbanos-cli/packages/adapters/src/plugins/marketplace.ts",
         "apps/kanbanos-cli/packages/adapters/tests/builtin-mcs-search-wire.test.ts",
         "apps/kanbanos-cli/packages/adapters/tests/marketplace-listing.test.ts",
