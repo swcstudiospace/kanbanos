@@ -319,7 +319,8 @@ export function handleDeepLink(
   try {
     parsedUrl = new URL(url);
   } catch {
-    logger.warn("[deep-link] 无法解析 URL:", url);
+    // 根因：OAuth 回调链接在 query 里带一次性 code，解析失败时打印原始链接会把它写进日志。
+    logger.warn("[deep-link] 无法解析 URL，已忽略", { length: url.length });
     return false;
   }
 

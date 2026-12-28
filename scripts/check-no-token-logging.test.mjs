@@ -31,7 +31,8 @@ describe("check-no-token-logging", () => {
       "});",
       "new Error(`Bearer ${token} was rejected`)",
     ];
-    expect(lines(bad, { strict: false })).toEqual([1, 2, 3, 4, 5, 6, 9]);
+    // Line 4 is both a logged secret and a header value that ends up in a log.
+    expect(lines(bad, { strict: false })).toEqual([1, 2, 3, 4, 4, 5, 6, 9]);
   });
 
   it("accepts ordinary logging, header values and facts about a secret", () => {
@@ -47,6 +48,71 @@ describe("check-no-token-logging", () => {
     expect(lines(ok, { strict: false })).toEqual([]);
   });
 
+  it("finds injected, private and derived loggers", () => {
+    const bad = [
+      "warn(token)",
+      "options.warn('attach failed', { token })",
+      "this.#logger.warn(apiKey)",
+      "getLogger().warn(token)",
+      "logger.child({}).info(apiKey)",
+      "console.dir(credential)",
+      "deps.sink?.error(credential.reveal())",
+    ];
+    expect(lines(bad, { strict: false })).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(lines(["this.#logger.warn('x')", "warn('y')", "getLogger().info('z')"])).toEqual([
+      1, 2, 3,
+    ]);
+    expect(lines(["controller.error(cause)", "deferred.info('ready')"])).toEqual([]);
+  });
+
+  it("covers common secret names and wrapped values", () => {
+    const bad = [
+      "logger.info({ cookies })",
+      "logger.info({ tokens })",
+      "logger.info({ headers })",
+      "logger.info(secretAccessKey)",
+      "logger.info(codeVerifier)",
+      "logger.info(authorizationHeader)",
+      "logger.info(apiKeyValue)",
+      "logger.info(token.value)",
+      "logger.info(headers.get('x-api-key'))",
+      "throw new Error(`bad key ${apiKey.value}`)",
+    ];
+    expect(lines(bad, { strict: false })).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    const ok = [
+      "logger.info({ responseHeaders, traceId: headers.get('x-trace-id') })",
+      "logger.info(summarizeOutboundHeaders(headers), { inputTokens, maxTokens })",
+    ];
+    expect(lines(ok, { strict: false })).toEqual([]);
+  });
+
+  it("rejects header values that end up in errors, and inspects +=", () => {
+    const bad = [
+      "throw new Error(`Token ${apiKey}`)",
+      "reject(new AuthError('Bearer ' + token))",
+      "throw `Bearer ${token}`",
+      "message += accessToken",
+    ];
+    expect(lines(bad, { strict: false })).toEqual([1, 2, 3, 4]);
+    expect(lines(["total += inputTokens", "message += token.length"])).toEqual([]);
+  });
+
+  it("allows only the whole audited expression, without hiding other leaks", () => {
+    const allowed = ["`https://x/bot${token}/send`", "`${selection.token}`"];
+    const used = new Set();
+    const source = [
+      "fetch(`https://x/bot${token}/send`)",
+      "new Error(`POST https://x/bot${token}/send failed`)",
+      "const a = `${selection.token} ${botToken}`",
+      "const b = 'bad key ' + apiKey + `${selection.token}`",
+      "const c = 'id ' + `${selection.token}`",
+      "const d = [`${apiKey}`, `${password}`]",
+      "logger.info(`${selection.token}`)",
+    ];
+    expect(lines(source, { strict: false, allowed, used })).toEqual([2, 3, 4, 6, 6, 7]);
+    expect([...used].sort()).toEqual([...allowed].sort());
+  });
+
   it("covers the credential modules outside packages/auth", () => {
     for (const entry of CREDENTIAL_MODULES) expect(moduleFiles(entry), entry.path).not.toEqual([]);
     const scanned = CREDENTIAL_MODULES.flatMap(moduleFiles).join("\n");
@@ -60,6 +126,12 @@ describe("check-no-token-logging", () => {
       "desktop/src/host/swarmSupervisionBridge.ts",
       "ui/src/login/ProviderOnboardingForm.tsx",
       "ui/src/board/TrackerTokenForm.tsx",
+      "desktop/src/main/desktopOAuthDeepLink.ts",
+      "services/src/providers/zaiBusinessTokenResolver.ts",
+      "services/src/bigmodel/teamPlanApiKey.ts",
+      "services/src/model-provider/bigmodelStartPlanKanbanOSJwt.ts",
+      "services/src/model-provider/legacyPersonalProviderConfigImporter.ts",
+      "server/src/http.ts",
     ])
       expect(scanned).toContain(file);
   });
