@@ -279,6 +279,9 @@ export interface DeclarativeOAuthCodeFlowConfig {
   readonly extraAuthorizeParams?: Readonly<Record<string, string>>;
   readonly callbackPort?: number;
   readonly callbackPath?: string;
+  readonly callbackHost?: "localhost" | "127.0.0.1";
+  readonly fallbackPort?: number;
+  readonly portFallback?: boolean;
   readonly afterExchange?: "openai-codex-profile" | "devin-identity";
   readonly tokenRequestBody?: "json-code-verifier";
   readonly tokenResponse?: "devin-cli-token";
@@ -550,6 +553,12 @@ export function declarativeProviderLoginFlow(
     const extraAuthorizeParams = stringRecord(login.authorizeParams);
     const callbackPort = nestedRecord(login, "callback")?.["port"];
     const callbackPath = asString(nestedRecord(login, "callback")?.["path"]);
+    // 根因：hostname 曾被丢弃，redirect_uri 恒为 127.0.0.1，与 GitLab 注册的 localhost 不一致被拒。
+    const hostname = nestedRecord(login, "callback")?.["hostname"];
+    const callbackHost =
+      hostname === "localhost" || hostname === "127.0.0.1" ? hostname : undefined;
+    const fallbackPort = nestedRecord(login, "callback")?.["fallbackPort"];
+    const portFallback = nestedRecord(login, "callback")?.["portFallback"] === true;
     const afterExchangeValue = asString(login.afterExchange);
     const nativeAfterExchange =
       afterExchangeValue === "openai-codex-profile" || afterExchangeValue === "devin-identity"
@@ -568,6 +577,9 @@ export function declarativeProviderLoginFlow(
         ...(extraAuthorizeParams === undefined ? {} : { extraAuthorizeParams }),
         ...(redirectUri === undefined && typeof callbackPort === "number" ? { callbackPort } : {}),
         ...(redirectUri === undefined && callbackPath !== undefined ? { callbackPath } : {}),
+        ...(redirectUri === undefined && callbackHost !== undefined ? { callbackHost } : {}),
+        ...(typeof fallbackPort === "number" ? { fallbackPort } : {}),
+        ...(portFallback ? { portFallback } : {}),
         ...(nativeAfterExchange === undefined ? {} : { afterExchange: nativeAfterExchange }),
         ...(isJsonCodeVerifier
           ? {

@@ -1,4 +1,6 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,9 +10,11 @@ import {
   type ProviderLoginRuleEntry,
 } from "@kanbanos/shared";
 import type { OAuthCredential } from "@kanbanos/auth";
+import { ApiKeyAccessConfig, ProviderConfig } from "@kanbanos/provider";
 import {
   createProviderLoginPort,
   createSharedCredentialSink,
+  createSharedLoginProviderOrigins,
   materializeLoginProvider,
   resolveProviderLoginRulesPath,
   validateGoogleVertexCredentialEntry,
@@ -540,14 +544,109 @@ describe("provider login port", () => {
       scopes: ["api", "read"],
       tokenType: "Bearer",
     };
-    await sink("demo-oauth", credential);
+    await sink("demo-oauth", credential, { clientId: "cid", tokenEndpoint: "https://idp.test/token" });
     expect(changes[0]).toEqual({
       "provider:demo-oauth:access_token": "at-2",
+      "provider:demo-oauth:login_access_token": "at-2",
+      "provider:demo-oauth:client_id": "cid",
+      "provider:demo-oauth:token_endpoint": "https://idp.test/token",
       "provider:demo-oauth:refresh_token": "rt-2",
       "provider:demo-oauth:expires_at": "1234",
       "provider:demo-oauth:token_type": "Bearer",
       "provider:demo-oauth:scopes": "api read",
+      "provider:demo-oauth:endpoint": null,
+      "provider:demo-oauth:account_id": null,
     });
+  });
+});
+
+describe("provider login persistence", () => {
+  it("retries persistence on the next poll after a failed credential write", async () => {
+    let attempts = 0;
+    const saved: string[] = [];
+    const port = createProviderLoginPort({
+      rules,
+      fetchFn: tokenFetch(),
+      onCredential: async (providerId) => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("store locked");
+        saved.push(providerId);
+      },
+    });
+    const started = await port.begin({ providerId: "demo-oauth", authKind: "oauth-code" });
+    const state = new URL(started.verificationUri).searchParams.get("state")!;
+    const poll = {
+      loginId: started.loginId,
+      callbackUrl: `vscode://demo/cb?code=c-1&state=${state}`,
+    };
+    await expect(port.poll(poll)).rejects.toThrow("store locked");
+    await expect(port.poll({ loginId: started.loginId })).resolves.toEqual({ status: "complete" });
+    expect(saved).toEqual(["demo-oauth"]);
+  });
+
+  it("updates the provider an earlier login created instead of adding another", async () => {
+    const personal = new Map<string, ProviderConfig>();
+    const created: string[] = [];
+    const templateId = "omp-demo";
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([[templateId, { config: {} }]]),
+        personalProviders: {
+          get: (id: string) => personal.get(id),
+          getRule: (id: string) => (personal.has(id) ? { templateId } : undefined),
+        },
+      }),
+      createPersonalProvider: async (input: { initialConfig: ProviderConfig }) => {
+        const providerId = `${templateId}-${created.push(templateId)}`;
+        personal.set(providerId, input.initialConfig);
+        return { providerId };
+      },
+      savePersonalProviderOverlay: async (id: string, config: ProviderConfig) => {
+        personal.set(id, config);
+      },
+    };
+    const entries: Record<string, string | null> = {};
+    const origins = createSharedLoginProviderOrigins({
+      loadMany: async (keys) =>
+        Object.fromEntries(keys.map((key) => [key, entries[key] ?? null])),
+      updateMany: async (changes) => {
+        Object.assign(entries, changes);
+        return true;
+      },
+    });
+    const login = (accessToken: string) =>
+      materializeLoginProvider(configService as never, {
+        providerId: "demo",
+        providerName: "Demo",
+        accessToken,
+        origins,
+      });
+    await login("first");
+    await expect(login("second")).resolves.toEqual(["omp-demo-1"]);
+    expect(created).toHaveLength(1);
+    expect(personal.get("omp-demo-1")?.access).toMatchObject({ apiKey: "second" });
+
+    // 用户删除后用同一模板重建（providerId 复用）并手填 key：再次登录不得覆盖它。
+    personal.set(
+      "omp-demo-1",
+      new ProviderConfig({ access: new ApiKeyAccessConfig({ apiKey: "typed-by-user" }) }),
+    );
+    await expect(login("third")).resolves.toEqual(["omp-demo-2"]);
+    expect(personal.get("omp-demo-1")?.access).toMatchObject({ apiKey: "typed-by-user" });
+    await expect(login("fourth")).resolves.toEqual(["omp-demo-2"]);
+    expect(personal.get("omp-demo-2")?.access).toMatchObject({ apiKey: "fourth" });
+  });
+});
+
+describe("shared login provider origins", () => {
+  it("treats a corrupt record as empty", async () => {
+    for (const raw of ["{not json", "[1]", "null"]) {
+      const origins = createSharedLoginProviderOrigins({
+        loadMany: async (keys) => Object.fromEntries(keys.map((key) => [key, raw])),
+        updateMany: async () => true,
+      });
+      await expect(origins.load("demo")).resolves.toEqual({});
+    }
   });
 });
 
@@ -581,13 +680,22 @@ describe("provider login protocol handlers", () => {
         providerId: "demo-oauth",
         fields: { apiKey: "sk-1" },
       }),
-    ).resolves.toEqual({ status: "configured" });
+    ).resolves.toEqual({ status: "invalid", reason: "unsupported" });
   });
 });
 
 // 修复依据（first version, 2026-12-21）：登录成功后只有命中 Built-in 模板才会创建 Personal Provider；
 // 没有模板的可登录供应商会在登录完成后静默地不产生任何可用 provider。这里对真实生成文件和 Built-in 配置
 // 做核对，把现存缺口显式列出：新增模板后必须从名单里删除对应 id，名单才会收缩。
+const generatedRules = providerLoginRulesFileSchema.parse(
+  JSON.parse(
+    readFileSync(
+      new URL("../../../../../config/provider/omp-provider-login.generated.json", import.meta.url),
+      "utf8",
+    ),
+  ),
+);
+
 describe("provider login template coverage (generated rules vs built-in templates)", () => {
   const builtinTemplateIds = new Set(
     (
@@ -599,15 +707,6 @@ describe("provider login template coverage (generated rules vs built-in template
       ).config.providerConfigRules.templateRules as { templateId: string }[]
     ).map((template) => template.templateId),
   );
-  const generatedRules = providerLoginRulesFileSchema.parse(
-    JSON.parse(
-      readFileSync(
-        new URL("../../../../../config/provider/omp-provider-login.generated.json", import.meta.url),
-        "utf8",
-      ),
-    ),
-  );
-
   it("offers only sign-ins whose rule templates exist in the built-in config", async () => {
     const port = createProviderLoginPort({
       rules: generatedRules,
@@ -622,5 +721,120 @@ describe("provider login template coverage (generated rules vs built-in template
       .map((entry) => entry.id);
     expect(offered.length).toBeGreaterThan(0);
     expect(templateless).toEqual([]);
+  });
+});
+
+describe("provider/validate probe", () => {
+  const port = createProviderLoginPort({ rules, onCredential: async () => undefined });
+  const validate = (baseUrl: string) =>
+    port.validate({
+      providerId: "custom",
+      fields: { apiKey: "sk-1", baseUrl, apiFormat: "openai-chat-completions" },
+    });
+
+  it("maps 2xx to configured, 401 to rejected and a refused connection to network", async () => {
+    const server = createServer((req, res) => {
+      res.statusCode =
+        req.url === "/v1/models" && req.headers.authorization === "Bearer sk-1" ? 200 : 401;
+      res.end("{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    try {
+      await expect(validate(baseUrl)).resolves.toEqual({ status: "configured" });
+      await expect(
+        port.validate({
+          providerId: "custom",
+          fields: { apiKey: "wrong", baseUrl, apiFormat: "openai-chat-completions" },
+        }),
+      ).resolves.toEqual({ status: "invalid", reason: "rejected" });
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    await expect(validate(baseUrl)).resolves.toEqual({ status: "invalid", reason: "network" });
+  });
+
+  it("does not probe field-entry sign-ins, which have no probe route", async () => {
+    const login = createProviderLoginPort({
+      rules: generatedRules,
+      onCredential: async () => undefined,
+    });
+    await expect(
+      login.validate({ providerId: "snowflake", fields: { account: "acme-xy12345" } }),
+    ).resolves.toEqual({ status: "configured" });
+    await expect(
+      login.validate({ providerId: "snowflake", fields: {} }),
+    ).resolves.toMatchObject({ status: "partial" });
+  });
+
+  it("sends a built-in template probe through the configured proxy, never a custom one", async () => {
+    const tunnels: string[] = [];
+    const proxy = createServer();
+    proxy.on("connect", (req, socket) => {
+      tunnels.push(req.url ?? "");
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    const proxied = createProviderLoginPort({
+      rules,
+      onCredential: async () => undefined,
+      probeTarget: async () => ({
+        apiFormat: "openai-chat-completions",
+        baseUrl: "https://api.template.invalid/v1",
+      }),
+      env: {
+        KANBANOS_HTTP_PROXY: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+      },
+    });
+    try {
+      await expect(
+        proxied.validate({ providerId: "demo", fields: { apiKey: "sk-1" } }),
+      ).resolves.toEqual({ status: "invalid", reason: "network" });
+      await expect(
+        proxied.validate({
+          providerId: "custom",
+          fields: {
+            apiKey: "sk-1",
+            baseUrl: "https://api.custom.invalid/v1",
+            apiFormat: "openai-chat-completions",
+          },
+        }),
+      ).resolves.toEqual({ status: "invalid", reason: "unsupported" });
+      expect(tunnels).toEqual(["api.template.invalid:443"]);
+    } finally {
+      await new Promise((resolve) => proxy.close(resolve));
+    }
+  });
+
+  it("reports unsupported without a probe route and never dials a private address", async () => {
+    await expect(validate("http://169.254.169.254/v1")).resolves.toEqual({
+      status: "invalid",
+      reason: "unsupported",
+    });
+    await expect(
+      port.validate({ providerId: "nobody", fields: { apiKey: "sk-1" } }),
+    ).resolves.toEqual({ status: "invalid", reason: "unsupported" });
+  });
+});
+
+describe("generated rule redirect URIs", () => {
+  it("sends the registered localhost host for gitlab-duo", async () => {
+    const generated = providerLoginRulesFileSchema.parse(
+      JSON.parse(
+        readFileSync(
+          new URL(
+            "../../../../../config/provider/omp-provider-login.generated.json",
+            import.meta.url,
+          ),
+          "utf8",
+        ),
+      ),
+    );
+    const port = createProviderLoginPort({ rules: generated, onCredential: async () => undefined });
+    const started = await port.begin({ providerId: "gitlab-duo", authKind: "oauth-code" });
+    const redirect = new URL(new URL(started.verificationUri).searchParams.get("redirect_uri")!);
+    await port.cancel({ loginId: started.loginId });
+    expect(redirect.hostname).toBe("localhost");
+    expect(redirect.pathname).toBe("/callback");
   });
 });

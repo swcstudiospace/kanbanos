@@ -12,6 +12,7 @@ const GITLAB_ANTHROPIC_PROXY_BASE_URL = "https://cloud.gitlab.com/ai/v1/proxy/an
 const DIRECT_ACCESS_TTL_MS = 25 * 60 * 1000;
 
 interface DirectAccessToken {
+  readonly token: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly expiresAt: number;
 }
@@ -97,6 +98,7 @@ async function exchangeGitLabDuoTokenUncached(
     if (typeof value === "string") headers[name] = value;
   }
   const token: DirectAccessToken = Object.freeze({
+    token: record["token"],
     headers: Object.freeze(headers),
     expiresAt: Date.now() + DIRECT_ACCESS_TTL_MS,
   });
@@ -108,11 +110,10 @@ async function exchangeGitLabDuoTokenUncached(
   return token;
 }
 
-function mergeDuoHeaders(
-  duoHeaders: Readonly<Record<string, string>>,
-  requestHeaders: Headers,
-): Headers {
-  const merged = new Headers(duoHeaders);
+function mergeDuoHeaders(duo: DirectAccessToken, requestHeaders: Headers): Headers {
+  const merged = new Headers(duo.headers);
+  // 根因：proxy 用 direct_access 返回的 duo token 鉴权（同 oh-my-pi），此前只带回包里的 headers。
+  if (!merged.has("authorization")) merged.set("authorization", `Bearer ${duo.token}`);
   for (const [name, value] of requestHeaders) {
     const lower = name.toLowerCase();
     if (lower === "authorization" || lower === "x-api-key") continue;
@@ -121,15 +122,22 @@ function mergeDuoHeaders(
   return merged;
 }
 
+const GITLAB_DUO_PROXY_PREFIX = "https://cloud.gitlab.com/ai/v1/proxy/";
+
+/** 非 Agent 的 Duo 模板（chat/messages/responses）直接以 AI Gateway proxy 为 baseUrl。 */
+export function isGitLabDuoProxyBaseUrl(baseUrl: string | undefined): boolean {
+  return baseUrl?.trim().startsWith(GITLAB_DUO_PROXY_PREFIX) === true;
+}
+
 /**
- * 包裹 anthropic 兼容 fetch：每次请求先换取（缓存）duo token，再把 URL 改写到 anthropic proxy
- * 并合并 duo 头（剥离 SDK 的 PAT 认证头）。exchange 走 `exchangeFetch`（底层 transport），
- * 实际请求走 `underlying`（compat fetch 之后的外层）。
+ * 每次请求先换取（缓存）duo token，剥离 SDK 的 PAT 认证头并合并 duo 头。
+ * exchange 走 `exchangeFetch`（底层 transport），实际请求走 `underlying`（compat fetch 之后的外层）。
  */
-export function createGitLabDuoFetch(
+function createDuoAuthFetch(
   underlying: typeof fetch,
   exchangeFetch: typeof fetch,
   gitlabAccessToken: string,
+  rewrite: (url: URL) => URL,
 ): typeof fetch {
   return async (input, init) => {
     const rawUrl = input instanceof Request ? input.url : input.toString();
@@ -144,15 +152,13 @@ export function createGitLabDuoFetch(
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) requestHeaders.set(name, value);
     }
-    const headers = mergeDuoHeaders(token.headers, requestHeaders);
+    const headers = mergeDuoHeaders(token, requestHeaders);
     // F-32: the body forwarded below may be rewritten by the compat layer
     // under `underlying`, changing its byte length;
     // a stale caller content-length must never be forwarded with it
     // (fetch recomputes it for the replayed known-length body).
     headers.delete("content-length");
-    const rewritten = new URL(
-      `${GITLAB_ANTHROPIC_PROXY_BASE_URL}${url.pathname.replace(/^\/+/, "")}${url.search}`,
-    );
+    const target = rewrite(url);
     if (input instanceof Request) {
       // F-33: pass merged headers at construction (whole-table replacement)
       // instead of mutating request.headers: under the fetch Headers guard
@@ -186,16 +192,45 @@ export function createGitLabDuoFetch(
       let request: Request;
       if (initBody != null) {
         const isStream = initBody instanceof ReadableStream;
-        request = new Request(rewritten, { ...preserved, headers, body: initBody, redirect: "error", ...(isStream ? { duplex: "half" } : {}) } as RequestInit & { duplex?: string });
+        request = new Request(target, { ...preserved, headers, body: initBody, redirect: "error", ...(isStream ? { duplex: "half" } : {}) } as RequestInit & { duplex?: string });
       } else if (streamBody) {
-        request = new Request(rewritten, { ...preserved, headers, body: input.body, redirect: "error", duplex: "half" } as RequestInit & { duplex?: string });
+        request = new Request(target, { ...preserved, headers, body: input.body, redirect: "error", duplex: "half" } as RequestInit & { duplex?: string });
       } else {
         // 根因：曾用 new Request(base, init) 二次构造，非空 init 会把 referrer/referrerPolicy 重置掉。
-        request = new Request(rewritten, { ...preserved, headers, redirect: "error" });
+        request = new Request(target, { ...preserved, headers, redirect: "error" });
       }
       // 不透传 init：init 会覆盖已清理的 Request 头（PAT 可能被重新带上）。
       return underlying(request);
     }
-    return underlying(rewritten, { ...init, headers, redirect: "error" });
+    return underlying(target, { ...init, headers, redirect: "error" });
   };
+}
+
+/** Duo Agent：gitlab.com 基址的 anthropic 请求改写到 anthropic proxy。 */
+export function createGitLabDuoFetch(
+  underlying: typeof fetch,
+  exchangeFetch: typeof fetch,
+  gitlabAccessToken: string,
+): typeof fetch {
+  return createDuoAuthFetch(
+    underlying,
+    exchangeFetch,
+    gitlabAccessToken,
+    (url) =>
+      new URL(
+        `${GITLAB_ANTHROPIC_PROXY_BASE_URL}${url.pathname.replace(/^\/+/, "")}${url.search}`,
+      ),
+  );
+}
+
+/**
+ * 非 Agent Duo 模板：URL 已指向 proxy，只换认证。
+ * 根因：这些模板把 GitLab OAuth token 直接发给 proxy，没有走 direct_access 换取，请求无法鉴权。
+ */
+export function createGitLabDuoProxyFetch(
+  underlying: typeof fetch,
+  exchangeFetch: typeof fetch,
+  gitlabAccessToken: string,
+): typeof fetch {
+  return createDuoAuthFetch(underlying, exchangeFetch, gitlabAccessToken, (url) => url);
 }
