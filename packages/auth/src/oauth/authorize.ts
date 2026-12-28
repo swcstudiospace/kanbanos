@@ -28,7 +28,11 @@ export function buildCallbackUrlAuthorizationUrl(
   >,
 ): string {
   const url = new URL(params.authorizationEndpoint);
-  url.searchParams.set("callback_url", params.redirectUri);
+  // 根因：OpenRouter 拒绝授权时不回传 state，接收器会忽略这次回调，登录要等到超时才结束。
+  // state 随 callback_url 自身携带，任何回跳都能通过校验。
+  const callback = new URL(params.redirectUri);
+  callback.searchParams.set("state", params.state);
+  url.searchParams.set("callback_url", callback.toString());
   url.searchParams.set("code_challenge", params.codeChallenge);
   url.searchParams.set("code_challenge_method", "S256");
   url.searchParams.set("state", params.state);

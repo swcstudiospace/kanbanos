@@ -907,8 +907,8 @@ describe("openrouter sign-in", () => {
     expect(callback.hostname).toBe("localhost");
     // 接收器只绑定 127.0.0.1；直接连它，避免 localhost 解析到 ::1。
     callback.hostname = "127.0.0.1";
+    expect(callback.searchParams.get("state")).toBe(authorize.searchParams.get("state"));
     callback.searchParams.set("code", "or-code");
-    callback.searchParams.set("state", authorize.searchParams.get("state")!);
     expect((await fetch(callback)).status).toBe(200);
     await expect
       .poll(async () => (await port.poll({ loginId: started.loginId })).status)
@@ -930,6 +930,23 @@ describe("openrouter sign-in", () => {
     expect(created).toHaveLength(1);
     expect(created[0]?.templateId).toBe("openrouter");
     expect(created[0]?.initialConfig?.access).toMatchObject({ apiKey: "sk-or-v1-test" });
+
+    // 拒绝授权：回跳只带 callback_url 里的 state，登录立即结束而不是等超时。
+    const denied = await port.begin({ providerId: "openrouter", authKind: "oauth-code" });
+    const refusal = new URL(
+      new URL(denied.verificationUri).searchParams.get("callback_url")!,
+    );
+    refusal.hostname = "127.0.0.1";
+    await fetch(refusal);
+    await expect
+      .poll(() =>
+        port.poll({ loginId: denied.loginId }).then(
+          (result) => result.status,
+          (error: Error) => error.message,
+        ),
+      )
+      .not.toBe("pending");
+    expect(exchanges).toHaveLength(1);
   });
 });
 
