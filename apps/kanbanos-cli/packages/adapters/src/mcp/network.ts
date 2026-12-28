@@ -29,6 +29,7 @@ export function createMcpTransportFetch(options: {
     env: options.env ?? process.env,
     httpProxy: options.network?.httpProxy,
     noProxy: options.network?.noProxy,
+    proxyLoopback: options.network?.proxyLoopback,
   });
   return (input, init) => withoutNetworkCapture(() => fetch(input, init));
 }

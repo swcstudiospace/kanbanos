@@ -58,15 +58,29 @@ export function createProviderEndpointRoutingFetch(options: {
         nextInit = rest;
       }
     }
-    try {
-      return await options.fetch(rewrittenInput, nextInit);
-    } finally {
-      // 根因：改路由新建的 dispatcher 不在上游缓存里，无人关闭，空闲连接滞留到 keep-alive 过期。
-      // close() 是优雅关闭：等在途响应正文收完才释放连接，不会截断流。
-      void (routedDispatcher as { close?: () => Promise<void> } | undefined)
-        ?.close?.()
-        .catch(() => undefined);
+    // F-2: surface the caller's abort reason instead of leaking an
+    // undici Request-construction TypeError for an aborted signal.
+    if (signal?.aborted) {
+      throw signal.reason;
     }
+    const response = await options.fetch(rewrittenInput, nextInit);
+    if (routedDispatcher !== undefined && routedDispatcher !== null) {
+      const dispatcher = routedDispatcher as { close?: () => Promise<void> };
+      let closed = false;
+      const closeRoutedDispatcher = (): void => {
+        if (closed) return;
+        closed = true;
+        void dispatcher.close?.().catch(() => undefined);
+      };
+      // F-6: fetch resolving only means headers arrived; the routed
+      // dispatcher must stay alive until the body stream is consumed
+      // or cancelled, or closing it can truncates long SSE streams.
+      if (response.body) {
+        return wrapResponseBody(response, closeRoutedDispatcher);
+      }
+      closeRoutedDispatcher();
+    }
+    return response;
   };
 }
 
@@ -79,16 +93,56 @@ export function createProviderEndpointRoutingFetch(options: {
  */
 export function plainInitFromRequest(source: Request): RequestInit {
   const body = source.body;
+  // F-2: undici throws when constructing a Request with an
+  // already-aborted signal together with a body. Omit the aborted
+  // signal here (callers surface the abort reason themselves) so
+  // reconstruction does not leak that constructor TypeError.
+  const omitAbortedSignal = body !== null && source.signal.aborted;
   return {
     method: source.method,
     headers: new Headers(source.headers),
-    signal: source.signal,
+    ...(omitAbortedSignal ? {} : { signal: source.signal }),
     redirect: source.redirect,
     referrer: source.referrer,
     referrerPolicy: source.referrerPolicy,
     integrity: source.integrity,
     ...(body ? { body, duplex: "half" } : { keepalive: source.keepalive }),
   } as RequestInit;
+}
+
+function wrapResponseBody(response: Response, onDone: () => void): Response {
+  const reader = response.body!.getReader();
+  let finished = false;
+  const finish = (): void => {
+    if (finished) return;
+    finished = true;
+    onDone();
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          finish();
+        } else {
+          controller.enqueue(value);
+        }
+      } catch (error) {
+        controller.error(error);
+        finish();
+      }
+    },
+    async cancel(reason) {
+      finish();
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
+  return new Response(stream, {
+    headers: response.headers,
+    status: response.status,
+    statusText: response.statusText,
+  });
 }
 
 function routedRequestInit(

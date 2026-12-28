@@ -97,6 +97,8 @@ export interface AiSdkNetworkConfig {
   caCertFile?: string;
   httpProxy?: string;
   noProxy?: string;
+  /** F-8: explicit opt-in to proxy loopback targets (local mitmproxy). */
+  proxyLoopback?: boolean;
 }
 
 export interface AiSdkResolvedModel {
@@ -211,11 +213,31 @@ const loadUndici = () =>
     fetch: (input: string, init?: RequestInit) => Promise<Response>;
   }>);
 
+function readFetchDispatcher(
+  input: Parameters<ProviderFetch>[0],
+  init: Parameters<ProviderFetch>[1],
+): unknown {
+  const fromInit = (init as { dispatcher?: unknown } | undefined)?.dispatcher;
+  if (fromInit !== undefined) return fromInit;
+  return input instanceof Request
+    ? (input as Request & { dispatcher?: unknown }).dispatcher
+    : undefined;
+}
+
 /** 缺省底层出口：带钉住 dispatcher 的请求必须用同源 undici（global fetch 不认 npm 版 Agent）。 */
-const pinAwareFetch: ProviderFetch = async (input, init) =>
-  (init as { dispatcher?: unknown } | undefined)?.dispatcher !== undefined
-    ? (await loadUndici()).fetch(input as string, init)
-    : globalThis.fetch(input, init);
+const pinAwareFetch: ProviderFetch = async (input, init) => {
+  const dispatcher = readFetchDispatcher(input, init);
+  if (dispatcher !== undefined) {
+    const undiciFetch = (await loadUndici()).fetch as unknown as ProviderFetch;
+    return undiciFetch(
+      input,
+      (init as { dispatcher?: unknown } | undefined)?.dispatcher !== undefined
+        ? init
+        : ({ ...init, dispatcher } as RequestInit),
+    );
+  }
+  return globalThis.fetch(input, init);
+};
 
 export class AiSdkModelExecution {
   private readonly env: EnvRecord;
@@ -800,6 +822,10 @@ export class AiSdkModelExecution {
       // Request init 不经 `new Request(target, request)` 重建：展开为普通 init（流式 body 带 duplex），
       // 并把 Request 上的 dispatcher 显式带到 init，下游各层只从 init 读取钉住的 dispatcher。
       const dispatch = (target: string, targetInit: RequestInit) => {
+        // F-2: surface the abort reason instead of a Request-construction TypeError.
+        if (targetInit instanceof Request && targetInit.signal.aborted) {
+          throw targetInit.signal.reason;
+        }
         if (!(targetInit instanceof Request)) return requestTransport(target, targetInit);
         const dispatcher = (targetInit as Request & { dispatcher?: unknown }).dispatcher;
         const plainInit = plainInitFromRequest(targetInit);
@@ -927,13 +953,48 @@ export class AiSdkModelExecution {
     if (current) {
       return current;
     }
+    // F-3: an injected global-fetch-backed transport may strip the
+    // unknown `dispatcher` init field and silently drop the DNS pin.
+    // When the pinned dispatcher is a real undici Agent (has
+    // `dispatch`), fail closed if the injected transport never
+    // dispatches through it; transports without a dispatchable Agent
+    // (test doubles recording the init) keep the previous contract.
+    const injectedTransport = this.baseTransport;
+    const baseFetch: ProviderFetch = injectedTransport
+      ? async (input, init) => {
+          const dispatcher = readFetchDispatcher(input, init) as
+            | { dispatch?: (...args: unknown[]) => unknown }
+            | undefined;
+          if (dispatcher && typeof dispatcher.dispatch === "function") {
+            let honored = false;
+            const originalDispatch = dispatcher.dispatch.bind(dispatcher);
+            dispatcher.dispatch = (...args: unknown[]) => {
+              honored = true;
+              return originalDispatch(...args);
+            };
+            try {
+              const response = await injectedTransport(input, init);
+              if (!honored) {
+                throw new Error(
+                  `供应商请求 DNS 钉住未被注入的 transport 支持，拒绝未钉住发送: ${String(input instanceof Request ? input.url : input)}`,
+                );
+              }
+              return response;
+            } finally {
+              dispatcher.dispatch = originalDispatch;
+            }
+          }
+          return injectedTransport(input, init);
+        }
+      : pinAwareFetch;
     const networkTransport = createProviderProxyFetch({
       caCertFile: this.network.caCertFile,
       directOrigin,
       env: this.env,
-      fetch: this.baseTransport ?? pinAwareFetch,
+      fetch: baseFetch,
       httpProxy: this.network.httpProxy,
       noProxy: this.network.noProxy,
+      proxyLoopback: this.network.proxyLoopback,
     });
     // 观测若放在底层 fetch 注入点，配置代理或 CA 时会被网络适配器绕过。
     const observedTransport = this.observeTransport?.(networkTransport) ?? networkTransport;
@@ -1288,6 +1349,7 @@ interface ProviderProxyFetchOptions {
   fetch?: ProviderFetch;
   httpProxy?: string;
   noProxy?: string;
+  proxyLoopback?: boolean;
 }
 
 function createProviderProxyFetch(options: ProviderProxyFetchOptions): ProviderFetch {

@@ -19,6 +19,9 @@ interface NetworkProxyFetchOptions {
   fetch?: NetworkFetch;
   httpProxy?: string;
   noProxy?: string;
+  /** F-8: explicit opt-in to proxy loopback targets (e.g. a local mitmproxy
+   * on loopback); loopback is direct by default. */
+  proxyLoopback?: boolean;
 }
 
 interface NormalizedFetchRequest {
@@ -72,7 +75,8 @@ export function createNetworkProxyFetch(options: NetworkProxyFetchOptions): Netw
     // 字面量 loopback 则把提示词和密钥发给代理（代理连到的是它自己的 loopback）。
     // 修复：loopback 与调用方声明的本地 origin 一律直连。
     const proxyUrl =
-      requestUrl.origin === options.directOrigin || isLoopbackHost(requestUrl.hostname)
+      requestUrl.origin === options.directOrigin ||
+      (options.proxyLoopback !== true && isLoopbackHost(requestUrl.hostname))
         ? undefined
         : resolveProxyUrlForRequest(requestUrl, options);
     const caCertFile = resolveTlsCaCertFile(options);
@@ -87,13 +91,13 @@ export function createNetworkProxyFetch(options: NetworkProxyFetchOptions): Netw
     // 根因：此前配置代理时直接丢弃钉住，代理按域名重新解析并建连，出口校验与实际连接之间可被
     // DNS rebinding 绕过。修复：经代理隧道连到出口校验过的地址（TLS SNI/证书仍用原 host），
     // 兑现不了钉住时失败关闭，不退回未钉住的代理请求。
-    const pinnedAddress = pinned
-      ? resolveProxyPinnedAddress(dispatcher, requestUrl, proxyUrl)
+    const pinnedAddresses = pinned
+      ? resolveProxyPinnedAddresses(dispatcher, requestUrl, proxyUrl)
       : undefined;
     const request = await normalizeFetchRequest(input, init);
     return fetchWithAgent(request, {
       ca: caCertFile ? getTlsCaBundle() : undefined,
-      pinnedAddress,
+      pinnedAddresses,
       proxyUrl,
     });
   };
@@ -104,36 +108,44 @@ function hasNetworkFetchPolicy(options: NetworkProxyFetchOptions): boolean {
 }
 
 function isLoopbackHost(hostname: string): boolean {
+  // F-4: strip brackets/trailing dots BEFORE IP classification so
+  // `127.0.0.1.` is recognised; contracts helpers canonicalise
+  // shorthand IPv4 forms (`0177.0.0.1`, `0x7f000001`) themselves.
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (host === "localhost" || host.endsWith(".localhost")) return true;
-  return (
-    getIpAddressVersion(host) !== 0 &&
-    (getPublicEgressIpBlockReason(host)?.reason.startsWith("loopback") ?? false)
-  );
+  if (getIpAddressVersion(host) === 0) return false;
+  // F-4: unspecified addresses (0.0.0.0/8, ::) are this-machine too —
+  // proxying them would reach the proxy's own loopback, so direct.
+  const reason = getPublicEgressIpBlockReason(host)?.reason ?? "";
+  return reason.startsWith("loopback") || reason.startsWith("unspecified");
 }
 
-function resolveProxyPinnedAddress(
+function resolveProxyPinnedAddresses(
   dispatcher: unknown,
   url: URL,
   proxyUrl: string | undefined,
-): string {
+): string[] {
   const addresses =
     typeof dispatcher === "object" && dispatcher !== null
       ? pinnedDispatcherAddresses.get(dispatcher)
       : undefined;
-  // 根因：解析结果按 verbatim 顺序常以 IPv6 开头，代理没有 IPv6 出口时固定取首个会让请求全部失败。
-  // 代理路径只能给一个连接目标，优先取 IPv4。
-  const address = (addresses?.find((entry) => entry.family === 4) ?? addresses?.[0])?.address;
+  // F-5: order IPv4 first (a proxy may lack IPv6 egress) but keep the
+  // rest as fallbacks — fetchWithAgent tries each validated address
+  // in turn instead of letting one dead IPv4 fail every request.
+  const ordered = [
+    ...(addresses?.filter((entry) => entry.family === 4) ?? []),
+    ...(addresses?.filter((entry) => entry.family !== 4) ?? []),
+  ].map((entry) => entry.address);
   // 只有 SOCKS 代理保证连到给定地址：其余代理转发明文 http 时按 Host 头拼绝对 URI、自行解析域名；
   // PAC（pac+*）还会拿钉住的 IP 而非域名做规则判断，并可能返回 HTTP 代理。两者都失败关闭。
   const proxyProtocol = proxyUrl ? new URL(proxyUrl).protocol : "";
   const proxyResolvesHost =
     proxyProtocol.startsWith("pac+") ||
     (url.protocol === "http:" && !proxyProtocol.startsWith("socks"));
-  if (!address || proxyResolvesHost) {
+  if (ordered.length === 0 || proxyResolvesHost) {
     throw new Error(`代理无法兑现供应商请求 DNS 钉住: ${url.protocol}//${url.host}`);
   }
-  return address;
+  return ordered;
 }
 
 function readFetchInputUrl(input: Parameters<NetworkFetch>[0]): URL | undefined {
@@ -176,6 +188,30 @@ async function normalizeFetchRequest(
 }
 
 function fetchWithAgent(
+  request: NormalizedFetchRequest,
+  options: { ca?: (string | Buffer)[]; pinnedAddresses?: string[]; proxyUrl?: string },
+): Promise<Response> {
+  // F-5: try each validated pinned address (IPv4 first) until one
+  // establishes the tunnel; a failure before response headers falls
+  // through to the next family instead of failing every request.
+  const addresses = options.pinnedAddresses?.length ? options.pinnedAddresses : [undefined];
+  const attempt = async (index: number): Promise<Response> => {
+    try {
+      return await attemptFetchWithAgent(request, {
+        ...options,
+        pinnedAddress: addresses[index],
+      });
+    } catch (error) {
+      if (request.signal?.aborted || index + 1 >= addresses.length) {
+        throw error;
+      }
+      return attempt(index + 1);
+    }
+  };
+  return attempt(0);
+}
+
+function attemptFetchWithAgent(
   request: NormalizedFetchRequest,
   options: { ca?: (string | Buffer)[]; pinnedAddress?: string; proxyUrl?: string },
 ): Promise<Response> {
@@ -228,7 +264,11 @@ function fetchWithAgent(
 
     clientRequest = transport.request(
       {
-        agent: createRequestAgent(request.url, { ...options, signal }),
+        agent: createRequestAgent(request.url, {
+          ...options,
+          servername: options.pinnedAddress ? request.url.hostname : undefined,
+          signal,
+        }),
         // 钉住时连接目标换成校验地址，Host 头与 TLS servername 保持原 host（虚拟主机与证书校验）。
         headers: {
           ...(options.pinnedAddress ? { host: request.url.host } : {}),
@@ -280,16 +320,44 @@ function abortReason(signal: AbortSignal | undefined): Error {
 
 function createRequestAgent(
   url: URL,
-  options: { ca?: (string | Buffer)[]; proxyUrl?: string; signal?: AbortSignal },
+  options: {
+    ca?: (string | Buffer)[];
+    proxyUrl?: string;
+    servername?: string;
+    signal?: AbortSignal;
+  },
 ): http.Agent | https.Agent | ProxyAgent {
   if (options.proxyUrl) {
-    return new ProxyAgent({
+    const agent = new ProxyAgent({
       ca: options.ca,
       // CONNECT 返回前 socket 尚未归属 ClientRequest，取消必须抵达建连层。
       signal: options.signal,
       getProxyForUrl: () => options.proxyUrl ?? "",
-      httpsAgent: options.ca ? new https.Agent({ ca: options.ca }) : undefined,
-    }) as unknown as http.Agent;
+      httpsAgent:
+        options.ca || options.servername
+          ? new https.Agent({ ca: options.ca, servername: options.servername })
+          : undefined,
+    }) as unknown as http.Agent & {
+      createConnection: (...args: unknown[]) => unknown;
+    };
+    // F-1: for a pinned proxied HTTPS request the CONNECT authority is
+    // the validated IP, so the TLS SNI/certificate name must be forced
+    // to the original hostname at the agent layer — the top-level
+    // `servername` on transport.request does not survive the
+    // proxy-agent/node-tls path. Inject it into the createConnection
+    // options the proxy agent forwards to the TLS handshake.
+    if (options.servername) {
+      const servername = options.servername;
+      const originalCreateConnection = agent.createConnection.bind(agent);
+      agent.createConnection = (...args: unknown[]) => {
+        const connectOptions = args[1];
+        if (connectOptions && typeof connectOptions === "object") {
+          (connectOptions as Record<string, unknown>).servername = servername;
+        }
+        return originalCreateConnection(...args);
+      };
+    }
+    return agent;
   }
 
   if (url.protocol === "https:") {

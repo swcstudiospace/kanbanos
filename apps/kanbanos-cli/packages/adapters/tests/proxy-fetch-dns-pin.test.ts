@@ -78,6 +78,8 @@ describe("network proxy fetch DNS pin", () => {
     "http://localhost:11434/v1",
     "http://model.localhost/v1",
     "http://127.0.0.2:11434/v1",
+    "http://127.0.0.1.:11434/v1",
+    "http://0.0.0.0:11434/v1",
     "http://[::1]:11434/v1",
     "https://localhost:11434/v1",
   ])("connects directly to loopback %s despite a proxy", async (url) => {
@@ -88,6 +90,21 @@ describe("network proxy fetch DNS pin", () => {
     await expect((await fetch(url, init)).text()).resolves.toBe("direct");
     expect(directFetch).toHaveBeenCalledWith(url, init);
     expect(connectTargets).toEqual([]);
+  });
+
+  it("proxies loopback only when explicitly opted in (F-8)", async () => {
+    const directFetch = vi.fn<typeof globalThis.fetch>();
+    const fetch = createNetworkProxyFetch({
+      env: {},
+      fetch: directFetch,
+      httpProxy: proxyUrl,
+      proxyLoopback: true,
+    });
+
+    await fetch("https://localhost:11434/v1").catch(() => undefined);
+
+    expect(connectTargets).toEqual(["localhost:11434"]);
+    expect(directFetch).not.toHaveBeenCalled();
   });
 
   it("connects directly to a declared local provider origin", async () => {
@@ -102,7 +119,7 @@ describe("network proxy fetch DNS pin", () => {
     await expect((await fetch("http://192.168.1.20:11434/v1/chat")).text()).resolves.toBe("direct");
   });
 
-  it("prefers a validated IPv4 address for the proxy tunnel", async () => {
+  it("prefers IPv4 for the proxy tunnel and falls back to IPv6 (F-5)", async () => {
     const fetch = createNetworkProxyFetch({ env: {}, fetch: vi.fn(), httpProxy: proxyUrl });
     const dispatcher = {};
     registerPinnedDispatcherAddresses(dispatcher, [
@@ -114,7 +131,11 @@ describe("network proxy fetch DNS pin", () => {
       dispatcher,
     } as RequestInit).catch(() => undefined);
 
-    expect(connectTargets).toEqual([`${PINNED_ADDRESS}:443`]);
+    // The test proxy rejects every CONNECT, so the IPv4 attempt fails
+    // and the validated IPv6 address is tried next.
+    expect(connectTargets[0]).toBe(`${PINNED_ADDRESS}:443`);
+    expect(connectTargets).toHaveLength(2);
+    expect(connectTargets[1]).toContain("248:1893");
   });
 
   it.each(["http://provider.example.com/v1", "https://provider.example.com/v1"])(
@@ -143,6 +164,8 @@ describe("network proxy fetch DNS pin", () => {
 
       expect(bundle).toHaveLength(rootCertificates.length + 1);
       expect(String(bundle?.at(-1))).toBe("custom-ca");
+      // F-7: the bundle is cached per CA file instead of re-copied per request.
+      expect(loadTlsCaBundle({ caCertFile })).toBe(bundle);
     } finally {
       await rm(directory, { force: true, recursive: true });
     }

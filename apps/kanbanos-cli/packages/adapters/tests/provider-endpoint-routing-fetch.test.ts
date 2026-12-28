@@ -195,6 +195,46 @@ describe("provider endpoint routing fetch", () => {
     expect(sentDispatcher).toBe(routedPin);
   });
 
+  it("surfaces the abort reason for an aborted signal with a body (F-2)", async () => {
+    const controller = new AbortController();
+    const source = new Request(SOURCE_ZAI, {
+      body: "payload",
+      method: "POST",
+      signal: controller.signal,
+    });
+    const reason = new Error("caller cancelled");
+    controller.abort(reason);
+
+    // Reconstruction must not leak undici's aborted-signal TypeError.
+    const rebuilt = new Request(TARGET, plainInitFromRequest(source));
+    await expect(rebuilt.text()).resolves.toBe("payload");
+
+    const fetch = createProviderEndpointRoutingFetch({
+      fetch: vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 204 })),
+      routingPort: { resolve: async () => ({ routed: true, url: TARGET }) },
+    });
+    await expect(fetch(source)).rejects.toBe(reason);
+  });
+
+  it("closes the routed dispatcher only after the body is consumed (F-6)", async () => {
+    const close = vi.fn(async () => undefined);
+    const fetch = createProviderEndpointRoutingFetch({
+      fetch: vi.fn<typeof globalThis.fetch>(
+        async () =>
+          new Response("data: first\n\ndata: second\n\n", {
+            headers: { "content-type": "text/event-stream" },
+          }),
+      ),
+      routingPort: { resolve: async () => ({ routed: true, url: TARGET }) },
+      pinRoutedDestination: async () => ({ close }),
+    });
+
+    const response = await fetch(SOURCE_ZAI);
+    expect(close).not.toHaveBeenCalled();
+    await expect(response.text()).resolves.toBe("data: first\n\ndata: second\n\n");
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it("rebuilds a keepalive Request with a body without passing back refused fields", async () => {
     const source = new Request(SOURCE_ZAI, { body: "payload", keepalive: true, method: "POST" });
 
