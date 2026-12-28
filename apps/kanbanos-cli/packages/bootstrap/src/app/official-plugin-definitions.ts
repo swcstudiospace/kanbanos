@@ -415,7 +415,9 @@ export const OFFICIAL_PLUGIN_DEFINITIONS: readonly OfficialPluginDefinition[] = 
       category: "utilities",
       displayName: "KanbanOS Guide",
       displayName_i18n: { "zh-CN": "KanbanOS 使用指南" },
-      icon: `${OFFICIAL_PLUGIN_ASSETS_BASE_URL}/kanbanos-guide/icon.png`,
+      // 根因：改名时把 CDN 资源目录一起改了，但供应商 CDN 上的目录仍叫 zcode-guide（UI 与桌面
+      // E2E 也按此引用），改后的地址取不到图标。
+      icon: `${OFFICIAL_PLUGIN_ASSETS_BASE_URL}/zcode-guide/icon.png`,
       description_i18n: {
         "zh-CN": "提供 KanbanOS 配置指南与插件、技能、MCP、命令和钩子诊断。",
       },

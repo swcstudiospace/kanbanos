@@ -2,6 +2,8 @@
 // 接受 Muse AI 提供的不透明桥接 token，向桥接端点发起真实的主动校验（GET + Bearer），
 // 成功后把 token/端点/校验时间写入共享凭据库；任何结果、错误或日志都不包含 token。
 import {
+  createMcpTransportFetch,
+  type NetworkEgressEnvPolicy,
   createSharedKanbanOSCredentialStore,
   type SharedKanbanOSCredentialStore,
 } from "@kanbanos/adapters";
@@ -48,6 +50,8 @@ export interface CreateMuseBridgePortOptions {
   readonly store: Pick<MuseBridgeCredentialStore, "loadMany" | "updateMany">;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly fetchFn?: MuseBridgeFetch;
+  /** 未注入 fetchFn 时，默认出口使用的代理/CA 设置。 */
+  readonly network?: NetworkEgressEnvPolicy;
   readonly webSocketCtor?: MuseBridgeWebSocketCtor;
   readonly now?: () => number;
   readonly verifyTimeoutMs?: number;
@@ -221,7 +225,9 @@ export function createMuseBridgePort(
   options: CreateMuseBridgePortOptions,
 ): KanbanOSProtocolMuseBridgePort {
   const env = options.env ?? {};
-  const fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
+  // 根因：默认值曾是裸全局 fetch，不认代理与自定义 CA；默认经 Adapter 网络边界发送。
+  const fetchFn =
+    options.fetchFn ?? createMcpTransportFetch({ env: { ...env }, network: options.network });
   const now = options.now ?? (() => Date.now());
   const timeoutMs = options.verifyTimeoutMs ?? MUSE_BRIDGE_VERIFY_TIMEOUT_MS;
   const webSocketCtor = options.webSocketCtor;
@@ -331,6 +337,7 @@ export function createMuseBridgePortFromEnv(options: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly onConnected?: (token: string) => Promise<void> | void;
   readonly fetchFn?: MuseBridgeFetch;
+  readonly network?: NetworkEgressEnvPolicy;
   readonly webSocketCtor?: MuseBridgeWebSocketCtor;
   readonly store?: Pick<SharedKanbanOSCredentialStore, "loadMany" | "updateMany">;
 }): KanbanOSProtocolMuseBridgePort {
@@ -341,6 +348,7 @@ export function createMuseBridgePortFromEnv(options: {
     store,
     env: options.env,
     ...(options.fetchFn === undefined ? {} : { fetchFn: options.fetchFn }),
+    ...(options.network === undefined ? {} : { network: options.network }),
     ...(options.webSocketCtor === undefined ? {} : { webSocketCtor: options.webSocketCtor }),
     ...(options.onConnected === undefined ? {} : { onConnected: options.onConnected }),
   });

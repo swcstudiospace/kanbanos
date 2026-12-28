@@ -173,6 +173,14 @@
       "owner": "Lane E: Realm client",
       "pattern": "^zcode$",
       "paths": ["docs/realm-upstream-requests.md"]
+    },
+    {
+      "id": "builtin-config-published-endpoint",
+      "class": "keep",
+      "reason": "Published external endpoint zcode.z.ai: the account plan providers call https://zcode.z.ai/api/v1/{zcode-plan,off-peak,highspeed}/anthropic, so the baseUrlMatch rules must match that host and path (third-party service name, not our brand).",
+      "owner": "provider config",
+      "pattern": "^zcode$",
+      "paths": ["config/provider/kanbanos-builtin.json", "config/provider/kanbanos-builtin.test.json"]
     }
   ]
 }

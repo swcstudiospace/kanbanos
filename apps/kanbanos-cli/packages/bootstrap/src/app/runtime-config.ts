@@ -1,6 +1,10 @@
 import type { ConfigResult } from "@kanbanos/adapters/config";
 import { GEN_UI_OUTPUT_ROOT_ENV } from "@kanbanos/shared/node";
-import { resolveInitialModelSelection, type ModelSelectionOptions } from "@kanbanos/provider";
+import {
+  completeNewModelSelection,
+  resolveInitialModelSelection,
+  type ModelSelectionOptions,
+} from "@kanbanos/provider";
 import { resolveBashTimeoutPolicy, type AgentProfile, type AgentRuntimeConfig } from "@kanbanos/core";
 import type { BuiltInSubagentModelSelectionOverrides, BuiltInSubagentName } from "@kanbanos/shared";
 import {
@@ -217,9 +221,17 @@ function resolveInitialRegistrySelection(
   }
 
   if (options.resume) return undefined;
+  const view = registry.getView();
+  const configured = options.configuredDefaultModelSelection;
+  // 根因：旧 CLI 的 model.main 导入后只有模型身份、没有档位。取消 Registry 首项兜底后它被判为
+  // 不可选，已配置默认模型的用户首发即被要求重新选模型。仅在全新会话初始化时按主动选模型
+  // 的同一规则补档位；已写明但失效的档位不替换。
   const initial = resolveInitialModelSelection({
-    configuredDefault: options.configuredDefaultModelSelection,
-    registry: registry.getView(),
+    configuredDefault:
+      configured && configured.options?.reasoningLevel === undefined
+        ? (completeNewModelSelection(view, configured) ?? configured)
+        : configured,
+    registry: view,
   });
   if (initial.source === "none") return undefined;
   const resolved = resolveRegistryOwnedModelSelection(registry, initial.selection);
