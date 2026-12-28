@@ -64,6 +64,44 @@ describe("swarm supervision", () => {
     await supervision.dispose();
   });
 
+  it("retries loading after an initially absent checkout instead of caching undefined", async () => {
+    const lateRoot = mkdtempSync(join(tmpdir(), "swarm-supervision-late-"));
+    try {
+      const supervisor: SwarmSupervisorPort = {
+        start: vi.fn(async () => ({}) as never),
+        drain: vi.fn(async () => {}),
+        stop: vi.fn(async () => {}),
+        healthWire: () => ({ status: "down", generation: 0, roster: [], quarantined: [] }),
+      };
+      const exec: Exec = async (command) => ({
+        code: 0,
+        stdout: command === "git" ? manifest.pinnedSha : "99.0.0",
+        stderr: "",
+      });
+      const supervision = createSwarmSupervision({
+        moduleDir: lateRoot,
+        env: {},
+        exec,
+        warn: () => {},
+        createSupervisor: () => supervisor,
+      });
+      await expect(supervision.health()).resolves.toMatchObject({ status: "down", reason: "not-bundled" });
+      mkdirSync(join(lateRoot, "connectors"), { recursive: true });
+      copyFileSync(LOCK, join(lateRoot, "connectors/connectors.lock.json"));
+      for (const file of [manifest.checkoutMarker, ...manifest.requiredPaths]) {
+        const path = join(lateRoot, manifest.submodulePath, file);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, "");
+      }
+      supervision.setEnabled(true);
+      await supervision.health();
+      expect(supervisor.start).toHaveBeenCalledTimes(1);
+      await supervision.dispose();
+    } finally {
+      rmSync(lateRoot, { recursive: true, force: true });
+    }
+  });
+
   it("never supervises a version-mismatched checkout", async () => {
     const { supervisor, supervision } = harness("0".repeat(40));
     supervision.setEnabled(true);

@@ -367,6 +367,22 @@ describe("PhoenixSupervisor", () => {
     }
   }, 15_000);
 
+  it("repeated drain()/stop() from stopped preserves the terminal drained reason", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort(), drainTimeoutMs: 5_000 });
+    try {
+      await supervisor.start();
+      await supervisor.drain();
+      expect(kanbanosSwarmHealthSchema.parse(supervisor.healthWire(roster))).toMatchObject({ status: "stopped", reason: "drained" });
+      await supervisor.drain();
+      expect(kanbanosSwarmHealthSchema.parse(supervisor.healthWire(roster))).toMatchObject({ status: "stopped", reason: "drained" });
+      await supervisor.stop();
+      expect(kanbanosSwarmHealthSchema.parse(supervisor.healthWire(roster))).toMatchObject({ status: "stopped", reason: "drained" });
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
   it("off → on → off during one drain cancels the queued start (spec § Drain, acceptance 26)", async () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort(), drainTimeoutMs: 5_000 });

@@ -93,8 +93,9 @@ async function toAgentProfile(checkout: string, agent: SwarmRosterEntry): Promis
     try {
       const text = await readFile(join(checkout, ".claude/agents", `${agent.slug}.md`), "utf8");
       instructions = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/u, "").trim();
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    } catch {
+      // Unreadable profile file (non-ENOENT included): fall back to the
+      // manifest description/instructions below instead of losing every agent.
     }
   }
   return {
