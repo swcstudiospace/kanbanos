@@ -2204,6 +2204,12 @@ exceptions:
     rule: unmanaged-new-file
     paths: [packages/shared/src/official-glm-model-id.ts]
     reason: 已有官方型号清单仅追加 GLM-5.4，供权益响应大小写归一与既有统计白名单复用（docs/builtin-provider-maintenance/glm-5-4.md）；不改归一函数、请求 ID 或模块边界，不为枚举维护接管整个 shared 包。
+  - id: onboarding-providers-reconcile-and-resume
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/root/useOnboardingProvidersReconcile.ts
+      - packages/ui/src/settings/ProviderResume.tsx
+    reason: provider 引导步骤的状态对账与 Settings 续接提示；独立成文件避免继续膨胀超限的 Root / ModelProviderSection，本次不接管整个 ui 未受管模块。
   - id: region-copy-suggested-prompts-edit
     rule: unmanaged-new-file
     paths: [packages/ui/src/v4/featureSuggestedPrompts.ts]
@@ -2882,6 +2888,12 @@ exceptions:
     rule: unmanaged-new-file
     paths: [apps/kanbanos-cli/packages/adapters/src/model/wire-readers.ts]
     reason: 各 wire fetch 垫片共享的限长读取与帧校验工具，仅由同目录垫片调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (SPE-53329)。
+  - id: ui-login-onboarding-fields-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/login/CustomProviderFields.tsx
+      - packages/ui/src/login/ProviderCredentialAlert.tsx
+    reason: 首启 Provider 引导的自定义字段子表单与凭据校验提示，只由同目录登录表单渲染；不新增状态 owner 或协议，ui 整体仍未受管 (SPE-52300)。
   - id: ui-board-notion-issue-move-unmanaged-new-file
     rule: unmanaged-new-file
     paths: [packages/ui/src/board/notionIssueMove.ts]

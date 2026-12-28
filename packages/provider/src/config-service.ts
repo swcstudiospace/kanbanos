@@ -753,7 +753,8 @@ async function dispatchFetch(
     if (options.pinnedFetch) return options.pinnedFetch(url, init);
     throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(url)}`);
   }
-  return (options.fetchImpl ?? fetch)(url, init);
+  // 缺省 global fetch 必须以 `fetch(...)` 形式调用；`(a ?? fetch)(...)` 在部分运行时会抛 Illegal invocation。
+  return options.fetchImpl ? options.fetchImpl(url, init) : fetch(url, init);
 }
 
 function isIpLiteralHost(hostnameRaw: string): boolean {
