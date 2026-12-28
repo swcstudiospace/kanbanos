@@ -1906,8 +1906,8 @@ export async function runKanbanOSProtocolAgent(
       env: options.env,
       logger,
     });
-    // Swarm 名册与 Phoenix supervisor 进程级唯一一份；启动在后台，不阻塞协议启动。
-    swarmRuntime = createSwarmRuntime({ boot: connectorBoot, env: options.env, logger });
+    // Swarm 名册进程级唯一一份；读取在后台，不阻塞协议启动。Phoenix 由 Electron Main 监管。
+    swarmRuntime = createSwarmRuntime({ boot: connectorBoot, logger });
     const assembleSessionHooks = createSessionHookAssembler(
       {
         isCoreReady: () => connectorBoot?.snapshot()?.core.status.state === "ready",
@@ -2296,7 +2296,6 @@ export async function runKanbanOSProtocolAgent(
       providerLogin: providerLoginPort,
       museBridge: museBridgePort,
       substrate: substratePort,
-      swarm: swarmRuntime,
       toolkit: {
         snapshot: async () => {
           await connectorBoot?.rootsReady;
@@ -2316,7 +2315,7 @@ export async function runKanbanOSProtocolAgent(
             // F-2: a credential supplied since a 401/missing-credential start re-triggers attach.
             if (enabled) substrateRegistry.notifyCredentialAvailable();
           }
-          // Swarm 开关即 Phoenix 监管开关：关 → drain，开 → 后台启动。
+          // Swarm 开关决定名册子代理与 swarm_* 工具是否进入会话。
           if (id === "swarm") swarmRuntime?.setEnabled(enabled);
           // 关闭立即体现在快照里；启用后必须等重新探测结束，调用方才能看到 ready/unavailable 而不是停在 disabled。
           if (!enabled) return connectorBoot?.snapshot();
@@ -2772,7 +2771,6 @@ export async function runKanbanOSProtocolAgent(
     });
     throw error;
   } finally {
-    await swarmRuntime?.dispose();
     connectorBoot?.close();
     substrateRegistry?.dispose();
     // Bounded disposal, like the per-session sweep below: a startup-plugin

@@ -1,4 +1,4 @@
-import { CONNECTOR_IDS } from "@kanbanos/connectors";
+import { CONNECTOR_IDS } from "./contract.js";
 
 export interface ConnectorDisableAttempt {
   readonly id: string;

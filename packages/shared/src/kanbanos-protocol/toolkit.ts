@@ -398,7 +398,6 @@ export type KanbanOSBoardSnapshotResult = z.infer<typeof kanbanosBoardSnapshotRe
 export const KANBANOS_TOOLKIT_METHODS = {
   toolkitSnapshot: "toolkit/snapshot",
   toolkitToggle: "toolkit/toggle",
-  swarmHealth: "swarm/health",
   substrateAttachStatus: "substrate/attachStatus",
   substrateSteeringPause: "substrate/steeringPause",
   substrateSteering: "substrate/steering",

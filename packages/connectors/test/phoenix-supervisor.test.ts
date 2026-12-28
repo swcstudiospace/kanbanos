@@ -367,6 +367,27 @@ describe("PhoenixSupervisor", () => {
     }
   }, 15_000);
 
+  it("off → on → off during one drain cancels the queued start (spec § Drain, acceptance 26)", async () => {
+    const stub = makeStub();
+    const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort(), drainTimeoutMs: 5_000 });
+    try {
+      await supervisor.start();
+      let release!: () => void;
+      const inFlight = supervisor.dispatch(() => new Promise<void>((resolve) => { release = resolve; }));
+      const off = supervisor.drain();
+      const on = supervisor.start();
+      const offAgain = supervisor.drain();
+      release();
+      await Promise.all([inFlight, off, on, offAgain]);
+      expect(supervisor.status().phase).toBe("stopped");
+      expect(stub.records()).toHaveLength(1);
+      // 之后的开启仍然正常启动。
+      expect((await supervisor.start()).phase).toBe("listening");
+    } finally {
+      await supervisor.stop();
+    }
+  }, 15_000);
+
   it("F-25: concurrent drain() calls both settle when the in-flight dispatch finishes (no lost resolver)", async () => {
     const stub = makeStub();
     const supervisor = supervisorFor(stub, "good", { preferredPort: await freePort(), drainTimeoutMs: 5_000 });

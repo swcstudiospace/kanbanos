@@ -427,7 +427,10 @@ import { IOnboardingRecordService } from "./onboarding/onboardingRecord.js";
 import { ICredentialService } from "./credential/credential.js";
 import { IBroadcastService } from "./broadcast/broadcast.js";
 import { IKanbanOSTaskService } from "./session/kanbanosTaskService.js";
-import { IKanbanOSAgentService } from "./kanbanos-agent/kanbanosAgent.js";
+import {
+  IKanbanOSAgentService,
+  type KanbanOSSwarmSupervisionPort,
+} from "./kanbanos-agent/kanbanosAgent.js";
 import type { CuaOperationStateReporter } from "./kanbanos-agent/cuaOperationTurnTracker.js";
 import { IKanbanOSSessionService } from "./kanbanos-session/kanbanosSession.js";
 import {
@@ -1259,6 +1262,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function createLocalServices(options: {
   /** Desktop 注入 Main 的私有加解密桥；系统主密钥不进入 Host/CLI。 */
   credentialCipherProvider?: CredentialCipher;
+  /** Desktop Window Host 注入 Main 的 Phoenix 监管端口；其他宿主不注入。 */
+  swarmSupervision?: KanbanOSSwarmSupervisionPort;
   /** 已鉴权 Desktop stdio 连接提供的私有回查频道；不作为公共 service 暴露。 */
   topicResourceRelayChannel?: (request: unknown) => IChannel;
   parentPort?: Parameters<typeof createBroadcastService>[0];
@@ -2397,6 +2402,7 @@ export function createLocalServices(options: {
   const worktreeRemovalGate = createWorktreeRemovalGate();
   const kanbanosAgentService = createKanbanOSAgentService({
     credentialCipherProvider,
+    swarmSupervision: options?.swarmSupervision,
     reportPluginTelemetryEvent: options?.reportPluginTelemetryEvent,
     runSessionOperation: (target, operation) =>
       worktreeRemovalGate.runSessionOperation(

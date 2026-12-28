@@ -2,6 +2,7 @@ import { mobilePluginDiscoveryTelemetrySchema, telemetryUiModeSchema } from "./t
 import { remoteConversationTelemetryEventSchema } from "./conversation-telemetry/remoteTelemetryEvent.js";
 import { databaseStartupControlSchema, databaseStartupStateSchema } from "./database-startup.js";
 import { mcpAppInstanceSchema } from "./mcp-apps/instance.js";
+import { kanbanosSwarmHealthSchema } from "./kanbanos-protocol/toolkit.js";
 import {
   DATA_BASE_DIR_FORBIDDEN_WINDOWS_INSTALL_DIR_ERROR_CODE,
   DATA_BASE_DIR_MIGRATION_CORRUPT_ERROR_CODE,
@@ -1021,6 +1022,22 @@ export const hostCredentialCipherRequestResponseSchema = credentialCipherRequest
   })
   .strict();
 
+export const hostSwarmHealthResultMessageSchema = z
+  .object({
+    type: z.literal("swarm-health-result"),
+    requestId: z.string().uuid(),
+    health: kanbanosSwarmHealthSchema,
+  })
+  .strict();
+
+export const hostSwarmSetEnabledResponseSchema = z
+  .object({ type: z.literal("swarm-set-enabled"), enabled: z.boolean() })
+  .strict();
+
+export const hostSwarmHealthRequestResponseSchema = z
+  .object({ type: z.literal("swarm-health-request"), requestId: z.string().uuid() })
+  .strict();
+
 /** 目标数据根路径上限：覆盖 Windows 长路径，同时限制私有通道载荷。 */
 const DATA_BASE_DIR_PATH_MAX_CHARS = 32_767;
 export const updateDataBaseDirPathSchema = z
@@ -1269,6 +1286,7 @@ export const hostIncomingMessageSchema = z.discriminatedUnion("type", [
   hostBrowserExtensionBackendsChangedMessageSchema,
   hostLocalMediaPreviewPathAuthorizeResultMessageSchema,
   hostCredentialCipherResultMessageSchema,
+  hostSwarmHealthResultMessageSchema,
   hostCredentialKeyShareResultMessageSchema,
   hostUpdateDataBaseDirMessageSchema,
   hostPluginSandboxRegisterResultMessageSchema,
@@ -1942,6 +1960,8 @@ export const hostResponseMessageSchema = z.discriminatedUnion("type", [
   hostBrowserExecuteRequestResponseSchema,
   hostLocalMediaPreviewPathAuthorizeRequestResponseSchema,
   hostCredentialCipherRequestResponseSchema,
+  hostSwarmSetEnabledResponseSchema,
+  hostSwarmHealthRequestResponseSchema,
   hostCredentialKeyShareRequestResponseSchema,
   hostDataBaseDirUpdateResultResponseSchema,
   hostPluginSandboxRegisterRequestResponseSchema,

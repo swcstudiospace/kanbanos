@@ -71,6 +71,7 @@
     "@babel/runtime": "^7.24.5",
     "@fiahfy/icns": "^0.0.7",
     "@kanbanos/client": "workspace:*",
+    "@kanbanos/connectors": "workspace:*",
     "@kanbanos/e2e-report": "workspace:*",
     "@kanbanos/kanbanos-cua": "workspace:*",
     "@kanbanos/provider": "workspace:*",

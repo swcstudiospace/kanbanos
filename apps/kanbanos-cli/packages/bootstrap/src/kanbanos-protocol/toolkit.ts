@@ -13,8 +13,6 @@ import { entryUrls, isSubstrateBearerEntry, urlTargets7410, urlTargetsLoopback74
 import {
   kanbanosProtocolEmptyResultSchema,
   kanbanosProtocolErrorCodes,
-  kanbanosSwarmHealthSchema,
-  type KanbanOSSwarmHealth,
   kanbanosSteeringPauseParamsSchema,
   kanbanosSteeringPauseResultSchema,
   kanbanosSteeringReceiveResultSchema,
@@ -71,18 +69,6 @@ function toolkitEntries(
       status: { state: "unavailable", reason: "credentials-missing" },
     },
   };
-}
-
-/** `swarm/health`：没有 swarm 端口（嵌入/测试装配）时如实报 `down` 和空名册。 */
-export async function getSwarmHealth(
-  context: KanbanOSProtocolAgentServerContext,
-  rawParams: unknown,
-): Promise<KanbanOSSwarmHealth> {
-  parseParams(kanbanosProtocolEmptyResultSchema, rawParams);
-  return kanbanosSwarmHealthSchema.parse(
-    // generation 是必填字段：缺端口时少了它，parse 会直接抛错而不是如实报 down。
-    (await context.swarm?.health()) ?? { status: "down", generation: 0, roster: [], quarantined: [] },
-  );
 }
 
 /**

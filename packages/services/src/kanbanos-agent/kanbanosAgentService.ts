@@ -126,7 +126,6 @@ import {
   kanbanosSteeringPauseResultSchema,
   kanbanosSteeringReceiveResultSchema,
   kanbanosSubstrateAttachStatusResultSchema,
-  kanbanosSwarmHealthSchema,
   KANBANOS_TOOLKIT_TOOL_IDS,
   type KanbanOSToolkitToolId,
   kanbanosWorkspaceMcpTrustResultSchema,
@@ -372,6 +371,7 @@ import type {
   KanbanOSAgentConnectionFlowParams,
   KanbanOSAgentSessionsIndexSubscribeParams,
   KanbanOSAgentWorkspaceConfigSubscribeParams,
+  KanbanOSSwarmSupervisionPort,
 } from "./kanbanosAgent.js";
 import { HOST_WORKTREE_COMMAND } from "./kanbanosAgent.js";
 import {
@@ -1305,6 +1305,8 @@ interface CreateKanbanOSAgentServiceBaseOptions extends Omit<
   };
   /** 已连接的内置 CLI 复用宿主加解密，不直接访问桌面系统钥匙串。 */
   credentialCipherProvider?: CredentialCipher;
+  /** 桌面 Window Host 注入：Phoenix 监管在 Electron Main；缺省时 getSwarmHealth 报 down。 */
+  swarmSupervision?: KanbanOSSwarmSupervisionPort;
   /** desktop-local Host 注入；只消费已校验、已去重的 live session event。 */
   cuaOperationStateReporter?: CuaOperationStateReporter;
   onCuaPipSessionLifecycle?: (
@@ -4837,6 +4839,10 @@ export function createKanbanOSAgentService(
         toolkitDisabledTools: preferences.toolkitDisabledTools ?? [],
       };
       latestAppRuntimePreferences = normalizedPreferences;
+      // 只有偏好里确实带了开关集合才下发：持久化偏好未知时绝不启动 Phoenix。
+      if (preferences.toolkitDisabledTools !== undefined) {
+        options?.swarmSupervision?.setEnabled(!preferences.toolkitDisabledTools.includes("swarm"));
+      }
       const activeClients = [...activeClientsByWorkspaceKey.values()];
       await Promise.all(
         activeClients.map((entry) =>
@@ -4872,13 +4878,15 @@ export function createKanbanOSAgentService(
     },
 
     async getSwarmHealth() {
-      const client = await getPluginManagementClient();
-      // 与 getToolkitSnapshot 同口径：Swarm 开关须先落到 CLI，健康状态才与用户偏好一致。
-      await enqueueToolkitPreferenceSync(
-        client,
-        latestAppRuntimePreferences?.toolkitDisabledTools ?? [],
+      // 开关与健康走同一条 Host→Main 通道，顺序天然保证，不需要再同步 CLI。
+      return (
+        (await options?.swarmSupervision?.health()) ?? {
+          status: "down",
+          generation: 0,
+          roster: [],
+          quarantined: [],
+        }
       );
-      return client.request(kanbanosProtocolMethods.swarmHealth, {}, kanbanosSwarmHealthSchema);
     },
 
     async getSubstrateAttachStatus({ sessionId, ...workspace }) {

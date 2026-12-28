@@ -104,7 +104,6 @@ import {
   pauseSubstrateSteering,
   receiveSubstrateSteering,
   toggleToolkitTool,
-  getSwarmHealth,
 } from "./toolkit.js";
 import {
   beginProviderLogin,
@@ -794,7 +793,6 @@ export class KanbanOSProtocolAgentServer {
       assertServing: () => this.runtimeResources.assertServing(),
       connectorSlashCommandOptions: deps.connectorSlashCommandOptions,
       toolkit: deps.toolkit,
-      swarm: deps.swarm,
       providerLogin: deps.providerLogin,
       museBridge: deps.museBridge,
       substrate: deps.substrate,
@@ -1397,8 +1395,6 @@ export class KanbanOSProtocolAgentServer {
         return await getToolkitSnapshot(this.context, request.params);
       case kanbanosProtocolMethods.toolkitToggle:
         return await toggleToolkitTool(this.context, request.params);
-      case kanbanosProtocolMethods.swarmHealth:
-        return await getSwarmHealth(this.context, request.params);
       case kanbanosProtocolMethods.substrateAttachStatus:
         return await getSubstrateAttachStatus(this.context, request.params);
       case kanbanosProtocolMethods.substrateSteeringPause:

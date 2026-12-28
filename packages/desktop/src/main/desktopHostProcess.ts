@@ -8,6 +8,7 @@ import {
   executeCredentialCipherRequest,
 } from "@kanbanos/shared/credential-security";
 import { getCredentialsFilePath } from "@kanbanos/services/node";
+import type { SwarmSupervision } from "@kanbanos/connectors";
 import { ingestToolExecResource } from "./desktopResourceTelemetry.js";
 import { bindAppControlNavigationHost } from "#src/app-control-navigation/main.js";
 import { ingestMcpResourceSamples } from "./processResourceMcpTelemetrySource.js";
@@ -182,6 +183,8 @@ export function spawnHostProcess(
   initMessage: HostInitMessage,
   dependencies: {
     hostProcessLocalEnv: Record<string, string>;
+    /** Main 持有的唯一 Phoenix 监管者；Host 经它下发 Swarm 开关并读取健康。 */
+    swarmSupervision?: Pick<SwarmSupervision, "setEnabled" | "health">;
     /** Main 进程已完成服务端灰度裁决；Host 只消费这个快照，不自行请求或分桶。 */
     desktopContextPromptEnabled?: () => boolean;
     logger: {
@@ -358,6 +361,26 @@ export function spawnHostProcess(
         })
         .catch(() => {
           // Host 已退出时只能放弃回包；任何凭据输入/结果都不得进入日志。
+        });
+      return;
+    }
+
+    if (result.data.type === HostResponseTypes.SwarmSetEnabled) {
+      dependencies.swarmSupervision?.setEnabled(result.data.enabled);
+      return;
+    }
+
+    if (result.data.type === HostResponseTypes.SwarmHealthRequest) {
+      const { requestId } = result.data;
+      void dependencies.swarmSupervision
+        ?.health()
+        .then((health) => {
+          if (!exitedHostProcesses.has(child)) {
+            child.postMessage({ type: HostMessageTypes.SwarmHealthResult, requestId, health });
+          }
+        })
+        .catch((error: unknown) => {
+          dependencies.logger.warn("[spawnHostProcess] swarm health request failed", error);
         });
       return;
     }

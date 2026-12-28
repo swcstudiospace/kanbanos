@@ -712,6 +712,16 @@ export interface KanbanOSAgentAppRuntimePreferences {
   toolkitDisabledTools?: readonly KanbanOSToolkitToolId[];
 }
 
+/**
+ * Phoenix 监管端口。监管归 Electron Main（全应用唯一一个 supervisor），桌面 Window Host 经
+ * parentPort 注入；其他装配不注入，健康状态如实报 `down`。
+ */
+export interface KanbanOSSwarmSupervisionPort {
+  /** 用户偏好的期望状态；首次调用之前监管方不得启动 Phoenix。 */
+  setEnabled(enabled: boolean): void;
+  health(): Promise<KanbanOSSwarmHealth>;
+}
+
 export interface KanbanOSAgentLocalRuntimeChildProcesses {
   pid: number;
   provider: string;
@@ -744,7 +754,7 @@ export interface IKanbanOSAgentService {
    * 管理面 CLI，再读 toolkit/snapshot，所以返回值总是「用户偏好 + 探测事实」。
    */
   getToolkitSnapshot(): Promise<KanbanOSToolkitSnapshot>;
-  /** Swarm 名册与 Phoenix 监督健康（swarm/health）；与工具快照同走管理面 CLI。 */
+  /** Swarm 名册与 Phoenix 监督健康；来自注入的监管端口（桌面为 Electron Main）。 */
   getSwarmHealth(): Promise<KanbanOSSwarmHealth>;
   /**
    * 单个会话的 Substrate 接入状态（substrate/attachStatus）。注册表在承载该会话的工作区 CLI

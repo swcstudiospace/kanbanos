@@ -704,6 +704,8 @@ export const KANBANOS_RPC_HOST_CAPABILITY_HEADER = "x-kanbanos-rpc-host-capabili
 export const HostMessageTypes = {
   /** Main → Host：仅经已绑定私有通道返回加解密结果，不含系统主密钥。 */
   CredentialCipherResult: "credential-cipher-result",
+  /** Main → Host：Phoenix 监管健康（swarm-health-request 的回包），不含 bearer。 */
+  SwarmHealthResult: "swarm-health-result",
   /** Main → Host：数据存储路径切换时的系统密钥登记结果，只含受控错误码。 */
   CredentialKeyShareResult: "credential-key-share-result",
   /** Main → 发起窗口的 Host：执行已准入的数据目录迁移。 */
@@ -780,6 +782,10 @@ export const HostMessageTypes = {
 export const HostResponseTypes = {
   /** Host → Main：对本 Host 绑定的凭据目录执行加解密。 */
   CredentialCipherRequest: "credential-cipher-request",
+  /** Host → Main：Swarm 开关的期望状态（启动时的持久化偏好与之后的切换）。 */
+  SwarmSetEnabled: "swarm-set-enabled",
+  /** Host → Main：读取 Main 持有的 Phoenix 监管健康。 */
+  SwarmHealthRequest: "swarm-health-request",
   /**
    * Host → Main：数据存储路径切换后，请求 Main 把当前绑定目录的系统密钥登记到目标数据根。
    * 只传目标数据根，Main 自行推导凭据路径；不读出密钥，也不开放对目标目录的加解密。

@@ -216,6 +216,7 @@ import {
 import { pushDynamicWorkflowUserModeToRemoteHosts } from "./remoteDynamicWorkflowUserMode.js";
 import { connectDesktopSourceServer } from "./connectDesktopSourceServer.js";
 import { startFiveTools } from "./startFiveTools.js";
+import { createSwarmSupervisionBridge } from "./swarmSupervisionBridge.js";
 import { prepareRemoteWorkspaceIdentity } from "./remoteWorkspacePreparation.js";
 import { createWindowHostControllerRuntime } from "./windowHostControllerService.js";
 import { resolveBotRemoteWorkspace } from "./botRemoteWorkspaceResolver.js";
@@ -294,6 +295,10 @@ const credentialCipherBridge = createCredentialCipherBridge((request) => {
   parentPort.postMessage({ type: HostResponseTypes.CredentialCipherRequest, ...request });
 });
 const hostNetworkCapture = createHostNetworkCapture(parentPort);
+const swarmSupervisionBridge = createSwarmSupervisionBridge((message) => {
+  if (!parentPort) throw new Error("parentPort unavailable");
+  parentPort.postMessage(message);
+});
 
 // 进程检索体验优化：host 由 utilityProcess 拉起时外壳仍是 Electron Helper，
 // 这里根据 main 传入的窗口 label 补一层稳定的 kanbanos-* title，方便系统进程列表过滤。
@@ -3289,6 +3294,10 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
     credentialCipherBridge.receive(reply);
     return;
   }
+  if (e.data?.type === HostMessageTypes.SwarmHealthResult) {
+    swarmSupervisionBridge.receive(e.data);
+    return;
+  }
   const navigation = appNavigationResultMessageSchema.safeParse(e.data);
   if (navigation.success) {
     appControlNavigation.receive(navigation.data);
@@ -4476,6 +4485,7 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
               },
               parentPort,
               credentialCipherProvider: credentialCipherBridge.cipher,
+              swarmSupervision: swarmSupervisionBridge.port,
               settingService,
               prepareLegacyAccountConnections,
               hostApiNetworkTransport,

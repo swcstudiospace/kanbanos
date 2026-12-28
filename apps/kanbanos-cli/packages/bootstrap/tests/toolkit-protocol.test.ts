@@ -1,7 +1,7 @@
 import { CONNECTOR_IDS, type ConnectorId, type ConnectorSnapshot, type ConnectorStatus } from "@kanbanos/connectors";
 import { kanbanosToolkitSnapshotSchema } from "@kanbanos/shared";
 import { describe, expect, it, vi } from "vitest";
-import { getSwarmHealth, getToolkitSnapshot, hasLiveSubstrateMcpEntry, hasProvablyLiveSubstrateMcpEntry, isLiveSubstrateMcpEntryStillPresent, liveSubstrateMcpEntryNames, provablyLiveSubstrateMcpEntryNames, receiveSubstrateSteering, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
+import { getToolkitSnapshot, hasLiveSubstrateMcpEntry, hasProvablyLiveSubstrateMcpEntry, isLiveSubstrateMcpEntryStillPresent, liveSubstrateMcpEntryNames, provablyLiveSubstrateMcpEntryNames, receiveSubstrateSteering, toggleToolkitTool } from "../src/kanbanos-protocol/toolkit.js";
 import { KanbanOSProtocolAgentServer } from "../src/kanbanos-protocol/server.js";
 import type {
   KanbanOSProtocolAgentServerContext,
@@ -67,12 +67,6 @@ describe("toolkit/snapshot", () => {
 
   it("rejects unknown params", async () => {
     await expect(getToolkitSnapshot(contextWith(), { workspace: "x" })).rejects.toMatchObject({ code: -32602 });
-  });
-});
-
-describe("swarm/health", () => {
-  it("reports down with generation 0 when no swarm port is wired", async () => {
-    await expect(getSwarmHealth(contextWith(), {})).resolves.toEqual({ status: "down", generation: 0, roster: [], quarantined: [] });
   });
 });
 

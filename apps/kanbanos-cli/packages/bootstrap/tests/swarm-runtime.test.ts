@@ -1,15 +1,10 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PhoenixDispatchError } from "@kanbanos/connectors";
 import { HookEventName } from "@kanbanos/contracts";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSessionHookAssembler } from "../src/core-prompt-router.js";
-import {
-  createSwarmRuntime,
-  type SwarmRuntimeOptions,
-  type SwarmSupervisorPort,
-} from "../src/swarm-runtime.js";
+import { createSwarmRuntime, type SwarmRuntimeOptions } from "../src/swarm-runtime.js";
 
 const logger = {
   child: () => logger,
@@ -56,22 +51,9 @@ const boot = {
   snapshot: () => ({ swarm: { status: { state: "ready" } } }),
 } as unknown as SwarmRuntimeOptions["boot"];
 
-function fakeSupervisor(dispatch: SwarmSupervisorPort["dispatch"]): SwarmSupervisorPort {
-  return {
-    start: vi.fn(async () => ({}) as never),
-    drain: vi.fn(async () => {}),
-    dispatch,
-    healthWire: () => ({ status: "down", roster: [], quarantined: [] }),
-  };
-}
-
 describe("swarm runtime", () => {
   it("turns the roster into 30 callable agent profiles", async () => {
-    const runtime = createSwarmRuntime({
-      boot,
-      logger,
-      createSupervisor: () => fakeSupervisor(async (work) => work()),
-    });
+    const runtime = createSwarmRuntime({ boot, logger });
     await runtime.ready;
     const profiles = runtime.agentProfiles();
     expect(profiles).toHaveLength(30);
@@ -82,26 +64,16 @@ describe("swarm runtime", () => {
     });
   });
 
-  it("drains on toggle-off and withdraws agents and tools", async () => {
-    const supervisor = fakeSupervisor(async (work) => work());
-    const runtime = createSwarmRuntime({ boot, logger, createSupervisor: () => supervisor });
+  it("withdraws agents and tools on toggle-off", async () => {
+    const runtime = createSwarmRuntime({ boot, logger });
     await runtime.ready;
-    expect(supervisor.start).toHaveBeenCalledTimes(1);
     runtime.setEnabled(false);
-    expect(supervisor.drain).toHaveBeenCalledTimes(1);
     expect(runtime.agentProfiles()).toEqual([]);
     expect(runtime.tools()).toEqual([]);
   });
 
-  it("answers swarm tools with a typed unavailable failure while Phoenix is down", async () => {
-    const runtime = createSwarmRuntime({
-      boot,
-      logger,
-      createSupervisor: () =>
-        fakeSupervisor(async () => {
-          throw new PhoenixDispatchError("down");
-        }),
-    });
+  it("answers swarm tools with a typed unavailable failure", async () => {
+    const runtime = createSwarmRuntime({ boot, logger });
     await runtime.ready;
     const tools = runtime.tools();
     expect(tools.map((tool) => tool.metadata.name)).toEqual([
@@ -117,16 +89,9 @@ describe("swarm runtime", () => {
     for (const tool of tools) {
       await expect(tool.handler({}, {} as never)).resolves.toMatchObject({
         result: false,
-        message: expect.stringContaining("swarm unavailable (down)"),
+        message: expect.stringContaining("swarm unavailable"),
       });
     }
-  });
-
-  it("reports down with the real supervisor when the Phoenix binary is absent", async () => {
-    const runtime = createSwarmRuntime({ boot, logger });
-    await runtime.ready;
-    await vi.waitFor(async () => expect((await runtime.health()).status).toBe("down"));
-    await runtime.dispose();
   });
 });
 

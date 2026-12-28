@@ -87,6 +87,7 @@ import {
   resolveDefaultKanbanOSAgentCommand,
   startupStorage,
 } from "@kanbanos/services/node";
+import { createSwarmSupervision } from "@kanbanos/connectors";
 import {
   desktopMenuMessageIds,
   dataBaseDirRecoveryRequestSchema,
@@ -797,6 +798,18 @@ function takeRuntimeProcessEnvPreparation(): RuntimeProcessEnvPreparation {
   }
   return createRuntimeProcessEnvPreparation();
 }
+// Phoenix 监管全应用唯一一份（specs/phoenix-supervision.md）：修复前挂在每个 CLI 进程里，
+// 设置页与开关打到的往往不是持有单例锁的那一个。首个 Window Host 下发偏好前不启动。
+const swarmSupervision = createSwarmSupervision({
+  moduleDir: import.meta.dirname,
+  // 打包后的 GUI 进程缺登录 shell 的 PATH，探测运行时与 Phoenix 子进程都用补齐后的环境。
+  env: (initialRuntimeProcessEnvPreparation?.patchPromise ?? Promise.resolve({})).then((patch) => ({
+    ...hostProcessLocalEnv,
+    ...process.env,
+    ...patch,
+  })),
+  warn: (message, error) => logger.warn(message, error),
+});
 const forceQuitRef = { current: false };
 const explicitQuitRef = { current: false };
 let appQuitPreparationInFlight: Promise<void> | null = null;
@@ -1614,6 +1627,10 @@ async function prepareAppQuit(reason: string, kind: AppShutdownKind = "normal"):
         logger.warn(`[app-quit] extension host dispose failed (${reason}):`, error);
       }
     })(),
+    // Phoenix 子进程由 Main 拉起，退出前必须由 Main drain 并终止，否则残留。
+    swarmSupervision.dispose().catch((error: unknown) => {
+      logger.warn(`[app-quit] swarm supervision dispose failed (${reason}):`, error);
+    }),
     // remote session、attachment 和 transport 都由窗口 Host 持有；这里先清理
     // Main 的请求关联，再由下方每窗口唯一 Host 的 shutdown barrier 释放真实连接与 Agent。
     remoteSessionManager.disposeAllAndWaitForAppShutdown(reason),
@@ -2396,6 +2413,7 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
         },
         {
           hostProcessLocalEnv,
+          swarmSupervision,
           desktopContextPromptEnabled: resolveDesktopContextPromptEnabledForHost,
           logger,
           broadcastHub,

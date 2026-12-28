@@ -21,7 +21,6 @@ import {
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleParamsSchema,
   kanbanosToolkitToggleResultSchema,
-  kanbanosSwarmHealthSchema,
   kanbanosSubstrateAttachStatusParamsSchema,
   kanbanosSubstrateAttachStatusResultSchema,
   kanbanosSteeringPauseParamsSchema,
@@ -4560,7 +4559,6 @@ export const kanbanosProtocolMethods = {
   // 五个内置工具（Core/Ultrathink/Substrate/Swarm/Realm）的状态快照与开关（specs/five-tools-boot-runtime.md）。
   toolkitSnapshot: "toolkit/snapshot",
   toolkitToggle: "toolkit/toggle",
-  swarmHealth: "swarm/health",
   substrateAttachStatus: "substrate/attachStatus",
   substrateSteeringPause: "substrate/steeringPause",
   substrateSteering: "substrate/steering",
@@ -4733,10 +4731,6 @@ export const kanbanosProtocolSessionMethodContracts = {
   [kanbanosProtocolMethods.toolkitToggle]: {
     params: kanbanosToolkitToggleParamsSchema,
     result: kanbanosToolkitToggleResultSchema,
-  },
-  [kanbanosProtocolMethods.swarmHealth]: {
-    params: kanbanosProtocolEmptyResultSchema,
-    result: kanbanosSwarmHealthSchema,
   },
   [kanbanosProtocolMethods.substrateAttachStatus]: {
     params: kanbanosSubstrateAttachStatusParamsSchema,

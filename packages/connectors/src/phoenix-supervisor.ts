@@ -9,7 +9,7 @@
  * memory, is passed to the child solely through an inherited pipe FD (`KANBANOS_SWARM_BEARER_FD`),
  * and is attached by the supervisor itself as an `Authorization` header on its own loopback calls.
  * It is never in env or argv, never logged, never persisted, and never part of any health projection:
- * the supervisor record (child handle + bearer) is internal and `swarm/health` is a projection of it.
+ * the supervisor record (child handle + bearer) is internal and swarm health is a projection of it.
  * This package's only runtime dependency is the leaf `@kanbanos/shared/substrate-mcp-entry`
  * predicate module (imports nothing; shared never imports connectors, so no cycle); the host
  * validates the health shape against the shared wire schema before it reaches the renderer.
@@ -112,7 +112,7 @@ export type PhoenixStopReason = "drained" | "drain-timeout" | "cancelled";
 
 /**
  * Supervisor record (internal, never serialized whole): the `child` OS handle and the `bearer`
- * are held only here in Main. `swarm/health` is a projection of this record (see `healthWire`).
+ * are held only here in Main. swarm health is a projection of this record (see `healthWire`).
  */
 export interface PhoenixSupervisorRecord {
   readonly phase: PhoenixSupervisorPhase;
@@ -142,7 +142,7 @@ export interface SwarmRosterWireEntry {
   readonly skills: readonly string[];
 }
 
-/** `swarm/health` wire shape (strict in @kanbanos/shared `kanbanosSwarmHealthSchema`). */
+/** Swarm health wire shape (strict in @kanbanos/shared `kanbanosSwarmHealthSchema`). */
 export interface SwarmHealthWire {
   readonly status: "down" | "starting" | "ok" | "port-collision" | "draining" | "stopped";
   /** Only on `down`/`stopped`; absent on a `down` that precedes the first start. */
@@ -448,6 +448,8 @@ export class PhoenixSupervisor {
   #startPromise: Promise<void> | null = null;
   #drainPromise: Promise<void> | null = null; // F-47: lets start() await an in-progress drain instead of losing the request
   #stopRequested = false;
+  /** 每次 drain()/stop() 递增；排队中的 start() 据此判断自己是否已被之后的关闭撤销。 */
+  #offEpoch = 0;
   #probeAbortController: AbortController | null = null; // F-1: aborted on child exit / stop so a hanging readiness probe settles promptly instead of at the ready deadline
   /** F-1: bumped by start/drain/stop; a crash-relaunch captured under an older generation must not spawn after drain/stop settled. */
   #lifecycleGeneration = 0;
@@ -510,7 +512,7 @@ export class PhoenixSupervisor {
     };
   }
 
-  /** `swarm/health` projection of the record plus the roster (exposed in every Phoenix state). */
+  /** Swarm health projection of the record plus the roster (exposed in every Phoenix state). */
   healthWire(roster: SwarmRoster): SwarmHealthWire {
     const wireRoster = projectSwarmRoster(roster);
     const quarantined = roster.quarantined.map((entry) => ({ id: entry.id, reason: entry.reason }));
@@ -587,6 +589,7 @@ export class PhoenixSupervisor {
    */
   async start(): Promise<PhoenixSupervisorStatus> {
     if (this.#phase === "listening") return this.status();
+    const offEpoch = this.#offEpoch;
     // F-47: a start requested during drain must not return the draining
     // status and be lost — wait for the drain to settle, then re-enter so
     // this same request launches once the supervisor reaches `stopped`.
@@ -594,13 +597,13 @@ export class PhoenixSupervisor {
       const pending = this.#drainPromise;
       if (pending !== null) await pending;
       else await new Promise<void>((resolve) => setImmediate(resolve));
-      return this.start();
+      // 修复：开→关→开→关 落在同一次 drain 内时，第二次 drain() 只返回共享 promise，
+      // 排队的 start() 随后照常启动，留下已关闭却仍在运行的 Phoenix（规格 § Drain、验收 26）。
+      return this.#offEpoch === offEpoch ? this.start() : this.status();
     }
     if (this.#startPromise !== null) {
+      // 等待期间发生的 drain()/stop() 晚于本次请求，不得在其后再启动。
       await this.#startPromise;
-      // Read the phase through the getter here: the await above may have let a drain
-      // begin, so the compiler's narrowed type for #phase no longer reflects reality.
-      if (this.#drainPromise !== null || this.phase === "draining") return this.start();
       return this.status();
     }
     // F-5: an authenticated 401 is terminal with no retry this boot — a second
@@ -643,6 +646,7 @@ export class PhoenixSupervisor {
     // F-47: expose the in-flight drain so a concurrent start() can await
     // settlement (and then launch) instead of returning `draining` at once.
     // Concurrent drains share this promise (both settle together).
+    this.#offEpoch += 1;
     if (this.#drainPromise !== null) return this.#drainPromise;
     const promise = this.#drainInner();
     this.#drainPromise = promise;
@@ -700,6 +704,7 @@ export class PhoenixSupervisor {
 
   /** Immediate stop (app quit after drain, cleanup): terminate only the tracked child, revoke the bearer. */
   async stop(): Promise<void> {
+    this.#offEpoch += 1;
     if (this.#phase === "listening" || this.#phase === "draining") {
       this.#stopReason = this.#inFlight === 0 ? "drained" : "drain-timeout";
     } else if (this.#phase !== "stopped") {
