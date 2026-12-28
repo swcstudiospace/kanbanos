@@ -176,27 +176,18 @@ describe("startConnectorBoot", () => {
     ).toHaveLength(5);
   });
 
-  it("a single-executable build never adopts a lock above the executable's folder", async () => {
+  it("a single-executable build does not search for connectors", async () => {
     const getBuiltinModule = process.getBuiltinModule.bind(process);
     const sea = vi.spyOn(process, "getBuiltinModule").mockImplementation(((id: string) =>
       id === "node:sea"
         ? { isSea: () => true }
         : getBuiltinModule(id)) as typeof process.getBuiltinModule);
-    const execPath = process.execPath;
-    const setExecPath = (value: string) =>
-      Object.defineProperty(process, "execPath", { value, configurable: true, writable: true });
-    setExecPath(join(ROOT, "bin", "kanbanos"));
     try {
       const { logger } = fakeLogger();
-      const handle = boot({
-        env: {},
-        moduleDir: join(ROOT, "bin"),
-        logger,
-        deps: depsFor(fakeFiles()),
-      });
+      // ROOT 自带锁：非 SEA 时会被采信。
+      const handle = boot({ env: {}, moduleDir: ROOT, logger, deps: depsFor(fakeFiles()) });
       expect((await handle.ready).kind).toBe("unavailable");
     } finally {
-      setExecPath(execPath);
       sea.mockRestore();
     }
   });

@@ -38,6 +38,39 @@ describe("resolveConnectorsRoot ceiling", () => {
     expect(result.root).toBe(resolve("/opt/app/resources"));
   });
 
+  it.each([
+    "/home/u/.kanbanos/server/agents/glm",
+    "/home/u/.kanbanos/runtime/releases/1.2.3/agent",
+    "/tmp/unpacked",
+  ])("a deployed bundle never adopts a lock above its own folder (%s)", async (moduleDir) => {
+    for (const planted of ["/home/u", "/tmp", "/"]) {
+      const result = await resolveConnectorsRoot({
+        moduleDir,
+        bundled: true,
+        pathExists: lockAt(planted),
+      });
+      expect(result.root).toBeUndefined();
+    }
+  });
+
+  it.each([
+    "/src/kanbanos/apps/kanbanos-cli/packages/cli/dist",
+    "/src/kanbanos/packages/desktop/bundled-agents/linux-x64/glm",
+  ])("a bundle built in a checkout finds the checkout root, no higher (%s)", async (moduleDir) => {
+    const found = await resolveConnectorsRoot({
+      moduleDir,
+      bundled: true,
+      pathExists: lockAt("/src/kanbanos"),
+    });
+    expect(found.root).toBe(resolve("/src/kanbanos"));
+    const above = await resolveConnectorsRoot({
+      moduleDir,
+      bundled: true,
+      pathExists: lockAt("/src"),
+    });
+    expect(above.root).toBeUndefined();
+  });
+
   it("still walks up to the checkout root in development", async () => {
     const result = await resolveConnectorsRoot({
       moduleDir: "/src/kanbanos/packages/desktop/out/main",

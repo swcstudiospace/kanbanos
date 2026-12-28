@@ -44,12 +44,38 @@ function trustedWalkCeiling(startDir: string): string {
   return packageSegments.join(sep) || resolve(sep);
 }
 
+/** 源码检出里放单文件 agent bundle 的目录；bundle 只有从这里才向上找到检出根。 */
+const CHECKOUT_BUNDLE_DIRS = [
+  "apps/kanbanos-cli/packages/cli/dist",
+  "packages/desktop/bundled-agents",
+];
+
+/**
+ * 根因：单文件 bundle 还会部署到远端 `~/.kanbanos/...`、发行版目录或 `/tmp`，那里不随附
+ * `connectors/`，沿用通用规则会一路走到 `$HOME` 和 `/`，采信任何人种下的锁并执行其脚本。
+ * 安装目录（node_modules、打包 resources）沿用通用上限；检出产出目录上到检出根；其余只看自身。
+ */
+function bundleWalkCeiling(startDir: string): string {
+  const installCeiling = trustedWalkCeiling(startDir);
+  if (installCeiling !== resolve(sep)) return installCeiling;
+  const segments = resolve(startDir).split(sep);
+  for (const bundleDir of CHECKOUT_BUNDLE_DIRS) {
+    const parts = bundleDir.split("/");
+    for (let index = segments.length - parts.length; index > 0; index--) {
+      if (parts.every((part, offset) => segments[index + offset] === part)) {
+        return segments.slice(0, index).join(sep) || resolve(sep);
+      }
+    }
+  }
+  return resolve(startDir);
+}
+
 async function walkUpForLock(
   startDir: string,
   pathExists: (path: string) => Promise<boolean>,
+  ceiling: string,
   installCeiling: string | undefined,
 ): Promise<string | undefined> {
-  const ceiling = trustedWalkCeiling(startDir);
   const limit = installCeiling === undefined ? undefined : resolve(installCeiling);
   let current = resolve(startDir);
   if (limit !== undefined) {
@@ -79,7 +105,10 @@ async function walkUpForLock(
  */
 export async function resolveConnectorsRoot(input: {
   readonly env?: NodeJS.ProcessEnv;
-  readonly moduleDir: string;
+  /** Omitted: no walk, only the env override (a single-executable build ships no `connectors/`). */
+  readonly moduleDir?: string;
+  /** `moduleDir` holds a bundled single-file CLI, not a source module. */
+  readonly bundled?: boolean;
   /** Packaged hosts pass their `resources` directory: the walk never goes above it. */
   readonly ceiling?: string;
   readonly pathExists: (path: string) => Promise<boolean>;
@@ -92,7 +121,15 @@ export async function resolveConnectorsRoot(input: {
       reason: `${CONNECTORS_ROOT_ENV}=${override} does not contain ${CONNECTORS_LOCK_RELATIVE_PATH}`,
     };
   }
-  const root = await walkUpForLock(input.moduleDir, input.pathExists, input.ceiling);
-  if (root !== undefined) return { root };
+  const { moduleDir } = input;
+  if (moduleDir !== undefined) {
+    const root = await walkUpForLock(
+      moduleDir,
+      input.pathExists,
+      input.bundled ? bundleWalkCeiling(moduleDir) : trustedWalkCeiling(moduleDir),
+      input.ceiling,
+    );
+    if (root !== undefined) return { root };
+  }
   return { reason: `no ${CONNECTORS_LOCK_RELATIVE_PATH} found above the module directory` };
 }
