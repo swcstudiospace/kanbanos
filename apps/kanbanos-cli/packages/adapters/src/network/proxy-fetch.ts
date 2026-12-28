@@ -234,7 +234,8 @@ function fetchWithAgent(
           ...(options.pinnedAddress ? { host: request.url.host } : {}),
           ...headersToOutgoing(request.headers),
         },
-        hostname: options.pinnedAddress ?? request.url.hostname,
+        // IPv6 字面量的 URL.hostname 带方括号，原样交给 http.request 会被当域名解析（ENOTFOUND）。
+        hostname: options.pinnedAddress ?? request.url.hostname.replace(/^\[|\]$/g, ""),
         ...(options.pinnedAddress ? { servername: request.url.hostname } : {}),
         method: request.method,
         path: `${request.url.pathname}${request.url.search}`,

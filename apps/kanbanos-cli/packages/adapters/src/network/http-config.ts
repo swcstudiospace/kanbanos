@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { rootCertificates } from "node:tls";
+import { getCACertificates } from "node:tls";
 import {
   KANBANOS_AGENT_CA_CERT_ENV_KEY,
   KANBANOS_HTTP_PROXY_ENV_KEY,
@@ -141,7 +141,8 @@ export function loadTlsCaCertificates(options: NetworkTlsOptions): Buffer | unde
  */
 export function loadTlsCaBundle(options: NetworkTlsOptions): (string | Buffer)[] | undefined {
   const custom = loadTlsCaCertificates(options);
-  return custom ? [...rootCertificates, custom] : undefined;
+  // "default" 包含 NODE_EXTRA_CA_CERTS 与 --use-system-ca 的根，只拼内置根会丢掉它们。
+  return custom ? [...getCACertificates("default"), custom] : undefined;
 }
 
 function readExplicitNoProxyValue(options: NetworkProxyOptions): string | undefined {

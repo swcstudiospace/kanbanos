@@ -1421,7 +1421,9 @@ async function readLimitedResponseText(response: Response): Promise<string | und
 
       text += decoder.decode(chunk.value, { stream: true });
       if (text.length > MAX_BUSINESS_ERROR_BODY_CHARS) {
-        await reader.cancel();
+        // 根因：这是 response.clone() 的 tee 分支，cancel 要等原分支也取消才 resolve，
+        // 而原分支要本函数返回后才会被读；await 会让超过 64k 的 JSON 响应永远挂起。
+        void reader.cancel().catch(() => undefined);
         return undefined;
       }
     }

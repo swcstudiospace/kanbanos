@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { rootCertificates } from "node:tls";
+import { getCACertificates } from "node:tls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createNetworkProxyFetch,
@@ -141,9 +141,33 @@ describe("network proxy fetch DNS pin", () => {
       await writeFile(caCertFile, "custom-ca", "utf8");
       const bundle = loadTlsCaBundle({ caCertFile });
 
-      expect(bundle).toHaveLength(rootCertificates.length + 1);
+      expect(bundle).toHaveLength(getCACertificates("default").length + 1);
       expect(String(bundle?.at(-1))).toBe("custom-ca");
     } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("reaches an IPv6-literal server when a custom CA is configured", async () => {
+    const server = http.createServer((_request, response) => response.end("ok"));
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, "::1", listening.resolve);
+    await listening.promise;
+    const directory = await mkdtemp(join(tmpdir(), "kanbanos-ca-v6-"));
+    try {
+      const caCertFile = join(directory, "ca.pem");
+      await writeFile(caCertFile, "custom-ca", "utf8");
+      const fetch = createNetworkProxyFetch({ env: {}, fetch: vi.fn(), caCertFile });
+      const { port } = server.address() as AddressInfo;
+
+      const response = await fetch(`http://[::1]:${port}/v1`);
+
+      expect(await response.text()).toBe("ok");
+    } finally {
+      server.closeAllConnections();
+      const closed = Promise.withResolvers<void>();
+      server.close(() => closed.resolve());
+      await closed.promise;
       await rm(directory, { force: true, recursive: true });
     }
   });
