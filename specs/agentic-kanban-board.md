@@ -6,6 +6,7 @@ Status: specification, 2026-12-19 (milestone v2.0 phase 7). Owner rulings: colum
 
 - A Task is a Session (`taskId == sessionId`). The board is a `WorkspaceMainView` (`board`) that swaps the right pane like Automations; the sidebar stays mounted; selecting a card opens the expanded Task window; the chat view stays reachable.
 - **Single source of truth.** Session facts come from the CLI-owned session summary; organisation state stays in the Host index. The board reads the shared task tree already behind `useGlobalTaskList`; it adds no task-fact cache and no Host table.
+- **Workspace scope.** The board only shows tasks of the current workspace (`workspaceIdentity`, else `workspacePath`), also while the next list is loading or after it failed. Switching workspace resets the board's view state (open Task window, move feedback, drag).
 - **Derived columns**, precedence top to bottom: `failed` (phase error, failed goal, or an `error` last outcome while no new turn is running) > `blocked` (pending interaction) > `running` (running / prewarming / background work / compaction) > `done` (completed) > `backlog` (draft). Unknown phases go to `unclassified`. A `stale` overlay marks sessions that are disconnected or silent beyond the staleness window; it never changes the column. Derivation is a pure function (`deriveBoardColumns`) over `sessionSummary` plus Plan/Goal/Subagent projections.
 - **Cards** show title, live status chip, the sessions working it (including child subagent sessions), last assistant preview (≤120 chars), plan/goal progress and stale marker.
 - **Card facts.** The status chip comes from the column, pending interaction and phase. Plan progress is `sessionSummary.planProgress` (`{done, total}` counts only, derived by the CLI from the live plan; absent without a plan or for sessions seeded cold from storage). The Task window falls back to the session snapshot plan when the summary has none.
@@ -19,7 +20,9 @@ Status: specification, 2026-12-19 (milestone v2.0 phase 7). Owner rulings: colum
 Linked issues are stored on the task (ids/URLs only). Two writers besides the Task window:
 
 - **App control `SetSessionLinkedIssues`.** Lets connectors (e.g. `ultrathink-kickoff`) replace a session's links. Each entry is validated like manual input; one invalid entry rejects the whole call and nothing is written.
-- **First prompt.** At task admission, full `linear.app` issue URLs and `notion.so` / `app.notion.com` page URLs in the first user prompt are linked. Bare identifiers (`SPE-1`, `UTF-8`) never link. It only applies to a task whose links were never set: manual links, including a manual clear, are never overwritten.
+- **First prompt.** At task admission, full `linear.app` issue URLs and `notion.so` / `app.notion.com` page URLs in the first user prompt are linked, at most 50 (the app control limit). Bare identifiers (`SPE-1`, `UTF-8`) never link. Only tasks the Host saw being admitted are linked: opening or re-syncing an older task links nothing. It only applies to a task whose links were never set: manual links, including a manual clear, are never overwritten.
+
+A Notion side-peek URL (`?p=<pageId>`) links the peeked page; a database view URL (`?v=`) without `p` links nothing.
 
 ## States
 

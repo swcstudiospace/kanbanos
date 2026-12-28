@@ -60,6 +60,15 @@ For Notion, the page's `Status` or `State` property (type `status` or `select`) 
 
 `unclassified` has no state. Every linked target is validated before anything is written: no linked issue or page, an unmappable column, a Linear team without the named state, or a Notion page without a `Status`/`State` property or matching option is rejected with a visible message and nothing is written. Without the needed credential nothing is sent. If a later write fails after an earlier one landed, the move is reported as partial.
 
+## Linking issues
+
+Besides the Task window, two writers set a task's links, which decide what a drag or Move writes:
+
+- **App control `SetSessionLinkedIssues`** replaces a session's links (at most 50). One invalid entry rejects the whole call.
+- **First prompt.** When a task starts, full Linear issue URLs and Notion page URLs in its first prompt are linked (at most 50). Bare identifiers are ignored, older tasks are not linked when opened, and links you set or cleared yourself are never overwritten.
+
+For a Notion side-peek URL the page in `?p=` is linked; a database view URL without it is not linked.
+
 ## Not implemented yet
 
-Drag/keyboard column moves beyond the Task window select, last assistant preview on cards, the session timeline and interrupt control in the Task window, linking issues at kickoff time.
+Drag/keyboard column moves beyond the Task window select, last assistant preview on cards, the session timeline and interrupt control in the Task window.

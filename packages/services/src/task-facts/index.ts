@@ -2,6 +2,8 @@ import {
   generateTraceId,
   resolveWorkspaceKey,
   KANBANOS_AGENT_PROVIDER,
+  MAX_TASK_LINKED_ISSUES,
+  normalizeLinkedIssues,
   parseLinkedIssueInput,
   type KanbanOSTaskLinkedIssue,
   type KanbanOSTaskMeta,
@@ -40,7 +42,8 @@ export function kickoffIssueLinks(prompt: string): KanbanOSTaskLinkedIssue[] {
           : null;
     if (issue) issues.push(issue);
   }
-  return issues;
+  // 先去重再截断，上限与 app control 一致。
+  return normalizeLinkedIssues(issues).slice(0, MAX_TASK_LINKED_ISSUES);
 }
 
 export function createTaskFacts(options: {

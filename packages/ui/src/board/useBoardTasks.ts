@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { KanbanOSTaskMeta } from "@kanbanos/shared";
+import { resolveWorkspaceKey, type KanbanOSTaskMeta } from "@kanbanos/shared";
 import { useGlobalTaskList } from "@/hooks/useGlobalTaskList.js";
 import { useKanbanOSSessionStore } from "@/store/kanbanosSessionStore.js";
 import { getVisibleTaskMetas, getWorkspaceState } from "@/store/kanbanosSessionStoreSelectors.js";
@@ -50,8 +50,11 @@ export function useBoardTasks(
   const activityItems = useWorkspaceSessionsIndexItems(scopes);
   const tasks = useMemo(() => {
     // 归档/删除经 removeTaskState 清掉乐观条目，因此乐观层不会让已移除任务复活。
+    // Bugfix：useGlobalTaskList 在新查询返回前（及查询失败后）仍保留上一个 workspace 的 items，
+    // 不过滤会让看板显示旧 workspace 的卡片，拖动还会改写它的外部 Issue。
+    const workspaceKey = resolveWorkspaceKey({ workspacePath, workspaceIdentity });
     const visible = getVisibleTaskMetas({
-      taskListCache: taskList.items,
+      taskListCache: taskList.items.filter((item) => resolveWorkspaceKey(item) === workspaceKey),
       optimisticTaskListByTaskId: workspaceState.optimisticTaskListByTaskId,
     });
     if (activityItems.items.length === 0) return visible;
@@ -65,7 +68,13 @@ export function useBoardTasks(
       const activity = activityById.get(task.taskId);
       return activity ? attachTaskListRowActivity(task, activity) : task;
     });
-  }, [taskList.items, workspaceState.optimisticTaskListByTaskId, activityItems.items]);
+  }, [
+    taskList.items,
+    workspaceState.optimisticTaskListByTaskId,
+    activityItems.items,
+    workspacePath,
+    workspaceIdentity,
+  ]);
   const loading = taskList.loading || activityItems.hydratingEndpointKeys.length > 0;
   return tasks.length === 0 && loading ? null : tasks;
 }

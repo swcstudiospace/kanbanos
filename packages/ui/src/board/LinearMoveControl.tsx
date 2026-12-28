@@ -347,6 +347,10 @@ export function LinearMoveControl({
     setMappingSaved(true);
   };
 
+  const notionOnly =
+    task.linkedIssues?.some((issue) => issue.source === "linear") !== true &&
+    task.linkedIssues?.some((issue) => issue.source === "notion") === true;
+
   const move = async () => {
     // F-22: an unsaved mapping edit is pending — Move stays disabled until
     // the edit is saved (or the scope/external reseed clears dirty), so the
@@ -361,7 +365,9 @@ export function LinearMoveControl({
       setFeedback({ ok: false, messageId: "board.move.inFlight" });
       return;
     }
-    if (dirty || dirtyRef.current) {
+    // Bugfix：移除最后一个 Linear 关联后映射界面已隐藏，残留的 dirty 无法保存，
+    // 不能再拦住 Notion 移动（映射本就不作用于 Notion）。
+    if (!notionOnly && (dirty || dirtyRef.current)) {
       setFeedback({ ok: false, messageId: "board.move.unsavedMapping" });
       return;
     }
@@ -503,9 +509,6 @@ export function LinearMoveControl({
   // still owns the flight (saveMapping also rejects synchronously).
   const mappingDisabled = busy || inFlightMoveGenerationRef.current !== null;
   const notionPlan = planNotionColumnMove(column, task.linkedIssues);
-  const notionOnly =
-    task.linkedIssues?.some((issue) => issue.source === "linear") !== true &&
-    task.linkedIssues?.some((issue) => issue.source === "notion") === true;
   const notionTarget = notionPlan.ok ? (
     <span className="text-xs text-muted-foreground" data-testid="board-notion-move-target">
       {intl.formatMessage(
@@ -540,7 +543,7 @@ export function LinearMoveControl({
           ))}
         </select>
       </label>
-      <Button type="submit" variant="outline" size="sm" disabled={busy || dirty}>
+      <Button type="submit" variant="outline" size="sm" disabled={busy || (dirty && !notionOnly)}>
         {intl.formatMessage({ id: "board.move.button" })}
       </Button>
       {notionTarget}

@@ -63,6 +63,18 @@ describe("parseLinkedIssueInput", () => {
     });
   });
 
+  it("links the peeked page, not the database, for Notion side-peek URLs", () => {
+    const view = `https://www.notion.so/acme/${"a".repeat(32)}?v=${"b".repeat(32)}`;
+    expect(
+      parseLinkedIssueInput("notion", `${view}&p=123456781234123412341234567890ab&pm=s`),
+    ).toEqual({
+      source: "notion",
+      id: "12345678-1234-1234-1234-1234567890ab",
+      url: "https://www.notion.so/123456781234123412341234567890ab",
+    });
+    expect(parseLinkedIssueInput("notion", view)).toBeNull();
+  });
+
   it("rejects a non-Notion URL", () => {
     expect(
       parseLinkedIssueInput("notion", "https://example.com/123456781234123412341234567890ab"),

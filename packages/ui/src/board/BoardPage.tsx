@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import type { BoardColumnId, KanbanOSTaskMeta } from "@kanbanos/shared";
+import { resolveWorkspaceKey, type BoardColumnId, type KanbanOSTaskMeta } from "@kanbanos/shared";
 import { BoardMainView } from "@/board/BoardMainView.js";
 import { createCompositeTaskIssueSource } from "@/board/compositeIssueSource.js";
 import { createLinearTaskIssueSource } from "@/board/linearIssueSource.js";
@@ -57,6 +57,9 @@ export function BoardPage({
   return (
     <TaskIssueSourceContext.Provider value={issueSource}>
       <BoardMainView
+        // Bugfix：壳层切换 workspace 不重挂载看板，打开的任务窗口、移动反馈和拖拽状态会串到
+        // 新 workspace；按 workspace 定键，切换即重置看板视图状态。
+        key={resolveWorkspaceKey({ workspacePath, workspaceIdentity })}
         tasks={tasks}
         activeTaskId={activeTaskId}
         onOpenTask={onOpenTask}

@@ -7,6 +7,9 @@ const LINEAR_IDENTIFIER = /^[A-Za-z][A-Za-z0-9]{0,9}-\d+$/;
 const NOTION_ID_CHARS = /^[0-9a-fA-F]{32}$/;
 const NOTION_UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
+/** 单个任务的关联上限，与 app control `SetSessionLinkedIssues` 的 `.max(50)` 一致。 */
+export const MAX_TASK_LINKED_ISSUES = 50;
+
 /** 去重（source+id），保留首次出现的顺序；空列表即清空。 */
 export function normalizeLinkedIssues(
   issues: readonly KanbanOSTaskLinkedIssue[],
@@ -34,7 +37,8 @@ function notionIdFromUuid(raw: string): string | undefined {
 /**
  * 解析用户在任务窗口输入的 Issue 链接。
  * Linear：issue identifier（如 SPE-52307）或 https://linear.app/<workspace>/issue/<IDENT>/… 链接。
- * Notion：32 位 page id、UUID，或 notion.so / notion.site / app.notion.com 页面链接里的 page id。
+ * Notion：32 位 page id、UUID，或 notion.so / notion.site / app.notion.com 页面链接里的 page id；
+ * 侧边预览链接以 `?p=<pageId>` 为准，不带 p 的数据库视图链接（`?v=`）不是页面。
  * 无法解析或属于别的系统时返回 null。
  */
 export function parseLinkedIssueInput(
@@ -81,6 +85,15 @@ export function parseLinkedIssueInput(
     ) {
       return null;
     }
+    // Bugfix：侧边预览链接的路径段是数据库 id，页面 id 在 `p` 参数里；只读路径会关联到数据库，
+    // 之后每次移动都在 GET /pages 上失败，连同任务的 Linear Issue 也移不动。
+    const peek = parsedUrl.searchParams.get("p");
+    if (peek !== null) {
+      const id = notionIdFromUuid(peek);
+      if (!id) return null;
+      return { source: "notion", id, url: `${parsedUrl.origin}/${id.replaceAll("-", "")}` };
+    }
+    if (parsedUrl.searchParams.has("v")) return null;
     const segments = parsedUrl.pathname.split("/").filter(Boolean);
     const last = segments[segments.length - 1] ?? "";
     const match = last.match(/[0-9a-fA-F]{32}/);
