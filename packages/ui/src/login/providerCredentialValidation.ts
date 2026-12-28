@@ -38,8 +38,20 @@ export async function validateProviderCredential(
     };
   }
   // 根因修复：以前把原始枚举值拼进文案，且把 network 当成“被拒绝”。
+  // 显式映射每个 reason，未知 reason（新后端枚举）回退到通用文案而不是渲染缺失的 key id。
+  const invalidReasonMessageIds: Partial<Record<string, string>> = {
+    rejected: "login.apiKey.invalid.rejected",
+    network: "login.apiKey.invalid.network",
+    unsupported: "login.apiKey.invalid.unsupported",
+  };
   return {
     status: result.reason === "rejected" ? "rejected" : "unverified",
-    messageId: `login.apiKey.invalid.${result.reason}`,
+    messageId: invalidReasonMessageIds[result.reason] ?? "login.apiKey.invalid.unknown",
   };
 }
+
+/** @deprecated Renamed to {@link validateProviderCredential}; kept so existing importers keep compiling. */
+export const validateProviderApiKey = validateProviderCredential;
+
+/** @deprecated Renamed to {@link ProviderCredentialCheck}; kept so existing importers keep compiling. */
+export type ValidateProviderApiKeyResult = ProviderCredentialCheck;

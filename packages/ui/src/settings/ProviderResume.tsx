@@ -53,6 +53,8 @@ export function ProviderResumeBanner({
   const [status, setStatus] = useState<OnboardingProvidersStatus | null>(null);
 
   useEffect(() => {
+    // 依赖变化时先清掉上一条记录的状态，避免新读取返回前沿用旧记录的显隐。
+    setStatus(null);
     if (!needsProvider || !onboardingRecord) return;
     let disposed = false;
     onboardingRecord.getProvidersStatus().then(

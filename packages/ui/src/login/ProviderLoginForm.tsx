@@ -16,12 +16,16 @@ import {
   validateProviderCredential,
 } from "@/login/providerCredentialValidation.js";
 
-/** 按密文处理的登录字段。 */
-const SECRET_FIELDS: ReadonlySet<string> = new Set([
-  "token",
-  "apiKey",
-  "secretAccessKey",
-  "sessionToken",
+/**
+ * 非密文（纯标识符）登录字段。未列出的字段一律按密文处理（password 输入），
+ * 目录新增 password/clientSecret 类字段时默认掩码，不会被明文渲染。
+ */
+const NON_SECRET_FIELDS: ReadonlySet<string> = new Set([
+  "account",
+  "accountId",
+  "gatewayId",
+  "region",
+  "accessKeyId",
 ]);
 
 export interface ProviderLoginFormProps {
@@ -104,6 +108,8 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
 
   const start = useCallback(
     async (skipValidation = false) => {
+      // Enter/重复点击在校验或开始登录期间不重复调用，避免重复登录会话。
+      if (validating || begun) return;
       if (provider.authKind === "none" || !provider.supported) return;
       const fields = Object.fromEntries(
         requiredFields.map((name) => [name, (fieldValuesRef.current[name] ?? "").trim()]),
@@ -249,7 +255,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
   }, [kanbanosAgentService, phase]);
 
   const submitManualCallback = async () => {
-    if (phase.status !== "waiting") return;
+    if (submitting || phase.status !== "waiting") return;
     const value = callbackUrl.trim();
     if (!value) return;
     setSubmitting(true);
@@ -321,6 +327,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
           className="flex flex-col gap-2"
           onSubmit={(event) => {
             event.preventDefault();
+            if (validating) return;
             void start();
           }}
         >
@@ -329,7 +336,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
               {intl.formatMessage({ id: `login.providers.field.${name}` })}
               <Input
                 ref={index === 0 ? focusOnMount : undefined}
-                type={SECRET_FIELDS.has(name) ? "password" : "text"}
+                type={NON_SECRET_FIELDS.has(name) ? "text" : "password"}
                 autoComplete="off"
                 spellCheck={false}
                 readOnly={validating}
@@ -425,6 +432,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
               className="flex flex-col gap-2"
               onSubmit={(event) => {
                 event.preventDefault();
+                if (submitting) return;
                 void submitManualCallback();
               }}
             >

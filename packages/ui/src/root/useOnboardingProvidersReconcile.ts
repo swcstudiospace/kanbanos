@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useOnboardingRecordService } from "@/hooks/useOnboardingRecordService.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
 import { logger } from "@/logger.js";
@@ -18,20 +18,29 @@ export function useOnboardingProvidersReconcile({
 }) {
   const onboardingRecord = useOnboardingRecordService();
   const platform = usePlatform();
+  // 串行化对账写入：可用性在一次写入在途时翻转，旧写入可能晚于新写入落地；
+  // 排队执行保证最后一次写入（带最新可用性）最终落地，不被在途的过期写入覆盖。
+  const reconcileChainRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     if (!enabled || !onboardingRecord) return;
     let cancelled = false;
-    void (async () => {
+    const run = async () => {
+      if (cancelled) return;
       const current = (await onboardingRecord.getProvidersStatus())?.status ?? null;
       if (cancelled) return;
       if (hasUsableProvider ? current === "completed" : current !== null) return;
-      if (cancelled) return;
       await onboardingRecord.setProvidersStatus(
         platform.getDeviceId(),
         hasUsableProvider ? "completed" : "pending",
       );
-    })().catch((cause: unknown) => {
+    };
+    const queued = reconcileChainRef.current.then(run);
+    reconcileChainRef.current = queued.then(
+      () => undefined,
+      () => undefined,
+    );
+    queued.catch((cause: unknown) => {
       if (!cancelled) logger.warn("[Root] 对账 provider 步骤状态失败", { error: String(cause) });
     });
     return () => {
