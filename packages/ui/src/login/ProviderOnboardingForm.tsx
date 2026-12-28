@@ -29,6 +29,8 @@ import {
 } from "@/login/CustomProviderFields.js";
 import { focusOnMount, ProviderCredentialAlert } from "@/login/ProviderCredentialAlert.js";
 import { ProviderLoginForm } from "@/login/ProviderLoginForm.js";
+import { ProviderEnvPinNotice } from "@/login/ProviderEnvPinNotice.js";
+import { providerEnvPins } from "@/login/providerEnvPins.js";
 import {
   filterLoginProviders,
   ProviderLoginButtons,
@@ -126,6 +128,11 @@ export function ProviderOnboardingForm({
   /** 最近一次登录成功却没有得到可用供应商时的供应商名称；用于在列表里说明原因。 */
   const [unusableLoginName, setUnusableLoginName] = useState<string | null>(null);
   const loginCatalog = useProviderLoginCatalog();
+  /** 已保存但需要环境变量 pin 的供应商：停在提示页，点“完成”后才结束本步。 */
+  const [savedPinned, setSavedPinned] = useState<{
+    readonly providerId: string;
+    readonly templateId: string;
+  } | null>(null);
   const [progress, setProgress] = useState<"idle" | "validating" | "saving">("idle");
   const busy = progress !== "idle";
   const [skipping, setSkipping] = useState(false);
@@ -413,6 +420,10 @@ export function ProviderOnboardingForm({
       });
       // 修复根因：本地模板没有内置模型，以前建出的供应商被解析器丢弃，登录入口随即无说明地重新打开。
       if (isLocal) await addFirstModel(created.providerId, modelId);
+      if (providerEnvPins(template.templateId) !== undefined) {
+        setSavedPinned({ providerId: created.providerId, templateId: template.templateId });
+        return;
+      }
       await finishSave(created.providerId);
     } catch (saveError) {
       failSave(selected.template.templateId, saveError);
@@ -454,6 +465,40 @@ export function ProviderOnboardingForm({
     );
   }
 
+  if (savedPinned) {
+    const done = async () => {
+      setProgress("saving");
+      try {
+        await finishSave(savedPinned.providerId);
+      } catch (saveError) {
+        failSave(savedPinned.templateId, saveError);
+      } finally {
+        setProgress("idle");
+      }
+    };
+    return (
+      <div className="flex flex-col gap-3" data-testid="provider-onboarding-env-pins">
+        <p className="text-ui-base text-foreground" role="status">
+          {intl.formatMessage({ id: "login.providers.completeTitle" })}
+        </p>
+        <ProviderEnvPinNotice providerId={savedPinned.templateId} />
+        {error ? (
+          <ProviderCredentialAlert testId="provider-onboarding-save-error" message={error} />
+        ) : null}
+        <Button
+          ref={focusOnMount}
+          type="button"
+          variant="default"
+          className="h-10"
+          disabled={busy}
+          onClick={() => void done()}
+        >
+          {intl.formatMessage({ id: "login.providers.done" })}
+        </Button>
+      </div>
+    );
+  }
+
   const selectedLogin = loginCatalog.providers.find((entry) => entry.id === selectedLoginId);
   if (selectedLogin) {
     return (
@@ -461,6 +506,7 @@ export function ProviderOnboardingForm({
         provider={selectedLogin}
         onBack={() => setSelectedLoginId(null)}
         onComplete={() => finishLogin(selectedLogin)}
+        holdForEnvPins
       />
     );
   }
@@ -490,6 +536,7 @@ export function ProviderOnboardingForm({
             {selected?.label ?? intl.formatMessage({ id: "login.otherProviders.custom" })}
           </h2>
         </div>
+        <ProviderEnvPinNotice providerId={selected?.template.templateId} />
         {isCustomSelected ? (
           <CustomProviderFields
             values={custom}

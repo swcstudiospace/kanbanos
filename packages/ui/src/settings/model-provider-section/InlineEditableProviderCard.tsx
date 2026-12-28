@@ -12,6 +12,7 @@ import {
   type ProviderApiType,
   type SavePersonalModelDraftInput,
 } from "@kanbanos/provider";
+import { ProviderEnvPinNotice } from "@/login/ProviderEnvPinNotice.js";
 import { logger } from "@/logger.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { Switch } from "@/components/ui/switch.js";
@@ -808,6 +809,8 @@ export function InlineEditableProviderCard({
       {statusSection}
 
       <div className="space-y-3">
+        <ProviderEnvPinNotice providerId={provider.templateId} />
+
         {isAccountProvider ? null : (
           <ProviderConnectionSection
             provider={provider}

@@ -2119,6 +2119,25 @@ const enUS: Record<string, string> = {
   "login.providers.field.sessionToken": "Session token",
   "login.providers.field.adcPath": "ADC credentials file path",
   "login.providers.field.tenantHost": "Resource host",
+  "login.envPins.intro":
+    "Requests stay blocked until these environment variables are set where KanbanOS runs the agent. Set them, then restart KanbanOS.",
+  "login.envPins.exclusive":
+    "A *_BASE_URL variable also limits every other built-in provider with the same API format to that address.",
+  "login.envPins.hint.bedrockRegion": "The same AWS region as your sign-in.",
+  "login.envPins.hint.bedrockAccountId": "The same 12-digit AWS account ID as your sign-in.",
+  "login.envPins.hint.vertexProject": "Your Google Cloud project ID.",
+  "login.envPins.hint.vertexLocation": "The Vertex AI location, for example global or us-central1.",
+  "login.envPins.hint.azureTenantHost":
+    "The same resource host as your sign-in, for example my-resource.openai.azure.com.",
+  "login.envPins.hint.kiroRegion":
+    "The region in the provider endpoint; us-east-1 for the built-in endpoint.",
+  "login.envPins.hint.cloudflareChat":
+    "https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/compat",
+  "login.envPins.hint.cloudflareMessages":
+    "https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/anthropic",
+  "login.envPins.hint.vercel": "https://ai-gateway.vercel.sh/v1",
+  "login.providers.field.profileArn": "Profile ARN",
+  "login.providers.optionalField": "{label} (optional)",
   "login.providers.loadError": "Sign-in providers could not be loaded.",
   "login.providers.open": "Open sign-in page",
   "login.providers.userCode": "Code: {code}",
