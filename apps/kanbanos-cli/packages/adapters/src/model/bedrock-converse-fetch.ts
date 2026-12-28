@@ -149,21 +149,9 @@ function encodeRfc3986(str: string): string {
 }
 
 function canonicalPath(path: string): string {
-  // path 已按 wire 编码（model 段经 encodeURIComponent）；先解码再单次 RFC3986 编码，
-  // 避免对已编码的 % 再次编码为 %25（AWS 按原始 URI 重算 canonical URI）。
-  return path
-    .split("/")
-    .map((seg) => {
-      if (seg.length === 0) return "";
-      let decoded = seg;
-      try {
-        decoded = decodeURIComponent(seg);
-      } catch {
-        decoded = seg;
-      }
-      return encodeRfc3986(decoded);
-    })
-    .join("/");
+  // 修复：非 S3 服务的 SigV4 canonical URI 要对已按 wire 编码的路径逐段再编码一次（%3A → %253A），
+  // 不能先解码；否则带 ':' 的 model id 签名不匹配，Bedrock 返回 403。
+  return path.split("/").map(encodeRfc3986).join("/");
 }
 
 function decodePercentEncodedBytes(data: string): Buffer {
@@ -1033,51 +1021,49 @@ function verifyBedrockCallerIdentity(
   credentials: BedrockCredentials,
   now: () => Date,
   pin: { region: string; accountId: string },
+  signal: AbortSignal | undefined,
 ): Promise<boolean> {
+  // 修复：网络错误与中止原样抛出，不能报成“凭据不一致”；只有 STS 拒绝或账号不匹配才返回 false。
   const promise = (async (): Promise<boolean> => {
-    try {
-      const partitionSuffix = pin.region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
-      const host = `sts.${pin.region}.${partitionSuffix}`;
-      const body = "Action=GetCallerIdentity&Version=2011-06-15";
-      const { longDate, shortDate } = formatAmzDate(now());
-      const payloadHash = sha256Hex(body);
-      // F-34: when a session token is sent it must be signed too, or SigV4
-      // verification of temporary credentials fails.
-      const hasSessionToken = credentials.sessionToken !== undefined;
-      const signedHeadersStr = hasSessionToken
-        ? "content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token"
-        : "content-type;host;x-amz-content-sha256;x-amz-date";
-      const canonicalHeaders =
-        `content-type:application/x-www-form-urlencoded\nhost:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${longDate}\n` +
-        (hasSessionToken ? `x-amz-security-token:${credentials.sessionToken}\n` : "");
-      const canonicalRequest = ["POST", "/", "", canonicalHeaders, signedHeadersStr, payloadHash].join("\n");
-      const scope = `${shortDate}/${pin.region}/sts/${KEY_TYPE}`;
-      const stringToSign = [ALGORITHM, longDate, scope, sha256Hex(canonicalRequest)].join("\n");
-      const signature = hmacHex(getSigningKey(credentials.secretAccessKey, shortDate, pin.region, "sts"), stringToSign);
-      const headers: Record<string, string> = {
-        "content-type": "application/x-www-form-urlencoded",
-        "x-amz-content-sha256": payloadHash,
-        "x-amz-date": longDate,
-        authorization: `${ALGORITHM} Credential=${credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeadersStr}, Signature=${signature}`,
-      };
-      if (credentials.sessionToken !== undefined) headers["x-amz-security-token"] = credentials.sessionToken;
-      const response = await underlying(`https://${host}/`, { method: "POST", headers, body, redirect: "error" });
-      if (!response.ok) { try { await response.body?.cancel(); } catch { /* drain best-effort */ } return false; }
-      const text = await readBoundedStsCallerIdentityText(response);
-      // F-32: strict single-occurrence parse. This is only a consistency
-      // check against honest AWS over the (possibly compromised) transport:
-      // it does NOT prove key ownership against a TLS-terminating/MITM
-      // transport, which could forge this XML. The env account pin remains
-      // the binding; STS agreement must not be presented as verified ownership.
-      const accounts = [...text.matchAll(/<Account>(\d{12})<\/Account>/g)];
-      const arns = [...text.matchAll(/<Arn>([^<]+)<\/Arn>/g)];
-      if (accounts.length !== 1 || arns.length !== 1) return false;
-      const arnAccount = /^arn:[^:<]+:[^:<]+:[^:<]*:(\d{12}):[^<]+$/.exec(arns[0]![1]!)?.[1];
-      const ok = accounts[0]![1] === pin.accountId && arnAccount === pin.accountId;
-      return ok;
-    } catch {
-      return false;
-    }
+    const partitionSuffix = pin.region.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
+    const host = `sts.${pin.region}.${partitionSuffix}`;
+    const body = "Action=GetCallerIdentity&Version=2011-06-15";
+    const { longDate, shortDate } = formatAmzDate(now());
+    const payloadHash = sha256Hex(body);
+    // F-34: when a session token is sent it must be signed too, or SigV4
+    // verification of temporary credentials fails.
+    const hasSessionToken = credentials.sessionToken !== undefined;
+    const signedHeadersStr = hasSessionToken
+      ? "content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token"
+      : "content-type;host;x-amz-content-sha256;x-amz-date";
+    const canonicalHeaders =
+      `content-type:application/x-www-form-urlencoded\nhost:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${longDate}\n` +
+      (hasSessionToken ? `x-amz-security-token:${credentials.sessionToken}\n` : "");
+    const canonicalRequest = ["POST", "/", "", canonicalHeaders, signedHeadersStr, payloadHash].join("\n");
+    const scope = `${shortDate}/${pin.region}/sts/${KEY_TYPE}`;
+    const stringToSign = [ALGORITHM, longDate, scope, sha256Hex(canonicalRequest)].join("\n");
+    const signature = hmacHex(getSigningKey(credentials.secretAccessKey, shortDate, pin.region, "sts"), stringToSign);
+    const headers: Record<string, string> = {
+      "content-type": "application/x-www-form-urlencoded",
+      "x-amz-content-sha256": payloadHash,
+      "x-amz-date": longDate,
+      authorization: `${ALGORITHM} Credential=${credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeadersStr}, Signature=${signature}`,
+    };
+    if (credentials.sessionToken !== undefined) headers["x-amz-security-token"] = credentials.sessionToken;
+    const response = await underlying(`https://${host}/`, { method: "POST", headers, body, redirect: "error", ...(signal !== undefined ? { signal } : {}) });
+    if (!response.ok) { try { await response.body?.cancel(); } catch { /* drain best-effort */ } return false; }
+    const text = await readBoundedStsCallerIdentityText(response);
+    // F-32: strict single-occurrence parse. This is only a consistency
+    // check against honest AWS over the (possibly compromised) transport:
+    // it does NOT prove key ownership against a TLS-terminating/MITM
+    // transport, which could forge this XML. The env account pin remains
+    // the binding; STS agreement must not be presented as verified ownership.
+    const accounts = [...text.matchAll(/<Account>(\d{12})<\/Account>/g)];
+    const arns = [...text.matchAll(/<Arn>([^<]+)<\/Arn>/g)];
+    if (accounts.length !== 1 || arns.length !== 1) return false;
+    const arnAccount = /^arn:[^:<]+:[^:<]+:[^:<]*:(\d{12}):[^<]+$/.exec(arns[0]![1]!)?.[1];
+    const ok = accounts[0]![1] === pin.accountId && arnAccount === pin.accountId;
+    return ok;
   })();
   return promise;
 }
@@ -1246,7 +1232,8 @@ export function createBedrockConverseFetch(
     // validation above — run the credential-signed STS consistency check
     // (fresh on every request, never cached; F-32). Destination was
     // validated above and is re-checked below before signing.
-    const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()), { region: regionPin, accountId: accountPin });
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const identityVerified = await verifyBedrockCallerIdentity(options.stsFetch, credentials, options.now ?? (() => new Date()), { region: regionPin, accountId: accountPin }, signal);
     if (!identityVerified) {
       throw new Error("Amazon Bedrock credentials are inconsistent with STS GetCallerIdentity for the pinned account (STS over the request transport is a consistency check only, not proof of ownership against a compromised transport); refusing to sign the request");
     }
@@ -1321,7 +1308,6 @@ export function createBedrockConverseFetch(
     if (signed["x-amz-security-token"] !== undefined) {
       headers.set("x-amz-security-token", signed["x-amz-security-token"]);
     }
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     // fetch(Request, init) contract: preserve the Request's (and any defined
     // init overrides of) mode/credentials/cache/referrer/etc.; only method,
     // body, managed headers and redirect are replaced by the translation.

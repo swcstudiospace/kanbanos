@@ -673,7 +673,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(received).not.toContain("tool_calls");
   });
 
-  it("SigV4 signs the single-encoded canonical path (no %25 double-encoding)", async () => {
+  it("SigV4 signs the double-encoded canonical path of the wire path (non-S3)", async () => {
     const now = new Date("2026-01-02T03:04:05.000Z");
     let seenAuth = "";
     let seenPath = "";
@@ -708,7 +708,7 @@ describe("bedrock-converse-stream wire mapping", () => {
       "x-amz-security-token": "test-session-token",
     };
     const names = Object.keys(signedHeaders).sort();
-    const canonicalRequest = ["POST", seenPath, "", `${names.map((n) => `${n}:${signedHeaders[n]}`).join("\n")}\n`, names.join(";"), payloadHash].join("\n");
+    const canonicalRequest = ["POST", seenPath.replaceAll("%", "%25"), "", `${names.map((n) => `${n}:${signedHeaders[n]}`).join("\n")}\n`, names.join(";"), payloadHash].join("\n");
     const shortDate = seenDate.slice(0, 8);
     const scope = `${shortDate}/eu-west-1/bedrock/aws4_request`;
     const stringToSign = ["AWS4-HMAC-SHA256", seenDate, scope, createHash("sha256").update(canonicalRequest).digest("hex")].join("\n");
@@ -716,6 +716,46 @@ describe("bedrock-converse-stream wire mapping", () => {
     const kSigning = h(h(h(h(`AWS4${TEST_SECRET_ACCESS_KEY}`, shortDate), "eu-west-1"), "bedrock"), "aws4_request");
     const expected = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
     expect(seenAuth).toContain(`Signature=${expected}`);
+  });
+
+  // 签名向量由 botocore SigV4Auth 独立算出（非 S3：canonical URI 为 ...v1%253A0...）。
+  it("SigV4 matches an independently computed signature for a ':' model id", async () => {
+    process.env["KANBANOS_BEDROCK_REGION"] = "us-east-1";
+    const credentials = JSON.stringify({ accessKeyId: TEST_ACCESS_KEY_ID, secretAccessKey: TEST_SECRET_ACCESS_KEY, region: "us-east-1", accountId: "123456789012" });
+    let seenAuth = "";
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      seenAuth = new Request(input, init).headers.get("authorization") ?? "";
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: credentials, now: () => new Date("2015-08-30T12:36:00.000Z") });
+    await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "anthropic.claude-sonnet-4-5-20250929-v1:0", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(seenAuth).toBe(
+      `AWS4-HMAC-SHA256 Credential=${TEST_ACCESS_KEY_ID}/20150830/us-east-1/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date, Signature=a34a7b100c0e2bc81af78fe5fd78a1496c21755b4f6c2627d5a23e163adee143`,
+    );
+  });
+
+  it("STS network errors and aborts propagate instead of reading as inconsistent credentials", async () => {
+    const underlying = vi.fn<typeof fetch>(async () => new Response("never"));
+    const url = "https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions";
+    const body = JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] });
+    const failing = createBedrockConverseFetch(underlying, {
+      apiKey: TEST_CREDENTIALS,
+      stsFetch: vi.fn<typeof fetch>(async () => { throw new TypeError("fetch failed"); }),
+    });
+    await expect(failing(url, { method: "POST", body })).rejects.toThrow(/^fetch failed$/);
+    const controller = new AbortController();
+    const hanging = createBedrockConverseFetch(underlying, {
+      apiKey: TEST_CREDENTIALS,
+      stsFetch: vi.fn<typeof fetch>((_input, init) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        controller.abort();
+      })),
+    });
+    await expect(hanging(url, { method: "POST", body, signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(underlying).not.toHaveBeenCalled();
   });
 
   it("non-base64 data-URL image bytes percent-decode to bytes >= 0x80 without latin1 corruption", async () => {
@@ -972,7 +1012,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     const shim = createBedrockConverseFetch(converseFetch, { apiKey: credentials, stsFetch });
     await expect(
       shim("https://bedrock-runtime.eu-west-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
-    ).rejects.toThrow(/inconsistent with STS GetCallerIdentity/);
+    ).rejects.toThrow(/exceeds the 64KiB size limit/);
     expect(cancelled).toBe(true);
     expect(converseFetch).not.toHaveBeenCalled();
   });

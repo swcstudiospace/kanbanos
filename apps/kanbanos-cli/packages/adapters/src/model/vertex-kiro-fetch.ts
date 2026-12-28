@@ -94,7 +94,13 @@ interface CachedToken {
   fingerprint: string;
 }
 const tokenCache = new Map<string, CachedToken>();
-const tokenInFlight = new Map<string, Promise<string>>();
+interface TokenExchange {
+  promise: Promise<string>;
+  /** 仅当所有等待方都放弃时才中止共享的 token POST。 */
+  controller: AbortController;
+  waiters: number;
+}
+const tokenInFlight = new Map<string, TokenExchange>();
 const vertexTokenTransportIds = new WeakMap<object, number>();
 let nextVertexTokenTransportId = 0;
 function vertexTokenTransportId(transport: typeof fetch): number {
@@ -279,12 +285,14 @@ function resolveAdcCredential(apiKey: string | undefined): AdcCredentialRef {
 async function postForToken(
   underlying: typeof fetch,
   body: URLSearchParams,
+  signal: AbortSignal,
 ): Promise<{ access_token: string; expires_in: number }> {
   const response = await underlying(OAUTH_TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: body.toString(),
     redirect: "error",
+    signal,
   });
   if (!response.ok) {
     // F-33: cancel the error body before throwing so the stream/socket is
@@ -342,6 +350,7 @@ function signServiceAccountJwt(creds: AdcServiceAccount): string {
 async function exchangeAdcToken(
   underlying: typeof fetch,
   creds: AdcCredentials,
+  signal: AbortSignal,
 ): Promise<{ access_token: string; expires_in: number }> {
   if (creds.type === "authorized_user") {
     return postForToken(
@@ -352,12 +361,14 @@ async function exchangeAdcToken(
         refresh_token: creds.refresh_token,
         grant_type: "refresh_token",
       }),
+      signal,
     );
   }
   const assertion = signServiceAccountJwt(creds);
   return postForToken(
     underlying,
     new URLSearchParams({ grant_type: JWT_BEARER_GRANT, assertion }),
+    signal,
   );
 }
 
@@ -416,6 +427,7 @@ async function readAdcFileCapped(path: string, sharedTemp: boolean): Promise<str
 async function accessTokenForAdc(
   underlying: typeof fetch,
   credential: AdcCredentialRef,
+  signal: AbortSignal | undefined,
 ): Promise<string> {
   const adcPath = credential.adcPath;
   // underlying 必须是 option-map 之下的 transport：token 表单 body 不是 JSON，
@@ -454,7 +466,7 @@ async function accessTokenForAdc(
   // In-flight dedup: concurrent callers for the same ADC+fingerprint share
   // one token exchange instead of racing duplicate requests.
   const inFlight = tokenInFlight.get(cacheKey);
-  if (inFlight !== undefined) return inFlight;
+  if (inFlight !== undefined) return awaitTokenExchange(cacheKey, inFlight, signal);
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
@@ -466,8 +478,10 @@ async function accessTokenForAdc(
       "Google Vertex ADC credentials must be authorized_user or service_account",
     );
   }
-  const exchange = (async (): Promise<string> => {
-    const token = await exchangeAdcToken(underlying, parsed as AdcCredentials);
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const promise = (async (): Promise<string> => {
+    const token = await exchangeAdcToken(underlying, parsed as AdcCredentials, controller.signal);
     tokenCache.set(cacheKey, {
       token: token.access_token,
       expiresAtMs: Date.now() + normalizeExpiresInSec(token.expires_in) * 1000,
@@ -476,11 +490,39 @@ async function accessTokenForAdc(
     pruneTokenCache(Date.now());
     return token.access_token;
   })();
+  const exchange: TokenExchange = { promise, controller, waiters: 0 };
   tokenInFlight.set(cacheKey, exchange);
+  const settle = (): void => {
+    if (tokenInFlight.get(cacheKey) === exchange) tokenInFlight.delete(cacheKey);
+  };
+  void promise.then(settle, settle);
+  return awaitTokenExchange(cacheKey, exchange, signal);
+}
+
+/** 修复：请求中止要传到 token POST。交换由并发请求共享，单个请求中止只让它自己立即失败；
+ * 最后一个等待方离开时才中止底层请求。 */
+async function awaitTokenExchange(
+  cacheKey: string,
+  exchange: TokenExchange,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  exchange.waiters += 1;
+  let onAbort: (() => void) | undefined;
   try {
-    return await exchange;
+    if (signal === undefined) return await exchange.promise;
+    return await new Promise<string>((resolve, reject) => {
+      onAbort = () => reject(signal.reason);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+      exchange.promise.then(resolve, reject);
+    });
   } finally {
-    tokenInFlight.delete(cacheKey);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+    exchange.waiters -= 1;
+    if (exchange.waiters === 0 && signal?.aborted === true) {
+      exchange.controller.abort(signal.reason);
+      if (tokenInFlight.get(cacheKey) === exchange) tokenInFlight.delete(cacheKey);
+    }
   }
 }
 
@@ -1030,7 +1072,8 @@ export function createGoogleVertexFetch(
       init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
     const forwardedBody =
       strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBodyText : undefined);
-    const accessToken = await accessTokenForAdc(options.tokenFetch, adcCredential);
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const accessToken = await accessTokenForAdc(options.tokenFetch, adcCredential, signal);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) headers.set(name, value);

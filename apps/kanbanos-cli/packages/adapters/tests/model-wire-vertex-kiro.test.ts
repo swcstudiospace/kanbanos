@@ -1378,4 +1378,46 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(message).toBe("Google OAuth token exchange returned invalid JSON");
     expect(message).not.toContain("LEAKME");
   });
+
+  it("vertex token exchange: the request abort reaches the token POST and propagates", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const controller = new AbortController();
+    let tokenSignal: AbortSignal | null | undefined;
+    const tokenFetch = vi.fn<typeof fetch>((_input, init) => new Promise<Response>((_resolve, reject) => {
+      tokenSignal = init?.signal;
+      tokenSignal?.addEventListener("abort", () => reject(tokenSignal?.reason));
+      controller.abort();
+    }));
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, tokenFetch });
+    await expect(
+      shim("https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent", { method: "POST", body: "{}", signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(tokenSignal?.aborted).toBe(true);
+    expect(underlying).not.toHaveBeenCalled();
+  });
+
+  it("vertex token exchange: one caller aborting does not abort the shared exchange", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<Response>();
+    let tokenSignal: AbortSignal | null | undefined;
+    const tokenFetch = vi.fn<typeof fetch>((_input, init) => {
+      tokenSignal = init?.signal;
+      started.resolve();
+      return release.promise;
+    });
+    const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
+    const shim = createGoogleVertexFetch(underlying, { apiKey: adcPath, tokenFetch });
+    const url = "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent";
+    const controller = new AbortController();
+    const survivor = shim(url, { method: "POST", body: "{}" });
+    await started.promise;
+    const aborted = shim(url, { method: "POST", body: "{}", signal: controller.signal });
+    controller.abort();
+    await expect(aborted).rejects.toMatchObject({ name: "AbortError" });
+    expect(tokenSignal?.aborted).toBe(false);
+    release.resolve(Response.json({ access_token: "ya29.shared", expires_in: 3600 }));
+    expect((await survivor).status).toBe(200);
+  });
 });
