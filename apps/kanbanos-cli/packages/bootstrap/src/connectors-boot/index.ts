@@ -262,6 +262,30 @@ async function withDeadline<T>(promise: Promise<T>, ms: number, label: string): 
   }
 }
 
+/** SEA 单文件可执行产物不随附 connectors/，不做目录查找。 */
+function isSingleExecutable(): boolean {
+  const getBuiltinModule = process.getBuiltinModule as
+    | ((id: "node:sea") => { isSea(): boolean })
+    | undefined;
+  return getBuiltinModule?.("node:sea").isSea() === true;
+}
+
+/**
+ * 随桌面内置的 kanbanos.cjs 是 CJS 产物：import.meta.url 为 undefined，只能用 __dirname。
+ * 根因：此前直接 fileURLToPath(import.meta.url) 抛错，五个内置工具全部降级为“本构建不包含”。
+ */
+function connectorsSearchStart(override: string | undefined): {
+  moduleDir?: string;
+  bundled: boolean;
+} {
+  const bundled = import.meta.url === undefined;
+  if (isSingleExecutable()) return { bundled };
+  return {
+    bundled,
+    moduleDir: override ?? (bundled ? __dirname : dirname(fileURLToPath(import.meta.url))),
+  };
+}
+
 export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBootHandle {
   const deps: ConnectorBootDeps = { ...defaultBootDeps, ...options.deps };
   const env = options.env ?? process.env;
@@ -409,7 +433,7 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
           : await withDeadline(
               resolveConnectorsRoot({
                 env,
-                moduleDir: options.moduleDir ?? dirname(fileURLToPath(import.meta.url)),
+                ...connectorsSearchStart(options.moduleDir),
                 pathExists: deps.pathExists,
               }),
               resolutionRemainingMs(),

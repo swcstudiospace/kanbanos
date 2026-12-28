@@ -811,7 +811,11 @@ export function ProviderOnboardingForm({
         </section>
       )}
       {noResults ? (
-        <p className="py-4 text-center text-ui-sm text-foreground-subtle" role="status">
+        <p
+          className="py-4 text-center text-ui-sm text-foreground-subtle"
+          role="status"
+          data-testid="provider-onboarding-no-results"
+        >
           {intl.formatMessage({ id: "login.otherProviders.noResults" })}
         </p>
       ) : null}

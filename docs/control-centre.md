@@ -19,14 +19,17 @@ A card whose session is disconnected or running without activity for 15 minutes 
 
 ## Cards
 
-A card shows the task title, the last activity time, the goal status and token usage when the task has a goal (`task.target`), and the number of sub-sessions forked from the task (`forkedFromTaskId`). Off-screen cards use `content-visibility: auto`.
+A card shows the task title, a status label, the last assistant reply preview, plan progress, the last activity time, the goal status and token usage when the task has a goal (`task.target`), and the number of sub-sessions forked from the task (`forkedFromTaskId`). Preview and plan progress appear only when the session reports them. Off-screen cards use `content-visibility: auto`.
+
+A card can be dragged onto another column, or moved to the adjacent visible column with `Alt+←` / `Alt+→`. Both run the [write-back](#moving-a-card-write-back) below: they change the linked tracker items, not the session, so the card's column still follows the session state.
 
 ## Task window
 
 Selecting a card opens the Task window:
 
 - **Recap** derived from task metadata (no model call): last activity, start time, what it is waiting on (pending interaction), model, goal objective/status/tokens.
-- **Sessions**: this task's session and the child sessions forked from it; each row opens the session in the chat view.
+- **Sessions**: this task's session and the child sessions forked from it; each row opens the session in the chat view, and a running session can be interrupted from its row.
+- **Timeline**: the latest 50 messages of the task's session (time, role, tool count, interrupted marker, text cut at 240 characters), derived from the persisted messages with Retry on a read failure.
 - **Issues and sub-issues**: see below.
 
 ## Linked issues
@@ -46,7 +49,7 @@ When issues load, the Task window lists them grouped by state ("Status by phase"
 
 ## Moving a card (write-back)
 
-Dropping a card on a column, or using the Move control in the Task window, moves the task's linked Linear issues and Notion pages to the column's state:
+Dropping a card on a column, pressing `Alt+←` / `Alt+→` on it, or using the Move control in the Task window, moves the task's linked Linear issues and Notion pages to the column's state:
 
 | Column  | Linear workflow state | Notion status / select option |
 | ------- | --------------------- | ----------------------------- |
@@ -68,7 +71,3 @@ Besides the Task window, two writers set a task's links, which decide what a dra
 - **First prompt.** When a task starts, full Linear issue URLs and Notion page URLs in its first prompt are linked (at most 50). Bare identifiers are ignored, older tasks are not linked when opened, and links you set or cleared yourself are never overwritten.
 
 For a Notion side-peek URL the page in `?p=` is linked; a database view URL without it is not linked.
-
-## Not implemented yet
-
-Drag/keyboard column moves beyond the Task window select, last assistant preview on cards, the session timeline and interrupt control in the Task window.

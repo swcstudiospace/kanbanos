@@ -51,7 +51,8 @@ export interface CliConnectorsBootContract {
   }): ConnectorDisableAttempt[];
   resolveConnectorsRoot(input: {
     readonly env?: NodeJS.ProcessEnv;
-    readonly moduleDir: string;
+    readonly moduleDir?: string;
+    readonly bundled?: boolean;
     readonly pathExists: (path: string) => Promise<boolean>;
   }): Promise<{ readonly root?: string; readonly reason?: string }>;
 }

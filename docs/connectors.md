@@ -35,3 +35,28 @@ Never edit files inside `connectors/*`; propose changes upstream.
 ## Runtime prerequisites
 
 Minimum versions are declared per connector in `connectors/connectors.lock.json` (`runtimeMinimums`): Core needs Python 3.11 and Node 24, Swarm Python 3.12 and Bun 1.1, Substrate Bun 1.4, Ultrathink Bun 1.2, Realm Node 22.13. A missing or too-old runtime shows the connector as `degraded` (some runtimes missing) or `unavailable` (all missing) with an install hint; it never blocks app start.
+
+## Boot states and toggles
+
+The five connectors are the five tools under Settings → Behavior and tools. They start with the app without blocking the window: the local window Host reads the persisted switches and requests a toolkit snapshot (skipped in E2E runs). Each tool is probed on its own, so one that fails, is slow or is missing degrades only itself. Rules: `specs/five-tools-boot-runtime.md`, `specs/connectors/boot-wiring.md`.
+
+| Settings shows               | Meaning                                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------------------- |
+| Checking…                    | No snapshot yet.                                                                                |
+| Starting…                    | The first probe has not settled; Settings re-reads every 2 s.                                   |
+| Running                      | The probe passed.                                                                               |
+| Turned off                   | Switched off in Settings.                                                                       |
+| Turned off by `<source>`     | Switched off by an environment variable or flag; the switch is locked.                          |
+| Not included in this build   | No connectors root, checkout missing or incomplete, or its commit does not match the lock file. |
+| Needs `<prerequisite>`       | A runtime from [Runtime prerequisites](#runtime-prerequisites) is missing or too old.           |
+| Credentials missing          | Substrate only: no `SUBSTRATE_TOKEN`.                                                           |
+| Unsupported on this platform | Substrate only: Windows, or peer credentials cannot be read.                                    |
+| Failed: `<reason>`           | The probe threw or timed out; it is retried.                                                    |
+
+The connectors are re-probed every 30 s. While one is failed and retryable the next round runs after 2 s and the delay doubles up to 30 s.
+
+A switch writes the `toolkitDisabledTools` setting, which the Host replays to every CLI process, so it survives restarts. A disabled connector is not probed, its commands stay listed as unavailable, and switching it on probes it again. Switching Swarm or Substrate also drives the supervision in [swarm-substrate.md](swarm-substrate.md).
+
+Outside the UI a connector can be switched off with `KANBANOS_DISABLE_CONNECTORS` (list of ids), `KANBANOS_CONNECTOR_<ID>_DISABLED`, `KANBANOS_DISABLE_<ID>`, `--disable-connector <id>` or `--no-connectors`.
+
+While Core is ready, a prompt that does not start with a slash command goes through Core's deterministic suite router; only a clear or explicitly named match adds routing context to the turn. A router failure leaves the prompt unrouted and never blocks it.

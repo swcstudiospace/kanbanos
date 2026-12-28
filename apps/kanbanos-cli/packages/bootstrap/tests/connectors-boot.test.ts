@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { CONNECTOR_IDS } from "@kanbanos/connectors";
 import type { AdapterDeps, Exec } from "@kanbanos/connectors";
 import type { Logger } from "@kanbanos/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   collectConnectorDisableAttempts,
@@ -174,6 +174,22 @@ describe("startConnectorBoot", () => {
     expect(
       records.filter((record) => record.context?.event === "kanbanos.connectors.state"),
     ).toHaveLength(5);
+  });
+
+  it("a single-executable build does not search for connectors", async () => {
+    const getBuiltinModule = process.getBuiltinModule.bind(process);
+    const sea = vi.spyOn(process, "getBuiltinModule").mockImplementation(((id: string) =>
+      id === "node:sea"
+        ? { isSea: () => true }
+        : getBuiltinModule(id)) as typeof process.getBuiltinModule);
+    try {
+      const { logger } = fakeLogger();
+      // ROOT 自带锁：非 SEA 时会被采信。
+      const handle = boot({ env: {}, moduleDir: ROOT, logger, deps: depsFor(fakeFiles()) });
+      expect((await handle.ready).kind).toBe("unavailable");
+    } finally {
+      sea.mockRestore();
+    }
   });
 
   it("does not block startup while a probe hangs", async () => {
