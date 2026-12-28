@@ -77,6 +77,10 @@ export function ProviderApiFormatSelect({
   onChange: (value: ProviderApiType) => void;
 }) {
   const { intl } = useKanbanOSIntl();
+  // 根因：Bedrock/Vertex/Azure 等线缆格式不在可选清单里，Select 找不到对应项就显示空白。
+  const options = apiFormatOptions.includes(value)
+    ? apiFormatOptions
+    : [...apiFormatOptions, value];
 
   return (
     <Select value={value} onValueChange={(nextValue) => onChange(nextValue as ProviderApiType)}>
@@ -89,7 +93,7 @@ export function ProviderApiFormatSelect({
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="start">
-        {apiFormatOptions.map((format) => (
+        {options.map((format) => (
           <SelectItem
             key={format}
             value={format}

@@ -11,6 +11,8 @@ import { useServices } from "@/hooks/useServices.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { logger } from "@/logger.js";
 import { focusOnMount, ProviderCredentialAlert } from "@/login/ProviderCredentialAlert.js";
+import { ProviderEnvPinNotice } from "@/login/ProviderEnvPinNotice.js";
+import { providerEnvPins } from "@/login/providerEnvPins.js";
 import {
   type ProviderCredentialCheck,
   validateProviderCredential,
@@ -20,6 +22,7 @@ import {
 const SECRET_FIELDS: ReadonlySet<string> = new Set([
   "token",
   "apiKey",
+  "accessKeyId",
   "secretAccessKey",
   "sessionToken",
 ]);
@@ -28,6 +31,11 @@ export interface ProviderLoginFormProps {
   readonly provider: KanbanOSProviderLoginCatalogProvider;
   readonly onBack: () => void;
   readonly onComplete?: () => void | Promise<void>;
+  /**
+   * onComplete 会卸载本表单时（首启步骤）设为 true：需要环境变量 pin 的供应商先停在完成页，
+   * 用户点“完成”后才回调，避免提示一闪而过。
+   */
+  readonly holdForEnvPins?: boolean;
 }
 
 type LoginPhase =
@@ -71,7 +79,12 @@ function failureMessageId(status: "expired" | "denied" | "cancelled"): string {
  * 依赖 provider/loginBegin|loginPoll|loginCancel 协议；凭据由 CLI 写入凭据库，这里只显示状态。
  * 规格：specs/provider-onboarding.md。
  */
-export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLoginFormProps) {
+export function ProviderLoginForm({
+  provider,
+  onBack,
+  onComplete,
+  holdForEnvPins = false,
+}: ProviderLoginFormProps) {
   const { intl } = useKanbanOSIntl();
   const platform = usePlatform();
   const { kanbanosAgentService } = useServices();
@@ -86,6 +99,9 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
   );
   const requiredFields = useMemo(() => provider.requiredFields ?? [], [provider.requiredFields]);
   const needsFields = requiredFields.length > 0;
+  const optionalFields = useMemo(() => provider.optionalFields ?? [], [provider.optionalFields]);
+  const formFields = [...requiredFields, ...optionalFields];
+  const holdCompletion = holdForEnvPins && providerEnvPins(provider.id) !== undefined;
   const fieldValuesRef = useRef<Readonly<Record<string, string>>>({});
   fieldValuesRef.current = fieldValues;
   const loginIdRef = useRef<string | null>(null);
@@ -102,11 +118,20 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
     [kanbanosAgentService],
   );
 
+  const completeLogin = useCallback(() => {
+    loginIdRef.current = null;
+    setPhase({ status: "complete" });
+    if (!holdCompletion) void onCompleteRef.current?.();
+  }, [holdCompletion]);
+
   const start = useCallback(
     async (skipValidation = false) => {
       if (provider.authKind === "none" || !provider.supported) return;
       const fields = Object.fromEntries(
-        requiredFields.map((name) => [name, (fieldValuesRef.current[name] ?? "").trim()]),
+        [...requiredFields, ...optionalFields]
+          .map((name) => [name, (fieldValuesRef.current[name] ?? "").trim()] as const)
+          // 空的可选字段不发送：validate 会把任何空值判为缺失。
+          .filter(([name, value]) => value !== "" || requiredFields.includes(name)),
       );
       setCheck(null);
       // 根因修复：凭据录入流程以前不经 provider/validate 就开始登录并写入凭据库。
@@ -167,6 +192,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
       provider.supported,
       needsFields,
       requiredFields,
+      optionalFields,
     ],
   );
 
@@ -216,9 +242,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
         const result = await kanbanosAgentService.pollProviderLogin({ loginId });
         if (cancelled) return;
         if (result.status === "complete") {
-          loginIdRef.current = null;
-          setPhase({ status: "complete" });
-          void onCompleteRef.current?.();
+          completeLogin();
           return;
         }
         if (result.status === "pending") {
@@ -246,7 +270,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [kanbanosAgentService, phase]);
+  }, [completeLogin, kanbanosAgentService, phase]);
 
   const submitManualCallback = async () => {
     if (phase.status !== "waiting") return;
@@ -259,9 +283,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
         callbackUrl: value,
       });
       if (result.status === "complete") {
-        loginIdRef.current = null;
-        setPhase({ status: "complete" });
-        void onCompleteRef.current?.();
+        completeLogin();
         return;
       }
       if (
@@ -284,11 +306,17 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
     setSubmitting(false);
   };
 
+  const leaveComplete = () => {
+    if (holdCompletion) void onCompleteRef.current?.();
+    else onBack();
+  };
+
   const back = () => {
     const loginId = loginIdRef.current;
     loginIdRef.current = null;
     if (loginId !== null) cancelSession(loginId);
-    onBack();
+    if (phase.status === "complete") leaveComplete();
+    else onBack();
   };
 
   return (
@@ -316,6 +344,8 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
         </h2>
       </div>
 
+      <ProviderEnvPinNotice providerId={provider.id} />
+
       {needsFields && !begun ? (
         <form
           className="flex flex-col gap-2"
@@ -324,9 +354,14 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
             void start();
           }}
         >
-          {requiredFields.map((name, index) => (
+          {formFields.map((name, index) => (
             <label key={name} className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
-              {intl.formatMessage({ id: `login.providers.field.${name}` })}
+              {optionalFields.includes(name)
+                ? intl.formatMessage(
+                    { id: "login.providers.optionalField" },
+                    { label: intl.formatMessage({ id: `login.providers.field.${name}` }) },
+                  )
+                : intl.formatMessage({ id: `login.providers.field.${name}` })}
               <Input
                 ref={index === 0 ? focusOnMount : undefined}
                 type={SECRET_FIELDS.has(name) ? "password" : "text"}
@@ -467,7 +502,7 @@ export function ProviderLoginForm({ provider, onBack, onComplete }: ProviderLogi
             type="button"
             variant="default"
             className="h-10"
-            onClick={onBack}
+            onClick={leaveComplete}
           >
             {intl.formatMessage({ id: "login.providers.done" })}
           </Button>

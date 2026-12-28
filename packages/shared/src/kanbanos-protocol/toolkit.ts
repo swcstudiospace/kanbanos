@@ -372,6 +372,8 @@ export const kanbanosProviderLoginCatalogProviderSchema = z
     reason: nonEmptyString.optional(),
     /** 登录开始前需要用户先填的字段名列表（如 Snowflake 的 account、AI Gateway 的 token/accountId/gatewayId）。 */
     requiredFields: z.array(nonEmptyString).min(1).optional(),
+    /** 可填可不填的字段名（如 Bedrock 的 sessionToken、Kiro 的 profileArn）。 */
+    optionalFields: z.array(nonEmptyString).min(1).optional(),
   })
   .strict();
 export type KanbanOSProviderLoginCatalogProvider = z.infer<
