@@ -139,7 +139,7 @@ export function createGitLabDuoFetch(
     } catch {
       throw new Error("GitLab Duo fetch received an invalid URL");
     }
-    const token = await exchangeGitLabDuoToken(exchangeFetch, gitlabAccessToken, init?.signal);
+    const token = await exchangeGitLabDuoToken(exchangeFetch, gitlabAccessToken, init?.signal ?? undefined);
     const requestHeaders = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
       for (const [name, value] of new Headers(init.headers)) requestHeaders.set(name, value);
