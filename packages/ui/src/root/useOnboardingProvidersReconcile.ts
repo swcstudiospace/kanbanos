@@ -21,15 +21,21 @@ export function useOnboardingProvidersReconcile({
 
   useEffect(() => {
     if (!enabled || !onboardingRecord) return;
+    let cancelled = false;
     void (async () => {
       const current = (await onboardingRecord.getProvidersStatus())?.status ?? null;
+      if (cancelled) return;
       if (hasUsableProvider ? current === "completed" : current !== null) return;
+      if (cancelled) return;
       await onboardingRecord.setProvidersStatus(
         platform.getDeviceId(),
         hasUsableProvider ? "completed" : "pending",
       );
     })().catch((cause: unknown) => {
-      logger.warn("[Root] 对账 provider 步骤状态失败", { error: String(cause) });
+      if (!cancelled) logger.warn("[Root] 对账 provider 步骤状态失败", { error: String(cause) });
     });
+    return () => {
+      cancelled = true;
+    };
   }, [enabled, hasUsableProvider, onboardingRecord, platform]);
 }
