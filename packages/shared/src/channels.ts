@@ -706,6 +706,10 @@ export const HostMessageTypes = {
   CredentialCipherResult: "credential-cipher-result",
   /** Main → Host：Phoenix 监管健康（swarm-health-request 的回包），不含 bearer。 */
   SwarmHealthResult: "swarm-health-result",
+  /** Main → Host：Substrate 接入注册表查询/暂停的回包。 */
+  SubstrateAttachReply: "substrate-attach-reply",
+  /** Main → Host：某会话的 Substrate 代理绑定（含内存密钥）或撤销。 */
+  SubstrateSessionBinding: "substrate-session-binding",
   /** Main → Host：数据存储路径切换时的系统密钥登记结果，只含受控错误码。 */
   CredentialKeyShareResult: "credential-key-share-result",
   /** Main → 发起窗口的 Host：执行已准入的数据目录迁移。 */
@@ -786,6 +790,8 @@ export const HostResponseTypes = {
   SwarmSetEnabled: "swarm-set-enabled",
   /** Host → Main：读取 Main 持有的 Phoenix 监管健康。 */
   SwarmHealthRequest: "swarm-health-request",
+  /** Host → Main：Substrate 开关、会话起止、状态查询与 steering 暂停。 */
+  SubstrateAttachCommand: "substrate-attach-command",
   /**
    * Host → Main：数据存储路径切换后，请求 Main 把当前绑定目录的系统密钥登记到目标数据根。
    * 只传目标数据根，Main 自行推导凭据路径；不读出密钥，也不开放对目标目录的加解密。

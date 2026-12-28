@@ -171,6 +171,8 @@ export class KanbanOSProtocolClient implements IDisposable {
   readonly onNotification = this.notificationEmitter.event;
   /** 当前连接的降级投影；新进程的新连接自然重置，不跨进程保存。 */
   pluginStartupDegraded = false;
+  /** 本机直接拉起的 CLI pid；仅当其 Substrate 接入归 Main 时由进程管理器写入。 */
+  substrateClientPid: number | undefined;
   readonly onRequest = this.requestEmitter.event;
   readonly onRequestTimeout = this.requestTimeoutEmitter.event;
   readonly onPendingRequestsDrained = this.pendingDrainedEmitter.event;

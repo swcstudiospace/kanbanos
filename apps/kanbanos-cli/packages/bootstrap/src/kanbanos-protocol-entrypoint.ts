@@ -24,6 +24,7 @@ import { credentialCipherReplySchema, kanbanosProtocolMethods } from "@kanbanos/
 import { createConfig, resolvePath } from "@kanbanos/adapters/config";
 import { HookEventName, type McpElicitationPort, type McpNotificationPort } from "@kanbanos/contracts";
 import { SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR, SUBSTRATE_TOKEN_ENV_VAR, SubstrateSessionRegistry } from "@kanbanos/connectors";
+import { createMainSubstrateBinding } from "./kanbanos-protocol/toolkit.js";
 import { createNodeModelSelectionFacade } from "@kanbanos/provider-node";
 import { completeNewModelSelection } from "@kanbanos/provider";
 import type { EffectiveModelSelectionResolver } from "@kanbanos/shared/model-selection";
@@ -1771,6 +1772,28 @@ export async function runKanbanOSProtocolAgent(
       substrateRegistry.endSession(id);
     },
   };
+  // 桌面装配（Host 置 KANBANOS_SUBSTRATE_ATTACH=main）：接入归 Electron Main，本进程不持有凭据，
+  // 只上报会话起止并镜像代理绑定。其余装配沿用本进程注册表。
+  const substrateInMain = (options.env ?? process.env)["KANBANOS_SUBSTRATE_ATTACH"] === "main";
+  let substrateSessionSink:
+    | ((params: { sessionId: string; event: "start" | "end" }) => void)
+    | undefined;
+  const mainSubstrate = substrateInMain
+    ? createMainSubstrateBinding({
+        notify: (params) => substrateSessionSink?.(params),
+        refresh: async (sessionId) => {
+          await serverForCleanup?.refreshSessionMcpTrust(sessionId);
+        },
+        hasCredential:
+          (options.env ?? process.env)["KANBANOS_SUBSTRATE_CREDENTIAL"] === "1",
+        warn: (message, meta) => logger.warn(message, meta),
+      })
+    : undefined;
+  const substrateVerified = (sessionId: string): boolean =>
+    mainSubstrate
+      ? mainSubstrate.entryUrl(sessionId) !== undefined
+      : substrateRegistry.getStatus(sessionId) !== undefined &&
+        substrateRegistry.hasVerifiedAttach(sessionId);
   // SessionStart 内置 hook：runtime 在会话创建边界同步派发，handler 只做本地登记
   // （≤50ms 预算、不等网络），probe/register 由注册表后台完成。重复派发由注册表
   // 按 sessionId 幂等吞掉（resume/重放不会二次注册）。
@@ -1790,7 +1813,8 @@ export async function runKanbanOSProtocolAgent(
     },
     callback: (input) => {
       if (input.hookEventName !== HookEventName.SessionStart) return undefined;
-      substrateRegistry.handleSessionStart(input.sessionId);
+      if (mainSubstrate) mainSubstrate.sessionStart(input.sessionId);
+      else substrateRegistry.handleSessionStart(input.sessionId);
       return undefined;
     },
   };
@@ -2304,7 +2328,7 @@ export async function runKanbanOSProtocolAgent(
       // 五个工具就是五个内置 connector：快照与开关都经 boot handle，CLI 不另存状态。
       providerLogin: providerLoginPort,
       museBridge: museBridgePort,
-      substrate: substratePort,
+      substrate: mainSubstrate?.port ?? substratePort,
       toolkit: {
         snapshot: async () => {
           await connectorBoot?.rootsReady;
@@ -2622,8 +2646,7 @@ export async function runKanbanOSProtocolAgent(
               get: () => {
                 if (!substrateEnabledFlag) return "0";
                 const sid = liveSessionId; // F-1: fail closed until createdApp.sessionId is assigned — never fall back to caller-supplied appOptions.sessionId (may be remapped by createKanbanOSApp)
-                if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return "0";
-                return substrateRegistry.hasVerifiedAttach(sid) ? "1" : "0";
+                return sid !== undefined && substrateVerified(sid) ? "1" : "0";
               },
             });
             return env;
@@ -2636,9 +2659,10 @@ export async function runKanbanOSProtocolAgent(
           substrateEnabled: () => {
             if (!substrateEnabledFlag) return false;
             const sid = liveSessionId; // F-1: fail closed until createdApp.sessionId is assigned (see env getter)
-            if (sid === undefined || substrateRegistry.getStatus(sid) === undefined) return false;
-            return substrateRegistry.hasVerifiedAttach(sid);
+            return sid !== undefined && substrateVerified(sid);
           },
+          substrateProxyUrl: () =>
+            liveSessionId === undefined ? undefined : mainSubstrate?.entryUrl(liveSessionId),
           ...(nodeReplBrowserBroker ? { nodeReplBrowserBroker } : {}),
           ...(mcpConnectionPool
             ? {
@@ -2735,6 +2759,8 @@ export async function runKanbanOSProtocolAgent(
       takePostResponseBatch: (requestId) => server.takePostResponseBatch(requestId),
     });
     server.setNotificationSink((notification) => connection.send(notification));
+    substrateSessionSink = (params) =>
+      connection.send({ method: kanbanosProtocolNotifications.substrateSession, params });
     mcpResourceSink = (samples) =>
       connection.send({
         method: kanbanosProtocolNotifications.mcpResourceSamples,

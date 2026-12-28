@@ -15,7 +15,7 @@ import {
   KANBANOS_CUA_PLUGIN_AUTHORITY_ENV_KEY,
   KANBANOS_PLUGIN_ID_ENV_KEY,
 } from "@kanbanos/shared";
-import { removeSubstrateMcpEntry } from "@kanbanos/connectors";
+import { mergeSubstrateMcpEntry, removeSubstrateMcpEntry } from "@kanbanos/connectors";
 import { entryTransport, entryUrls, isBuiltInSubstrateMcpEntry, urlTargets7410 } from "@kanbanos/shared/substrate-mcp-entry"; // F-3: canonical transport/URL discovery (incl. nested connection) for the survivor scan
 
 export { KANBANOS_CUA_BROKER_SOCKET_ENV_KEY as KANBANOS_CUA_BROKER_SOCKET_ENV } from "@kanbanos/shared";
@@ -259,6 +259,8 @@ export function resolveEffectiveMcpConfiguration(input: {
   computerUse?: boolean;
   /** Spec §7 (no-direct-7410 amendment): defined (`true` on a fresh HMAC-verified attach, or `false`) removes built-in 7410 entries on both enable and disable — no direct session entry may auto-merge/install the 7410 URL until the Main proxy entry exists; absent removes nothing here (survivor eviction below still applies). */
   substrateEnabled?: boolean;
+  /** Main's §7 proxy URL for this session; merged once, after every strip pass, when enabled. */
+  substrateProxyUrl?: string;
   substrateToken?: string;
   substrateEnv?: Record<string, string | undefined>;
 }): { configuredServers: Record<string, McpServerConfig>; mcp: McpConfigurationSnapshot } {
@@ -754,6 +756,13 @@ export function resolveEffectiveMcpConfiguration(input: {
   // configuredServers — give each side its own clone (non-plain entries
   // stay by reference), so mutating one returned side cannot leak into
   // the other or into later snapshots built from it.
+  // 代理条目不含任何凭据；用户自定义的同名 `substrate` 优先。
+  if (input.substrateEnabled === true && input.substrateProxyUrl !== undefined) {
+    Object.assign(
+      configured,
+      mergeSubstrateMcpEntry(configured, { type: "http", url: input.substrateProxyUrl }),
+    );
+  }
   const mcpServers = omitMcpServers(configured, new Set(), bridgeNames);
   for (const name of Object.keys(mcpServers)) {
     const entry = mcpServers[name]!;

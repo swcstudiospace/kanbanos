@@ -50,6 +50,8 @@ import type {
   KanbanOSSteeringPauseResult,
   KanbanOSSwarmHealth,
   KanbanOSSubstrateAttachStatusResult,
+  KanbanOSSubstrateAttachStatus,
+  KanbanOSSubstrateSessionBindingParams,
 } from "@kanbanos/shared";
 import type { KanbanOSAutomation, KanbanOSAutomationRun } from "@kanbanos/shared";
 import type {
@@ -710,6 +712,26 @@ export interface KanbanOSAgentAppRuntimePreferences {
   pluginAutoRecommendationEnabled?: boolean;
   /** 用户关闭的内置工具；Host 把它重放成每个 CLI 的 toolkit/toggle，缺省全部启用。 */
   toolkitDisabledTools?: readonly KanbanOSToolkitToolId[];
+}
+
+/**
+ * Substrate 接入端口。接入注册表与 MCP 代理归 Electron Main（specs/phoenix-supervision.md §7），
+ * 桌面 Window Host 经 parentPort 注入；其他装配不注入，接入仍由各工作区 CLI 处理且无代理条目。
+ */
+export interface KanbanOSSubstrateAttachPort {
+  setEnabled(enabled: boolean): void;
+  /** `clientPid` 是承载会话的 CLI 进程；代理按它做对端身份核对。 */
+  sessionStart(sessionId: string, clientPid: number): void;
+  sessionEnd(sessionId: string): void;
+  clientExit(clientPid: number): void;
+  /** 本平台能否给会话下发代理条目；否则 Substrate 工具显示平台不支持。 */
+  supported(): Promise<boolean>;
+  status(sessionId?: string): Promise<KanbanOSSubstrateAttachStatus[]>;
+  setSteeringPaused(sessionId: string, paused: boolean): Promise<KanbanOSSubstrateAttachStatus>;
+  /** 会话绑定下发/撤销。 */
+  onBinding(
+    listener: (binding: KanbanOSSubstrateSessionBindingParams & { clientPid: number }) => void,
+  ): { dispose(): void };
 }
 
 /**

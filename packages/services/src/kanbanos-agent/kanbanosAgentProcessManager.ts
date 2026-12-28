@@ -102,6 +102,13 @@ export interface KanbanOSAgentProcessManagerOptions {
    */
   spawnFallbackCwd?: string;
   /**
+   * Substrate 接入与 MCP 代理归 Electron Main 时置位：子进程环境不带凭据与服务端指纹，
+   * 只带在场标记（specs/phoenix-supervision.md §7）。
+   */
+  mainOwnedSubstrate?: boolean;
+  /** 持有 Substrate 会话的 CLI 进程已退出。以子进程 close 为准：Host 主动回收时 client 的订阅已先释放。 */
+  onSubstrateClientExit?: (pid: number) => void;
+  /**
    * 每次 spawn agent 子进程前解析的额外环境变量（在 process.env 之后、workspace 变量之前合入）。
    * 用于把设置页的代理等配置注入子进程；按 spawn 时读取，天然「下次启动生效」。
    *
@@ -543,6 +550,8 @@ export function wrapKanbanOSAgentCommandWithStdioTapDevProxy(
 }
 
 export class KanbanOSAgentProcessManager {
+  private readonly mainOwnedSubstrate: boolean;
+  private readonly onSubstrateClientExit: ((pid: number) => void) | undefined;
   private readonly bindings = new Map<string, RuntimeBinding>();
   private readonly bindingFlights = new Map<string, Promise<RuntimeBinding>>();
   private readonly closing = new Map<string, Promise<void>>();
@@ -607,6 +616,8 @@ export class KanbanOSAgentProcessManager {
     this.resolveSpawnEnv = options?.resolveSpawnEnv;
     this.waitForSpawnAdmission = options?.waitForSpawnAdmission;
     this.spawnFallbackCwd = options?.spawnFallbackCwd;
+    this.mainOwnedSubstrate = options?.mainOwnedSubstrate === true;
+    this.onSubstrateClientExit = options?.onSubstrateClientExit;
     this.lane = options?.lane?.trim() || undefined;
     this.idleTimeoutMs =
       options?.idleTimeoutMs && options.idleTimeoutMs > 0 ? options.idleTimeoutMs : undefined;
@@ -1240,7 +1251,7 @@ export class KanbanOSAgentProcessManager {
       spawnPreflight,
     });
     const spawnRequestedAt = Date.now();
-    const childEnv = {
+    const childEnv: NodeJS.ProcessEnv = {
       ...sanitizeKanbanOSRuntimeEnv(process.env),
       [KANBANOS_RUNTIME_ENV_KEY]: runtimeEnv,
       ...spawnEnv,
@@ -1255,6 +1266,15 @@ export class KanbanOSAgentProcessManager {
       ...buildAgentWorkspaceIdentityEnv(params.workspaceIdentity),
       ...buildE2EAgentCoverageEnv(),
     };
+    // 接入归 Main 时 CLI 一律不拿凭据、也不自行接入；不支持的平台由 Main 报告为不可用。
+    if (this.mainOwnedSubstrate) {
+      Object.assign(childEnv, {
+        KANBANOS_SUBSTRATE_ATTACH: "main",
+        KANBANOS_SUBSTRATE_CREDENTIAL: childEnv["SUBSTRATE_TOKEN"] ? "1" : "0",
+      });
+      delete childEnv["SUBSTRATE_TOKEN"];
+      delete childEnv["SUBSTRATE_SERVER_KEY_FINGERPRINT"];
+    }
     const windowsRuntime =
       process.platform === "win32"
         ? await spawnWindowsRuntimeHost({
@@ -1401,6 +1421,11 @@ export class KanbanOSAgentProcessManager {
       requireStorageStartup: effectiveCommand.supportsStorageStartup,
       requestTimeoutMs: this.requestTimeoutMs,
     });
+    // 客户端进程按这个 pid 做对端核对；stdio 抓包代理或 Windows runtime host 下它不是 CLI。
+    if (this.mainOwnedSubstrate && effectiveCommand === command && !windowsRuntime) {
+      client.substrateClientPid = runtimePid;
+      if (runtimePid) child.once("close", () => this.onSubstrateClientExit?.(runtimePid!));
+    }
     const registerNetworkCapture = () => {
       if (runtimePid) {
         const unregister = localRuntimeNetworkCapture.register(client, runtimePid);

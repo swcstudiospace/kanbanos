@@ -126,6 +126,8 @@ import {
   kanbanosSteeringPauseResultSchema,
   kanbanosSteeringReceiveResultSchema,
   kanbanosSubstrateAttachStatusResultSchema,
+  kanbanosSubstrateSessionBindingResultSchema,
+  kanbanosSubstrateSessionLifecycleSchema,
   KANBANOS_TOOLKIT_TOOL_IDS,
   type KanbanOSToolkitToolId,
   kanbanosWorkspaceMcpTrustResultSchema,
@@ -371,6 +373,7 @@ import type {
   KanbanOSAgentConnectionFlowParams,
   KanbanOSAgentSessionsIndexSubscribeParams,
   KanbanOSAgentWorkspaceConfigSubscribeParams,
+  KanbanOSSubstrateAttachPort,
   KanbanOSSwarmSupervisionPort,
 } from "./kanbanosAgent.js";
 import { HOST_WORKTREE_COMMAND } from "./kanbanosAgent.js";
@@ -1307,6 +1310,8 @@ interface CreateKanbanOSAgentServiceBaseOptions extends Omit<
   credentialCipherProvider?: CredentialCipher;
   /** 桌面 Window Host 注入：Phoenix 监管在 Electron Main；缺省时 getSwarmHealth 报 down。 */
   swarmSupervision?: KanbanOSSwarmSupervisionPort;
+  /** 桌面 Window Host 注入：Substrate 接入与 MCP 代理在 Electron Main；缺省时由各 CLI 自行接入。 */
+  substrateAttach?: KanbanOSSubstrateAttachPort;
   /** desktop-local Host 注入；只消费已校验、已去重的 live session event。 */
   cuaOperationStateReporter?: CuaOperationStateReporter;
   onCuaPipSessionLifecycle?: (
@@ -1442,7 +1447,34 @@ function assertNoHostOnlyWorktreeFields(envelope: CommandEnvelope): void {
 export function createKanbanOSAgentService(
   options?: CreateKanbanOSAgentServiceOptions,
 ): IKanbanOSAgentService & { disposeAllAndWait(): Promise<void> } {
-  const processManager = new KanbanOSAgentProcessManager(options);
+  const mainOwnedSubstrate = options?.substrateAttach !== undefined;
+  /** Main 下发的会话绑定按 CLI pid 回送给持有该会话的连接。 */
+  const substrateClients = new Map<number, KanbanOSProtocolClient>();
+  const onSubstrateClientExit = (pid: number) => {
+    substrateClients.delete(pid);
+    options?.substrateAttach?.clientExit(pid);
+  };
+  const processManager = new KanbanOSAgentProcessManager({
+    ...options,
+    mainOwnedSubstrate,
+    onSubstrateClientExit,
+  });
+  const substrateBindings = options?.substrateAttach?.onBinding(({ clientPid, ...binding }) => {
+    void substrateClients
+      .get(clientPid)
+      ?.request(
+        kanbanosProtocolMethods.substrateSessionBinding,
+        binding,
+        kanbanosSubstrateSessionBindingResultSchema,
+        { invalidateConnectionOnTimeout: false },
+      )
+      .catch((error: unknown) =>
+        logger.warn(undefined, "Substrate 会话绑定下发失败", {
+          sessionId: binding.sessionId,
+          errorType: error instanceof Error ? error.name : typeof error,
+        }),
+      );
+  });
   // Windows indicator 与 macOS producer lifecycle client 共用已校验、去重的 sideband facts。
   const cuaOperationTurnTracker =
     options?.cuaOperationStateReporter || options?.onCuaPipSessionLifecycle
@@ -1465,6 +1497,8 @@ export function createKanbanOSAgentService(
   const automationService = new AutomationService(automationRepo, options?.prepareProjectExecution);
   const automationTaskIndexRepo = new TaskIndexRepo();
   const pluginProcessManager = new KanbanOSAgentProcessManager({
+    mainOwnedSubstrate,
+    onSubstrateClientExit,
     commandResolver: options?.commandResolver,
     presentationSurface: options?.presentationSurface,
     requestTimeoutMs: options?.requestTimeoutMs,
@@ -1474,6 +1508,8 @@ export function createKanbanOSAgentService(
   // 合并时误删了独立进程：mcp/list 的慢握手会堵住串行 stdio 队列，连带卡住插件卸载。
   // 恢复专用控制面进程及空闲回收；共享 workspace 路径，不共享请求队列或 watchdog。
   const mcpStatusProcessManager = new KanbanOSAgentProcessManager({
+    mainOwnedSubstrate,
+    onSubstrateClientExit,
     commandResolver: options?.commandResolver,
     presentationSurface: options?.presentationSurface,
     processLifecycleReporter: options?.processLifecycleReporter,
@@ -2729,6 +2765,17 @@ export function createKanbanOSAgentService(
       },
       appControl,
       client.onNotification((message) => {
+        // 接入归 Main：会话起止不依赖工作区路由，先于路由守卫处理。
+        if (message.method === kanbanosProtocolNotifications.substrateSession) {
+          const parsed = kanbanosSubstrateSessionLifecycleSchema.safeParse(message.params);
+          const pid = client.substrateClientPid;
+          if (!parsed.success || pid === undefined) return;
+          substrateClients.set(pid, client);
+          if (parsed.data.event === "start")
+            options?.substrateAttach?.sessionStart(parsed.data.sessionId, pid);
+          else options?.substrateAttach?.sessionEnd(parsed.data.sessionId);
+          return;
+        }
         const routed = routeClientMessage(client, message.params);
         const data = message.params as {
           sessionId?: unknown;
@@ -4842,6 +4889,9 @@ export function createKanbanOSAgentService(
       // 只有偏好里确实带了开关集合才下发：持久化偏好未知时绝不启动 Phoenix。
       if (preferences.toolkitDisabledTools !== undefined) {
         options?.swarmSupervision?.setEnabled(!preferences.toolkitDisabledTools.includes("swarm"));
+        options?.substrateAttach?.setEnabled(
+          !preferences.toolkitDisabledTools.includes("substrate"),
+        );
       }
       const activeClients = [...activeClientsByWorkspaceKey.values()];
       await Promise.all(
@@ -4870,11 +4920,30 @@ export function createKanbanOSAgentService(
         client,
         latestAppRuntimePreferences?.toolkitDisabledTools ?? [],
       );
-      return client.request(
+      const snapshot = await client.request(
         kanbanosProtocolMethods.toolkitSnapshot,
         {},
         kanbanosToolkitSnapshotSchema,
       );
+      const substrate = snapshot.tools.substrate;
+      // 只有 Main 知道本平台能否做对端核对；用户关掉的保持 disabled。
+      if (
+        !options?.substrateAttach ||
+        substrate.status.state === "disabled" ||
+        (await options.substrateAttach.supported())
+      ) {
+        return snapshot;
+      }
+      return {
+        ...snapshot,
+        tools: {
+          ...snapshot.tools,
+          substrate: {
+            ...substrate,
+            status: { state: "unavailable", reason: "platform-unsupported" },
+          },
+        },
+      };
     },
 
     async getSwarmHealth() {
@@ -4890,6 +4959,9 @@ export function createKanbanOSAgentService(
     },
 
     async getSubstrateAttachStatus({ sessionId, ...workspace }) {
+      if (options?.substrateAttach) {
+        return { sessions: await options.substrateAttach.status(sessionId) };
+      }
       // 根因：接入注册表是各工作区 CLI 的进程内状态，原先查管理面 CLI 永远看不到真实会话。
       const client = await getReadOnlyClient(workspace, "existing-only");
       // 先重放工具开关（substrate 关闭须已落到注册表），再读快照。
@@ -4905,6 +4977,9 @@ export function createKanbanOSAgentService(
     },
 
     async pauseSubstrateSteering({ sessionId, paused, ...workspace }) {
+      if (options?.substrateAttach) {
+        return options.substrateAttach.setSteeringPaused(sessionId, paused);
+      }
       // 根因同上：暂停必须落在持有该会话的工作区 CLI，否则恒为 unknown-session。
       const client = await getReadOnlyClient(workspace, "existing-only");
       // pause 不能落在尚未同步偏好的注册表上。
@@ -8301,6 +8376,7 @@ export function createKanbanOSAgentService(
     },
 
     disposeAll(): void {
+      substrateBindings?.dispose();
       processManager.disposeAll();
       pluginProcessManager.disposeAll();
       mcpStatusProcessManager.disposeAll();
@@ -8312,6 +8388,7 @@ export function createKanbanOSAgentService(
     },
 
     async disposeAllAndWait(): Promise<void> {
+      substrateBindings?.dispose();
       await Promise.all([
         processManager.disposeAllAndWait(),
         pluginProcessManager.disposeAllAndWait(),

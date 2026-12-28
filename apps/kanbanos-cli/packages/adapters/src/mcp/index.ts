@@ -55,6 +55,7 @@ import {
   type McpServerFailureKind,
   type OfficialMcpAuthFailureKind,
 } from "@kanbanos/shared";
+import { parseSubstrateProxyUrl } from "@kanbanos/shared/substrate-mcp-entry";
 import { buildMcpAppsClientCapabilities } from "@kanbanos/shared/mcp-apps";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -65,6 +66,7 @@ import {
 } from "../auth/shared-credentials.js";
 import { normalizeMcpToolDescriptor } from "./descriptor.js";
 import {
+  createUnixSocketFetch,
   buildMcpStdioEnv,
   createMcpTransportFetch,
   type NetworkEgressEnvPolicy,
@@ -2362,6 +2364,23 @@ class NodeMcpAdapter implements McpPort {
       }),
       onNetworkFailures,
     );
+    const substrateProxy =
+      config.type === "http" ? parseSubstrateProxyUrl(config.url) : undefined;
+    if (substrateProxy !== undefined) {
+      // 本地 socket：不走网络代理、不做 OAuth，也不带任何头；鉴权在会话专属的客户端进程完成。
+      return {
+        transport: new StreamableHTTPClientTransport(
+          new URL(substrateProxy.requestPath, "http://localhost"),
+          {
+            fetch: countNetworkFailures(
+              createUnixSocketFetch(substrateProxy.socketPath),
+              onNetworkFailures,
+            ),
+          },
+        ),
+      };
+    }
+
     if (config.type === "http") {
       const officialAuthFetch = this.createOfficialAuthFetch(config, serverName, generation);
       return {

@@ -198,13 +198,32 @@ describe("toolkit protocol validators", () => {
       kanbanosSubstrateAttachStatusResultSchema.safeParse({
         sessions: [
           { sessionId: "s1", state: "attached", agentId: "a1", steeringPaused: true },
-          { sessionId: "s2", state: "needs-credentials", steeringPaused: false },
+          {
+            sessionId: "s2",
+            state: "needs-credentials",
+            subreason: "missing",
+            steeringPaused: false,
+          },
         ],
       }).success,
     ).toBe(true);
     expect(
       kanbanosSubstrateAttachStatusResultSchema.safeParse({
-        sessions: [{ sessionId: "s1", state: "attached", steeringPaused: false, token: "sk-x" }],
+        sessions: [
+          {
+            sessionId: "s1",
+            state: "attached",
+            agentId: "a1",
+            steeringPaused: false,
+            token: "sk-x",
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    // subreason 与 needs-credentials 成对出现（specs/phoenix-supervision.md §5）。
+    expect(
+      kanbanosSubstrateAttachStatusResultSchema.safeParse({
+        sessions: [{ sessionId: "s1", state: "needs-credentials", steeringPaused: false }],
       }).success,
     ).toBe(false);
     expect(

@@ -217,6 +217,7 @@ import { pushDynamicWorkflowUserModeToRemoteHosts } from "./remoteDynamicWorkflo
 import { connectDesktopSourceServer } from "./connectDesktopSourceServer.js";
 import { startFiveTools } from "./startFiveTools.js";
 import { createSwarmSupervisionBridge } from "./swarmSupervisionBridge.js";
+import { createSubstrateAttachBridge } from "./substrateAttachBridge.js";
 import { prepareRemoteWorkspaceIdentity } from "./remoteWorkspacePreparation.js";
 import { createWindowHostControllerRuntime } from "./windowHostControllerService.js";
 import { resolveBotRemoteWorkspace } from "./botRemoteWorkspaceResolver.js";
@@ -295,6 +296,10 @@ const credentialCipherBridge = createCredentialCipherBridge((request) => {
   parentPort.postMessage({ type: HostResponseTypes.CredentialCipherRequest, ...request });
 });
 const hostNetworkCapture = createHostNetworkCapture(parentPort);
+const substrateAttachBridge = createSubstrateAttachBridge((message) => {
+  if (!parentPort) throw new Error("parentPort unavailable");
+  parentPort.postMessage(message);
+});
 const swarmSupervisionBridge = createSwarmSupervisionBridge((message) => {
   if (!parentPort) throw new Error("parentPort unavailable");
   parentPort.postMessage(message);
@@ -3294,6 +3299,13 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
     credentialCipherBridge.receive(reply);
     return;
   }
+  if (
+    e.data?.type === HostMessageTypes.SubstrateAttachReply ||
+    e.data?.type === HostMessageTypes.SubstrateSessionBinding
+  ) {
+    substrateAttachBridge.receive(e.data);
+    return;
+  }
   if (e.data?.type === HostMessageTypes.SwarmHealthResult) {
     swarmSupervisionBridge.receive(e.data);
     return;
@@ -4486,6 +4498,7 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
               parentPort,
               credentialCipherProvider: credentialCipherBridge.cipher,
               swarmSupervision: swarmSupervisionBridge.port,
+              substrateAttach: substrateAttachBridge.port,
               settingService,
               prepareLegacyAccountConnections,
               hostApiNetworkTransport,

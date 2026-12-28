@@ -27,6 +27,8 @@ import {
   kanbanosSteeringPauseResultSchema,
   kanbanosSteeringReceiveResultSchema,
   kanbanosSteeringRequestSchema,
+  kanbanosSubstrateSessionBindingParamsSchema,
+  kanbanosSubstrateSessionBindingResultSchema,
 } from "./toolkit.js";
 import {
   kanbanosMuseBridgeConnectParamsSchema,
@@ -554,6 +556,7 @@ export const kanbanosProtocolNotifications = {
   pluginOperationProgress: "plugins/operationProgress",
   processResourceSample: "process/resourceSample",
   processNetworkRequests: "process/networkRequests",
+  substrateSession: "substrate/session",
 } as const;
 
 export const kanbanosPluginStartupDegradedSchema = z
@@ -4563,6 +4566,8 @@ export const kanbanosProtocolMethods = {
   substrateAttachStatus: "substrate/attachStatus",
   substrateSteeringPause: "substrate/steeringPause",
   substrateSteering: "substrate/steering",
+  // Host → CLI：下发/撤销会话的 Substrate 代理绑定（specs/phoenix-supervision.md §7）。
+  substrateSessionBinding: "substrate/sessionBinding",
   // Provider 登录会话（首次启动引导与设置共用；规格 specs/provider-onboarding.md）。
   providerLoginCatalog: "provider/loginCatalog",
   providerLoginBegin: "provider/loginBegin",
@@ -4744,6 +4749,10 @@ export const kanbanosProtocolSessionMethodContracts = {
   [kanbanosProtocolMethods.substrateSteering]: {
     params: kanbanosSteeringRequestSchema,
     result: kanbanosSteeringReceiveResultSchema,
+  },
+  [kanbanosProtocolMethods.substrateSessionBinding]: {
+    params: kanbanosSubstrateSessionBindingParamsSchema,
+    result: kanbanosSubstrateSessionBindingResultSchema,
   },
   [kanbanosProtocolMethods.providerLoginCatalog]: {
     params: kanbanosProviderLoginCatalogParamsSchema,
