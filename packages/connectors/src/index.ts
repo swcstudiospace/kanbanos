@@ -14,6 +14,8 @@ export * from "./swarm-roster.js";
 export * from "./swarm-supervision.js";
 export * from "./phoenix-supervisor.js";
 export * from "./substrate-attach.js";
+export * from "./substrate-credentials.js";
+export { isSubstrateServerKeyFingerprint } from "./substrate-attestation.js";
 export * from "./substrate-session.js";
 export * from "./substrate-supervision.js";
 export * from "./substrate-fabric.js";

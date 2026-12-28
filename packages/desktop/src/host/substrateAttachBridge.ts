@@ -51,8 +51,13 @@ export function createSubstrateAttachBridge(post: (message: unknown) => void): {
       clientExit: (clientPid) => send({ kind: "client-exit", clientPid }),
       status: async (sessionId) =>
         (await query((requestId) => ({ kind: "status", requestId, sessionId }))).sessions,
-      supported: async () =>
-        (await query((requestId) => ({ kind: "supported", requestId }))).supported === true,
+      async availability() {
+        const reply = await query((requestId) => ({ kind: "supported", requestId }));
+        return {
+          supported: reply.supported === true,
+          hasCredential: reply.hasCredential === true,
+        };
+      },
       async setSteeringPaused(sessionId, paused) {
         const {
           sessions: [status],

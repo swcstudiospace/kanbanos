@@ -960,6 +960,14 @@ contextBridge.exposeInMainWorld("kanbanos", {
   /** 清理内置浏览器缓存或全部站点数据。 */
   clearEmbeddedBrowserData: (mode: "cache" | "all") =>
     ipcRenderer.invoke(PlatformChannels.ClearEmbeddedBrowserData, mode),
+  /** Substrate 凭据：只写不读，Main 只回来源状态。 */
+  substrateCredentials: {
+    status: () => ipcRenderer.invoke(PlatformChannels.GetSubstrateCredentialStatus),
+    save: (update: import("@kanbanos/shared").KanbanOSSubstrateCredentialUpdate) =>
+      ipcRenderer.invoke(PlatformChannels.SaveSubstrateCredential, update),
+    clear: (field: import("@kanbanos/shared").KanbanOSSubstrateCredentialField) =>
+      ipcRenderer.invoke(PlatformChannels.ClearSubstrateCredential, field),
+  },
   /** 读取 Chrome 扩展连接器状态。 */
   getChromeExtensionBridgeStatus: (): Promise<
     import("@kanbanos/shared").ChromeExtensionBridgeStatus

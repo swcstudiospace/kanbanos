@@ -549,7 +549,6 @@ export interface MainSubstrateBindingOptions {
   notify(params: { sessionId: string; event: "start" | "end" }): void;
   /** Re-prepares the session's MCP config after its entry appeared or was withdrawn. */
   refresh(sessionId: string): Promise<void>;
-  hasCredential: boolean;
   requestHost: KanbanOSProtocolAgentServerContext["requestClient"];
   warn(message: string, meta: Record<string, unknown>): void;
 }
@@ -598,7 +597,6 @@ export function createMainSubstrateBinding(options: MainSubstrateBindingOptions)
         : sessions.has(sessionId)
           ? [statusOf(sessionId)]
           : [],
-    hasCredential: () => options.hasCredential,
     hasVerifiedAttach: (sessionId) => sessions.get(sessionId) !== undefined,
     steeringPause: (sessionId) => {
       // 暂停归 Main 注册表；Host 不会把它路由到这里。

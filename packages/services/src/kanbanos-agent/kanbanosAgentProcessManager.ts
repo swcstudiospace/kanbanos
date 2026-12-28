@@ -1268,10 +1268,7 @@ export class KanbanOSAgentProcessManager {
     };
     // 接入归 Main 时 CLI 一律不拿凭据、也不自行接入；不支持的平台由 Main 报告为不可用。
     if (this.mainOwnedSubstrate) {
-      Object.assign(childEnv, {
-        KANBANOS_SUBSTRATE_ATTACH: "main",
-        KANBANOS_SUBSTRATE_CREDENTIAL: childEnv["SUBSTRATE_TOKEN"] ? "1" : "0",
-      });
+      childEnv["KANBANOS_SUBSTRATE_ATTACH"] = "main";
       delete childEnv["SUBSTRATE_TOKEN"];
       delete childEnv["SUBSTRATE_SERVER_KEY_FINGERPRINT"];
     }

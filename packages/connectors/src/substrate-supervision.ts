@@ -25,6 +25,7 @@ import {
   type ProcessStartTime,
 } from "./peer-credentials.js";
 import { buildSubstrateMcpEntry } from "./substrate-attach.js";
+import type { SubstrateCredentialStore } from "./substrate-credentials.js";
 import { createSubstrateProxy, type SubstrateProxy } from "./substrate-proxy.js";
 import { fetchFabricAgents, type FetchFabricAgents } from "./substrate-fabric.js";
 import {
@@ -45,8 +46,6 @@ import {
   SUBSTRATE_DEFAULT_URL,
   SUBSTRATE_PROBE_TIMEOUT_MS,
   SUBSTRATE_REGISTER_TIMEOUT_MS,
-  SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR,
-  SUBSTRATE_TOKEN_ENV_VAR,
   type SubstrateAttachStatus,
   type SubstrateProbe,
   type SubstrateRegister,
@@ -108,14 +107,17 @@ export interface SubstrateSupervision {
   steeringSenders(sessionId: string): Promise<KanbanOSSteeringSender[]>;
   /** The only way the trusted-sender allowlist changes: one explicit user action per call. */
   setTrustedSteeringSender(params: KanbanOSTrustedSteeringSendersParams): Promise<void>;
-  /** Credential or pinned fingerprint was saved: re-run attach for every live session. */
-  credentialsChanged(): void;
+  /** Whether there is a token to present at all. */
+  hasCredential(): Promise<boolean>;
   dispose(): Promise<void>;
 }
 
 export interface SubstrateSupervisionOptions {
-  /** Main's environment (credential and pinned fingerprint are read from it per attempt). */
-  readonly env: () => Promise<Record<string, string | undefined>>;
+  /**
+   * Token and pinned fingerprint, read per attempt. A change event re-runs attach for every live
+   * session (`substrateCredentialChanged` / `substrateFingerprintChanged`).
+   */
+  readonly credentials: Pick<SubstrateCredentialStore, "read" | "onDidChange">;
   readonly url?: string;
   readonly probe?: SubstrateProbe;
   readonly register?: SubstrateRegister;
@@ -150,10 +152,16 @@ interface SessionRecord {
   rerun: boolean;
   timer: NodeJS.Timeout | undefined;
   failures: number;
-  /** The token an attested server answered 401 to; never sent again. */
-  rejectedToken: string | undefined;
+  /** The credential generation an attested server answered 401 to; never sent again. */
+  rejectedGeneration: number | undefined;
   grant:
-    | { secret: string; token: string; fingerprint: string; peer: { pid: number; startTime: string } }
+    | {
+        secret: string;
+        token: string;
+        generation: number;
+        fingerprint: string;
+        peer: { pid: number; startTime: string };
+      }
     | undefined;
 }
 
@@ -207,7 +215,7 @@ export function createSubstrateSupervision(
       onCredentialRejected: (proxyId) => {
         const record = byProxyId.get(proxyId);
         if (record?.state !== "attached") return;
-        record.rejectedToken = record.grant?.token;
+        record.rejectedGeneration = record.grant?.generation;
         supersede(record);
         settle(record, "needs-credentials", "credentials-rejected");
       },
@@ -215,6 +223,16 @@ export function createSubstrateSupervision(
     if (disposed) await created.close();
     else proxy = created;
   })().catch((error: unknown) => warn("[substrate] MCP proxy unavailable", error));
+
+  const unsubscribe = options.credentials.onDidChange(() => {
+    for (const record of sessions.values()) {
+      // 先吊销再重跑：旧密钥在事件到达时即失效，不等新一轮探测。
+      supersede(record);
+      record.failures = 0;
+      if (record.state !== "detached") settle(record, "attaching");
+      start(record);
+    }
+  });
 
   function statusOf(record: SessionRecord): SubstrateAttachStatus {
     return {
@@ -308,16 +326,16 @@ export function createSubstrateSupervision(
     const stale = () =>
       record.generation !== generation || sessions.get(record.sessionId) !== record;
     await proxyReady;
-    const env = await options.env();
+    const credentials = await options.credentials.read();
     if (stale()) return;
     // No entry can ever be offered here, so nothing is probed, registered or reported attached.
     if (proxy === undefined || options.clientProcess === undefined) {
       return settle(record, "detached");
     }
-    const token = env[SUBSTRATE_TOKEN_ENV_VAR];
-    const fingerprint = env[SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR]?.trim();
+    const { token, generation: credentialGeneration } = credentials;
+    const fingerprint = credentials.serverKeyFingerprint?.trim();
     if (!token) return settle(record, "needs-credentials", "missing");
-    if (token === record.rejectedToken) {
+    if (credentialGeneration === record.rejectedGeneration) {
       return settle(record, "needs-credentials", "credentials-rejected");
     }
     if (!fingerprint) {
@@ -351,7 +369,7 @@ export function createSubstrateSupervision(
     } catch (error) {
       if (stale()) return;
       if (error instanceof SubstrateCredentialRejectedError) {
-        record.rejectedToken = token;
+        record.rejectedGeneration = credentialGeneration;
         return settle(record, "needs-credentials", "credentials-rejected");
       }
       if (error instanceof SubstrateUnverifiedResponderError) {
@@ -384,6 +402,7 @@ export function createSubstrateSupervision(
     record.grant = {
       secret,
       token,
+      generation: credentialGeneration,
       fingerprint,
       peer: { pid: child.pid, startTime: clientStartTime },
     };
@@ -502,7 +521,7 @@ export function createSubstrateSupervision(
           rerun: false,
           timer: undefined,
           failures: 0,
-          rejectedToken: undefined,
+          rejectedGeneration: undefined,
           grant: undefined,
         };
         sessions.set(sessionId, record);
@@ -572,15 +591,11 @@ export function createSubstrateSupervision(
       }
       await gate.setTrusted(record, agentId, trusted);
     },
-    credentialsChanged() {
-      for (const record of sessions.values()) {
-        supersede(record);
-        record.failures = 0;
-        if (record.state !== "detached") settle(record, "attaching");
-        start(record);
-      }
+    async hasCredential() {
+      return Boolean((await options.credentials.read()).token);
     },
     async dispose() {
+      unsubscribe();
       for (const record of [...sessions.values()]) {
         const { child } = record;
         end(record);

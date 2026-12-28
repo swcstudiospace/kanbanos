@@ -163,6 +163,42 @@ export const kanbanosSwarmHealthSchema = z
   );
 export type KanbanOSSwarmHealth = z.infer<typeof kanbanosSwarmHealthSchema>;
 
+// ── Substrate 凭据（桌面 Settings ↔ Electron Main；token 只写不读）──
+/** 凭据库保留键前缀：`ICredentialService` RPC 一律拒绝读写。 */
+export const SUBSTRATE_CREDENTIAL_KEY_PREFIX = "substrate:";
+export const SUBSTRATE_CREDENTIAL_KEYS = {
+  token: "substrate:token",
+  serverKeyFingerprint: "substrate:server-key-fingerprint",
+} as const;
+export const kanbanosSubstrateCredentialFieldSchema = z.enum(["token", "serverKeyFingerprint"]);
+export type KanbanOSSubstrateCredentialField = z.infer<
+  typeof kanbanosSubstrateCredentialFieldSchema
+>;
+export const kanbanosSubstrateCredentialUpdateSchema = z
+  .object({
+    // 进 HTTP 头：只接受可见 ASCII。
+    token: z
+      .string()
+      .trim()
+      .max(4096)
+      .regex(/^[\x21-\x7e]+$/)
+      .optional(),
+    serverKeyFingerprint: z.string().trim().min(1).max(4096).optional(),
+  })
+  .strict()
+  .refine((update) => update.token !== undefined || update.serverKeyFingerprint !== undefined);
+export type KanbanOSSubstrateCredentialUpdate = z.infer<
+  typeof kanbanosSubstrateCredentialUpdateSchema
+>;
+export type KanbanOSSubstrateCredentialSource = "stored" | "environment" | "none" | "unreadable";
+export interface KanbanOSSubstrateCredentialStatus {
+  token: { source: KanbanOSSubstrateCredentialSource };
+  serverKeyFingerprint: { source: KanbanOSSubstrateCredentialSource; value?: string };
+}
+export type KanbanOSSubstrateCredentialResult =
+  | { ok: true; status: KanbanOSSubstrateCredentialStatus }
+  | { ok: false; error: "invalid-token" | "invalid-fingerprint" | "storage-unavailable" };
+
 // ── Substrate 会话接入与 Live Session Steering ──
 export const kanbanosSubstrateAttachStateSchema = z.enum([
   "attaching",

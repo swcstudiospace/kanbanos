@@ -57,7 +57,10 @@ const cli = { owner, pid: process.pid };
 
 async function attached(options: Partial<SubstrateSupervisionOptions> = {}) {
   const supervision = createSubstrateSupervision({
-    env: async () => ({ SUBSTRATE_TOKEN: "t", SUBSTRATE_SERVER_KEY_FINGERPRINT: "pin" }),
+    credentials: {
+      read: async () => ({ token: "t", serverKeyFingerprint: "pin", generation: 1 }),
+      onDidChange: () => () => {},
+    },
     probe: async () => true,
     register: async ({ sessionId }) => ({ agentId: `agent:${sessionId}` }),
     fetchAgents: async () => agents,

@@ -1,4 +1,5 @@
 import { ServiceChannels } from "@kanbanos/shared";
+import { SUBSTRATE_CREDENTIAL_KEY_PREFIX } from "@kanbanos/shared/kanbanos-protocol-toolkit";
 import { createServiceDescriptor } from "../descriptors.js";
 
 /**
@@ -28,7 +29,27 @@ export function scopeCredentialServiceForRpc(
   service: ICredentialService,
   localDesktopRecovery: boolean,
 ): ICredentialService {
-  if (localDesktopRecovery) return service;
+  // Substrate 凭据归 Electron Main（specs/phoenix-supervision.md §7）：任何 RPC 连接（含本机桌面）
+  // 都不能经通用凭据接口读出或改写，否则手机远控可直接 load 出 token 或换掉服务端指纹。
+  const assertRpcKey = (key: string): void => {
+    if (key.startsWith(SUBSTRATE_CREDENTIAL_KEY_PREFIX)) {
+      throw Object.assign(new Error("Credential key is not available over RPC"), {
+        kind: "feature_disabled" as const,
+      });
+    }
+  };
+  const keyed = {
+    load: async (key: string) => (assertRpcKey(key), service.load(key)),
+    save: async (key: string, value: string) => (assertRpcKey(key), service.save(key, value)),
+    delete: async (key: string) => (assertRpcKey(key), service.delete(key)),
+  };
+  if (localDesktopRecovery) {
+    return {
+      ...keyed,
+      inspectStore: service.inspectStore.bind(service),
+      recoverStore: service.recoverStore.bind(service),
+    };
+  }
   const rejectRecovery = async (): Promise<never> => {
     throw Object.assign(
       new Error("Credential store recovery is only available from local Desktop"),
@@ -40,9 +61,7 @@ export function scopeCredentialServiceForRpc(
   // clientMode 和可自领的 host ticket 都不是恢复授权。所有 RPC 默认只读写，
   // 唯一本机 Desktop MessagePort 发布点显式放行，避免新网络入口漏设限制。
   return {
-    load: service.load.bind(service),
-    save: service.save.bind(service),
-    delete: service.delete.bind(service),
+    ...keyed,
     inspectStore: rejectRecovery,
     recoverStore: rejectRecovery,
   };

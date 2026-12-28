@@ -89,6 +89,10 @@ function pinnedEd25519Key(fingerprint: string | undefined): KeyObject | null {
     const k = createPublicKey({ key: der, format: "der", type: "spki" }); return isEd25519PublicKey(k) ? k : null; // F-2: SPKI pins must be Ed25519 too
   } catch { return null; }
 }
+/** A pin `verifyAttestation` can use: a `sha256:` (or bare 64-hex) hash, or `raw:`/`spki:`/PEM key. */
+export function isSubstrateServerKeyFingerprint(value: string): boolean {
+  return /^(?:sha256:)?[0-9a-fA-F]{64}$/i.test(value.trim()) || pinnedEd25519Key(value) !== null;
+}
 export function expectedEndpointOf(parsed: URL): string {
   // Loopback aliases dial the normative 127.0.0.1 listener, whose
   // getsockname() reports 127.0.0.1; normalize aliases to it.

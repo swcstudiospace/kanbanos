@@ -1,13 +1,29 @@
 import {
   SubstrateSteeringError,
   SubstrateUnknownSessionError,
+  type SubstrateCredentialStore,
   type SubstrateSupervision,
 } from "@kanbanos/connectors";
 import {
   HostMessageTypes,
+  kanbanosSubstrateCredentialFieldSchema,
+  PlatformChannels,
   type HostSubstrateAttachCommand,
   type HostSubstrateAttachReply,
+  type KanbanOSSubstrateCredentialUpdate,
 } from "@kanbanos/shared";
+import { ipcMain } from "electron";
+
+/** 桌面 Settings 的凭据读写口；直连 Main，远端与手机没有这条路径。入参由凭据库校验，日志不记录值。 */
+export function registerSubstrateCredentialIpc(store: SubstrateCredentialStore): void {
+  ipcMain.handle(PlatformChannels.GetSubstrateCredentialStatus, () => store.status());
+  ipcMain.handle(PlatformChannels.SaveSubstrateCredential, (_event, value: unknown) =>
+    store.save(value as KanbanOSSubstrateCredentialUpdate),
+  );
+  ipcMain.handle(PlatformChannels.ClearSubstrateCredential, (_event, value: unknown) =>
+    store.clear(kanbanosSubstrateCredentialFieldSchema.parse(value)),
+  );
+}
 
 /** 把一个 Window Host 的 Substrate 指令交给 Main 注册表；`host` 同时是会话归属标识。 */
 export function handleSubstrateAttachCommand(
@@ -42,13 +58,15 @@ export function handleSubstrateAttachCommand(
       supervision.releaseClients(host, command.clientPid);
       return;
     case "supported":
-      void supervision.supported().then((supported) =>
-        post({
-          type: HostMessageTypes.SubstrateAttachReply,
-          requestId: command.requestId,
-          sessions: [],
-          supported,
-        }),
+      void Promise.all([supervision.supported(), supervision.hasCredential()]).then(
+        ([supported, hasCredential]) =>
+          post({
+            type: HostMessageTypes.SubstrateAttachReply,
+            requestId: command.requestId,
+            sessions: [],
+            supported,
+            hasCredential,
+          }),
       );
       return;
     case "status":
