@@ -19,7 +19,11 @@ import {
   bindAppDiscoverySources,
   createAppDiscoveryPorts,
 } from "#src/app-control/discovery.js";
-import { kanbanosProtocolErrorCodes } from "@kanbanos/shared";
+import {
+  kanbanosProtocolErrorCodes,
+  normalizeLinkedIssues,
+  parseLinkedIssueInput,
+} from "@kanbanos/shared";
 import { KANBANOS_AGENT_RUNTIME_UNAVAILABLE_CODE } from "#src/kanbanos-agent/kanbanosAgent.js";
 import { observeAppOperation, readAppLiveSummary } from "#src/app-control/observation.js";
 export type {
@@ -131,6 +135,7 @@ export function createAppControlService(deps: AppControlServiceDependencies): Ap
       ...(deps.reserveFork ? ["forkSession" as const] : []),
       "setSessionArchived",
       "setSessionPinned",
+      "setSessionLinkedIssues",
       ...(deps.navigation ? ["openSession" as const] : []),
     ],
     ...(task.updatedAt ? { updatedAt: new Date(task.updatedAt).toISOString() } : {}),
@@ -256,6 +261,22 @@ export function createAppControlService(deps: AppControlServiceDependencies): Ap
             mutation: { kind: "pin", pinned: input.pinned },
           });
         else await deps.tasks.setTaskPinned({ ...target, pinned: input.pinned });
+        return { requestId: input.requestId, status: "applied" };
+      },
+      async setSessionLinkedIssues(context, input, grant) {
+        const task = await requireTarget(context, input.session, grant);
+        const linkedIssues = input.issues.map(({ source, ref: value }) => {
+          const issue = parseLinkedIssueInput(source, value);
+          if (!issue)
+            throw new SessionControlError("invalid_input", `Not a ${source} issue reference`);
+          return issue;
+        });
+        await deps.tasks.setTaskLinkedIssues({
+          workspacePath: task.workspacePath,
+          workspaceIdentity: task.workspaceIdentity,
+          taskId: task.taskId,
+          linkedIssues: normalizeLinkedIssues(linkedIssues),
+        });
         return { requestId: input.requestId, status: "applied" };
       },
     },

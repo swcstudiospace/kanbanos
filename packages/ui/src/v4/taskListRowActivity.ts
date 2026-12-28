@@ -16,6 +16,11 @@ export interface TaskListRowActivity {
   /** 侧栏/看板卡片预览（sessions-index 已截断 ≤120 字符）；旧帧缺席。 */
   lastAssistantPreview?: string;
   pendingInteractions?: PendingInteractionSummary;
+  /** 看板列推导与卡片进度用的会话事实；旧帧缺席。 */
+  goalStatus?: SessionSummary["goalStatus"];
+  lastOutcome?: SessionSummary["lastOutcome"];
+  hasCompactWork?: boolean;
+  planProgress?: SessionSummary["planProgress"];
   /** 侧栏工作流运行行的数据；无 run 时缺席。 */
   workflowActivity?: SessionWorkflowActivity;
   /** 前台执行身份（看板中断守卫用）；无前台执行时缺席。 */

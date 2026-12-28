@@ -487,7 +487,7 @@ export function resolveEffectiveMcpConfiguration(input: {
           const d = Object.getOwnPropertyDescriptor(value, k);
           if (d !== undefined && !("value" in d)) return true;
           let v: unknown;
-          try { v = d !== undefined && "value" in d ? d.value : (value as Record<PropertyKey, unknown>)[k]; } catch { return true; }
+          try { v = d !== undefined && "value" in d ? d.value : (value as unknown as Record<PropertyKey, unknown>)[k]; } catch { return true; }
           if (typeof k === "string" && referencesSubstrateToken(k, true)) return true;
           return containsTokenReference(v, detectionSeen);
         });
@@ -595,19 +595,19 @@ export function resolveEffectiveMcpConfiguration(input: {
           // single-element tuple to the client.
           if (Array.isArray(item) && item.length >= 2 && typeof item[0] === "string" && Array.isArray(r.value) && r.value.length < item.length) { changed = true; lost = true; continue; }
           // headers/env pair whose value leaf was scrubbed: drop the pair.
-          if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && ((("name" in (item as Record<string, unknown>)) || ("key" in (item as Record<string, unknown>))) && (("value" in (item as Record<string, unknown>)) || ("val" in (item as Record<string, unknown>)))) || (r.lost && r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>))))) { changed = true; lost = true; continue; }
+          if (r.lost && item !== null && typeof item === "object" && !Array.isArray(item) && ((("name" in (item as Record<string, unknown>)) || ("key" in (item as Record<string, unknown>))) && (("value" in (item as Record<string, unknown>)) || ("val" in (item as Record<string, unknown>)))) || (r.lost && r.value !== null && typeof r.value === "object" && !Array.isArray(r.value) && ("name" in (r.value as Record<string, unknown>) || "key" in (r.value as Record<string, unknown>)))) { changed = true; lost = true; continue; }
           out.push(r.value);
           changed ||= r.changed;
           lost ||= r.lost;
         }
         const extraKept: Array<{ key: PropertyKey; value: unknown; enumerable: boolean }> = [];
-        for (const key of Reflect.ownKeys(value as Record<PropertyKey, unknown>)) {
+        for (const key of Reflect.ownKeys(value)) {
           if (key === "length" || (typeof key === "string" && /^(0|[1-9]\d*)$/.test(key))) continue;
           if (typeof key === "string" && referencesSubstrateToken(key, inCredentialMap || /(?:bearer|auth|token|credential|secret|^env$|^headers$)/i.test(key))) { changed = true; lost = true; continue; }
           const desc = Object.getOwnPropertyDescriptor(value, key);
           if (desc !== undefined && !("value" in desc)) { changed = true; lost = true; continue; } // F-4: accessor extra keys fail closed without invoking, matching the plain-object branch
           let val: unknown;
-          try { val = desc !== undefined && "value" in desc ? desc.value : (value as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
+          try { val = desc !== undefined && "value" in desc ? desc.value : (value as unknown as Record<PropertyKey, unknown>)[key]; } catch { changed = true; lost = true; continue; }
           const r = scrubValue(val, seen, inCredentialMap || (typeof key === "string" && /(?:bearer|auth|token|credential|secret|connection|^headers$|^env$)/i.test(key))); // F-3: nested connection subtrees are credential contexts
           if (!r.keep) { changed = true; lost = true; continue; }
           extraKept.push({ key, value: r.value, enumerable: desc?.enumerable ?? true });
@@ -695,7 +695,7 @@ export function resolveEffectiveMcpConfiguration(input: {
     // Stripping the bearer from a URL-less explicit-remote entry leaves a
     // {type:'http'} survivor that defaults to 7410; evict it on every path
     // (no direct-7410 URL is installed on the enabled path either).
-    const stripped = configured[name] as Record<string, unknown> | undefined;
+    const stripped = configured[name] as unknown as Record<string, unknown> | undefined;
     const conn = stripped?.["connection"];
     const strippedUrl = stripped !== undefined ? (typeof stripped === "string" ? ((stripped as unknown as string).trim() !== "" ? (stripped as unknown as string).trim() : undefined) : entryUrls(stripped as Record<string, unknown>)[0]) : undefined;
     const strippedTransport = stripped !== undefined && typeof stripped !== "string" ? entryTransport(stripped as Record<string, unknown>) : undefined; // F-3: canonical deep-nested discovery, not a shallow field list; string-form entries carry their URL/bearer as the string itself

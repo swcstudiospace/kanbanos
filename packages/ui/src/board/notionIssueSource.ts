@@ -1,12 +1,12 @@
 import { flattenNotionChildPages, mapNotionPage, type TaskIssue } from "@kanbanos/shared";
-import type { TaskIssueQuery, TaskIssueSource } from "@/board/taskIssueSource.js";
-import { TrackerNotConfiguredError, type TrackerSourceDeps } from "@/board/trackers.js";
+import type { TaskIssueQuery, TaskIssueSource } from "./taskIssueSource.js";
+import { TrackerNotConfiguredError, type TrackerSourceDeps } from "./trackers.js";
 
 export const NOTION_API_URL = "https://api.notion.com/v1";
 export const NOTION_API_VERSION = "2022-06-28";
 
 /**
- * Notion 只读来源：给任务上关联的 Notion 页面取标题/状态，并把页面的 child_page 块当作子 Issue。
+ * Notion 读取来源（写回见 notionIssueMove.ts）：给任务上关联的 Notion 页面取标题/状态，并把页面的 child_page 块当作子 Issue。
  * 只在任务有 Notion 关联时才发请求；没有 token 抛出 TrackerNotConfiguredError。
  * token 只进 Authorization 头，不进日志或错误信息。
  */

@@ -12,6 +12,7 @@ import {
   appOpenSessionInputSchema,
   appSetSessionArchivedInputSchema,
   appSetSessionPinnedInputSchema,
+  appSetSessionLinkedIssuesInputSchema,
   listProjectsResultSchema,
   appListSessionsResultSchema,
   readSessionResultSchema,
@@ -49,7 +50,7 @@ function method<K extends string, I extends z.ZodType, O extends z.ZodType>(
   };
 }
 
-/** 封闭的十二个意图；不接受任意 service/method 名称。 */
+/** 封闭的十三个意图；不接受任意 service/method 名称。 */
 export const appControlProtocol = {
   listProjects: method("listProjects", appListProjectsInputSchema, listProjectsResultSchema),
   listSessions: method("listSessions", appListSessionsInputSchema, appListSessionsResultSchema),
@@ -73,6 +74,11 @@ export const appControlProtocol = {
   setSessionPinned: method(
     "setSessionPinned",
     appSetSessionPinnedInputSchema,
+    mutationResultSchema,
+  ),
+  setSessionLinkedIssues: method(
+    "setSessionLinkedIssues",
+    appSetSessionLinkedIssuesInputSchema,
     mutationResultSchema,
   ),
 } as const;

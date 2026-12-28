@@ -2882,3 +2882,7 @@ exceptions:
     rule: unmanaged-new-file
     paths: [apps/kanbanos-cli/packages/adapters/src/model/wire-readers.ts]
     reason: 各 wire fetch 垫片共享的限长读取与帧校验工具，仅由同目录垫片调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (SPE-53329)。
+  - id: ui-board-notion-issue-move-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [packages/ui/src/board/notionIssueMove.ts]
+    reason: 看板 Notion 问题移动逻辑，与同目录 linearIssueMove.ts 对称，仅由看板移动控件调用；不新增状态 owner 或协议，ui 整体仍未受管 (SPE-52305)。

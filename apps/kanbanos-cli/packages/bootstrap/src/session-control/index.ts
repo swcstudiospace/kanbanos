@@ -115,6 +115,10 @@ export function createAppSessionControlBinding(
       call("setSessionArchived", ctx, input) as ReturnType<AppSessionControl["setSessionArchived"]>,
     setSessionPinned: (ctx, input) =>
       call("setSessionPinned", ctx, input) as ReturnType<AppSessionControl["setSessionPinned"]>,
+    setSessionLinkedIssues: (ctx, input) =>
+      call("setSessionLinkedIssues", ctx, input) as ReturnType<
+        AppSessionControl["setSessionLinkedIssues"]
+      >,
   };
   return { kind: "app", control, context };
 }

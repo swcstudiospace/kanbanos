@@ -4549,6 +4549,7 @@ export const kanbanosProtocolMethods = {
   appControlOpenSession: appControlProtocol.openSession.method,
   appControlSetSessionArchived: appControlProtocol.setSessionArchived.method,
   appControlSetSessionPinned: appControlProtocol.setSessionPinned.method,
+  appControlSetSessionLinkedIssues: appControlProtocol.setSessionLinkedIssues.method,
   appControlCancel: appControlCancelMethod,
   sessionLifecycleChanged: "session/lifecycle/changed",
   sessionLifecycleGetState: "session/lifecycle/getState",

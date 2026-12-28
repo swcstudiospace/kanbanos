@@ -1,6 +1,6 @@
 # App 控制反向 RPC
 
-`appControlProtocol` 定义十二个专用方法，每个方法都有严格 input/result schema。模型只填写 input；callerSessionId 与 callId 由 CLI 工具运行上下文注入，Host 必须通过实际活跃连接核对会话身份与授权，不能把 wire 字段本身视为权限。
+`appControlProtocol` 定义十三个专用方法，每个方法都有严格 input/result schema。模型只填写 input；callerSessionId 与 callId 由 CLI 工具运行上下文注入，Host 必须通过实际活跃连接核对会话身份与授权，不能把 wire 字段本身视为权限。
 
 成功为 `{ ok: true, result }`，领域拒绝为 `{ ok: false, error: { code, message } }`。不提供任意 service/method 执行器；App/CLI 引用由各自判别 schema 隔离。
 
