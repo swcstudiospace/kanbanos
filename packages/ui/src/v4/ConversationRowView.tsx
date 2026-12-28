@@ -1782,6 +1782,28 @@ const TurnHeaderRowView = memo(function TurnHeaderRowView({ row }: { row: TurnHe
   );
 });
 
+function SteeringAppliedMarker({
+  rowId,
+  fromAgentId,
+  message,
+}: {
+  rowId: string | number;
+  fromAgentId: string;
+  message: string;
+}) {
+  const { intl } = useKanbanOSIntl();
+  return (
+    <div data-row-id={rowId} data-testid="steering-applied-marker" className="py-1">
+      <div className="rounded-md border border-border px-3 py-2 text-ui-sm">
+        <div className="text-foreground-subtle">
+          {intl.formatMessage({ id: "chat.steering.applied" }, { agent: fromAgentId })}
+        </div>
+        <div className="mt-1 whitespace-pre-wrap break-words">{message}</div>
+      </div>
+    </div>
+  );
+}
+
 /** timelineMarker 分隔线与分享只读页共用；这里只注入 App 宿主能力。 */
 const TimelineMarkerRowView = memo(function TimelineMarkerRowView({
   row,
@@ -1795,6 +1817,16 @@ const TimelineMarkerRowView = memo(function TimelineMarkerRowView({
   // 它依赖 App 侧 managed-worktrees 能力，留在宿主这里，不进分享只读页共用的分隔线组件。
   if (row.marker.type === "worktreeCreated") {
     return <WorktreeCreatedMarker rowId={row.rowId} output={row.marker.output} />;
+  }
+  // 应用过的 steering 要带来源与原文（specs/phoenix-supervision.md §Steering 规则 4），不是分隔线。
+  if (row.marker.type === "steeringApplied") {
+    return (
+      <SteeringAppliedMarker
+        rowId={row.rowId}
+        fromAgentId={row.marker.fromAgentId}
+        message={row.marker.message}
+      />
+    );
   }
   return (
     <ConversationTimelineMarkerDivider

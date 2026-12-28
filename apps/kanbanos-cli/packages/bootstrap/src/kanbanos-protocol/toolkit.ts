@@ -9,14 +9,16 @@ import {
   type ConnectorSnapshot,
   type ToolkitToolEntry,
 } from "@kanbanos/connectors";
+import type { TurnSteeringPort } from "@kanbanos/core";
 import { entryUrls, isSubstrateBearerEntry, urlTargets7410, urlTargetsLoopback7410 } from "@kanbanos/shared/substrate-mcp-entry";
 import {
   kanbanosProtocolEmptyResultSchema,
   kanbanosProtocolErrorCodes,
+  kanbanosProtocolMethods,
   kanbanosSteeringPauseParamsSchema,
   kanbanosSteeringPauseResultSchema,
-  kanbanosSteeringReceiveResultSchema,
-  kanbanosSteeringRequestSchema,
+  kanbanosSteeringDrainResultSchema,
+  kanbanosSteeringReleaseResultSchema,
   kanbanosSubstrateAttachStatusParamsSchema,
   kanbanosSubstrateAttachStatusResultSchema,
   kanbanosSubstrateSessionBindingParamsSchema,
@@ -26,7 +28,6 @@ import {
   kanbanosToolkitToggleParamsSchema,
   kanbanosToolkitToggleResultSchema,
   type KanbanOSSteeringPauseResult,
-  type KanbanOSSteeringReceiveResult,
   type KanbanOSSubstrateAttachStatus,
   type KanbanOSSubstrateAttachStatusResult,
   type KanbanOSToolkitSnapshot,
@@ -124,18 +125,6 @@ export async function bindSubstrateSession(
 ): Promise<Record<string, never>> {
   context.substrate?.bind?.(parseParams(kanbanosSubstrateSessionBindingParamsSchema, rawParams));
   return {};
-}
-
-/** `substrate/steering`: production intake into the registry pending queue (drained at turn boundaries). */
-export async function receiveSubstrateSteering(
-  context: KanbanOSProtocolAgentServerContext,
-  rawParams: unknown,
-): Promise<KanbanOSSteeringReceiveResult> {
-  const params = parseParams(kanbanosSteeringRequestSchema, rawParams);
-  if (context.substrate?.receiveSteering === undefined) {
-    throw new ProtocolRequestError(-32023, "Substrate session registry is not configured in this process");
-  }
-  return kanbanosSteeringReceiveResultSchema.parse(context.substrate.receiveSteering(params));
 }
 
 /**
@@ -553,12 +542,15 @@ export async function toggleToolkitTool(
 }
 
 const SUBSTRATE_REFRESH_ATTEMPTS = 5;
+/** steering 不能挡住提交：Host 不应答时本轮不带 steering。 */
+const STEERING_REQUEST_TIMEOUT_MS = 5_000;
 
 export interface MainSubstrateBindingOptions {
   notify(params: { sessionId: string; event: "start" | "end" }): void;
   /** Re-prepares the session's MCP config after its entry appeared or was withdrawn. */
   refresh(sessionId: string): Promise<void>;
   hasCredential: boolean;
+  requestHost: KanbanOSProtocolAgentServerContext["requestClient"];
   warn(message: string, meta: Record<string, unknown>): void;
 }
 
@@ -626,8 +618,31 @@ export function createMainSubstrateBinding(options: MainSubstrateBindingOptions)
     },
   };
 
+  const steering: TurnSteeringPort = {
+    async drain(sessionId, visible) {
+      // 未接入的会话 Main 没有可交付的请求，不发起往返。
+      if (!sessions.get(sessionId)) return [];
+      const result = await options.requestHost(
+        kanbanosProtocolMethods.substrateSteeringDrain,
+        { sessionId, visible },
+        kanbanosSteeringDrainResultSchema,
+        { timeoutMs: STEERING_REQUEST_TIMEOUT_MS },
+      );
+      return result.applications;
+    },
+    async release(sessionId, requestIds) {
+      await options.requestHost(
+        kanbanosProtocolMethods.substrateSteeringRelease,
+        { sessionId, requestIds },
+        kanbanosSteeringReleaseResultSchema,
+        { timeoutMs: STEERING_REQUEST_TIMEOUT_MS },
+      );
+    },
+  };
+
   return {
     port,
+    steering,
     sessionStart(sessionId: string): void {
       if (sessions.has(sessionId)) return;
       sessions.set(sessionId, undefined);

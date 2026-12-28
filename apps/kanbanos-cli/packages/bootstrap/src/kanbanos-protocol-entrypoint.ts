@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { createNodePluginAdapter } from "@kanbanos/adapters/plugins";
 import {
   REALM_ENV_KEY,
@@ -93,7 +92,6 @@ import {
   resolveRuntimeKanbanOSEndpointOrigin,
 } from "@kanbanos/shared";
 import { KanbanOSProtocolAgentServer } from "./kanbanos-protocol/server.js";
-import { createProductionVerifySteeringSender } from "./kanbanos-protocol/steering-auth.js";
 import { KanbanOSProtocolNdjsonConnection } from "./kanbanos-protocol/transport.js";
 import { cleanupProtocolRuntime } from "./kanbanos-protocol/runtime-cleanup.js";
 import { startProtocolResourceSampler } from "./kanbanos-protocol/resource-sampler.js";
@@ -1504,12 +1502,6 @@ export async function runKanbanOSProtocolAgent(
     // otherwise a fingerprint provisioned via options.env is ignored and
     // attestation falls back only to process.env, so verified attach fails.
     serverKeyFingerprint: () => (options.env ?? process.env)[SUBSTRATE_SERVER_KEY_FINGERPRINT_ENV_VAR],
-    // F-21/F-33: production steering authentication — the caller must present the claimed
-    // sender session's per-attach steering token (issued only on verified registration);
-    // merely naming another attached session's agentId is not proof and is dropped.
-    // F-1/F-52/F-57 (extracted to steering-auth.ts for direct tests): fail closed for
-    // unknown/external senders; a unique attached local sender must present its token.
-    verifySteeringSender: createProductionVerifySteeringSender(() => substrateRegistryRef.current),
     onStatus: (status) => {
       // F-5: a throwing logger must never drop the trust flip or abort
       // retry scheduling — every log call in this handler is guarded, and
@@ -1743,9 +1735,6 @@ export async function runKanbanOSProtocolAgent(
       return substrateRegistry.listStatuses();
     },
     steeringPause: (id: string, paused: boolean) => substrateRegistry.setSteeringPaused(id, paused),
-    // F-1: production intake feeding the registry pending queue drained at turn boundaries.
-    receiveSteering: (request: Parameters<typeof substrateRegistry.receiveSteering>[0]) =>
-      substrateRegistry.receiveSteering(request),
     // F-5: expose the freshness-aware gate so refreshSessionMcpTrust does not
     // trust a stale `attached` state past the re-verify deadline.
     hasVerifiedAttach: (id: string) => substrateRegistry.hasVerifiedAttach(id),
@@ -1753,10 +1742,6 @@ export async function runKanbanOSProtocolAgent(
       const token = (options.env ?? process.env)[SUBSTRATE_TOKEN_ENV_VAR];
       return token !== undefined && token !== "";
     },
-    // F-8: expose the atomic snapshot so the production steering verifier
-    // does not fail closed for every sender on the wired path.
-    steeringSenderSnapshot: (fromAgentId: string, targetSessionId: string) =>
-      substrateRegistry.steeringSenderSnapshot(fromAgentId, targetSessionId),
     isReverifyInFlight: (id: string) => substrateRegistry.isReverifyInFlight(id),
     substrateEpoch: (id: string) => substrateMcpEpochBySession.get(id),
     endSession: (id: string, expectedEpoch?: number) => {
@@ -1786,6 +1771,15 @@ export async function runKanbanOSProtocolAgent(
         },
         hasCredential:
           (options.env ?? process.env)["KANBANOS_SUBSTRATE_CREDENTIAL"] === "1",
+        requestHost: (method, params, resultSchema, requestOptions) => {
+          if (!serverForCleanup) throw new Error("Protocol server is not ready");
+          return serverForCleanup.hostRequestContext.requestClient(
+            method,
+            params,
+            resultSchema,
+            requestOptions,
+          );
+        },
         warn: (message, meta) => logger.warn(message, meta),
       })
     : undefined;
@@ -1816,69 +1810,6 @@ export async function runKanbanOSProtocolAgent(
       if (mainSubstrate) mainSubstrate.sessionStart(input.sessionId);
       else substrateRegistry.handleSessionStart(input.sessionId);
       return undefined;
-    },
-  };
-  // Turn-boundary steering 排空 hook：与 session-mailbox 的 drain 惯例一致，走
-  // UserPromptSubmit 的 hookSpecificOutput.additionalContext 通道（core-prompt-router
-  // 同款），从不打断在飞的 tool call；无工单时 admission 直接跳过生命周期事件。
-  const substrateSteeringHook: HookRegistration = {
-    event: HookEventName.UserPromptSubmit,
-    sourceKind: "internal",
-    descriptor: {
-      clientVisible: false,
-      commandDisplay: "Substrate steering",
-      executionMode: "foreground",
-      executionType: "process",
-      sourceKind: "internal",
-      timeoutMs: 1_000,
-    },
-    admission: (input) => {
-      if (input.hookEventName !== HookEventName.UserPromptSubmit) return { allowed: false };
-      const status = substrateRegistry.getStatus(input.sessionId);
-      // F-5: freshness gate, same as receiveSteering/drain — a stale `attached`
-      // state past the re-verify deadline must not admit the drain hook.
-      return status?.state === "attached" &&
-        !status.steeringPaused &&
-        substrateRegistry.hasVerifiedAttach(input.sessionId)
-        ? { allowed: true }
-        : { allowed: false, skipLifecycle: true };
-    },
-    callback: (input) => {
-      if (input.hookEventName !== HookEventName.UserPromptSubmit) return undefined;
-      const applied = substrateRegistry.drainSteeringAtTurnBoundary(input.sessionId);
-      if (applied.length === 0) return undefined;
-      // F-10: record the visible attributed timeline entry for every application
-      // (fromAgentId+requestId+message) in the target session log, and carry the
-      // same attribution visibly in the injected context — never silent smuggling.
-      // F-27: drain above already consumed the steering (requestIds seen), so
-      // a throwing logger must never abort before the injection below —
-      // guard each log call and always return hookSpecificOutput.
-      for (const entry of applied) {
-        try {
-          logger.info("Substrate steering applied", {
-            event: "kanbanos_protocol.substrate.steering_applied",
-            sessionId: input.sessionId,
-            kind: entry.timeline.kind,
-            requestId: entry.timeline.requestId,
-            fromAgentId: entry.timeline.fromAgentId,
-            // Untrusted sender content: never log verbatim (newline/attribute
-            // injection, sensitive content) — length + digest only.
-            messageLength: entry.timeline.message.length,
-            messageSha256: createHash("sha256").update(entry.timeline.message).digest("hex"),
-          });
-        } catch {
-          // Logging must not lose already-drained steering.
-        }
-      }
-      return {
-        hookSpecificOutput: {
-          // F-1: never prepend the raw untrusted message — it would sit outside the
-          // fenced <<<STEERING>>> untrusted-data frame in additionalContext and could
-          // forge attribution/instructions. The fenced text (with its own header) only.
-          additionalContext: applied.map((entry) => entry.additionalContext).join("\n\n"),
-          hookEventName: HookEventName.UserPromptSubmit,
-        },
-      };
     },
   };
   let mcpResourceSink: ((samples: KanbanOSMcpResourceSample[]) => void) | undefined;
@@ -1942,7 +1873,7 @@ export async function runKanbanOSProtocolAgent(
         isCoreReady: () => connectorBoot?.snapshot()?.core.status.state === "ready",
         connectorsRoot: () => connectorBoot?.connectorsRoot(),
       },
-      [substrateSessionStartHook, substrateSteeringHook],
+      [substrateSessionStartHook],
     );
     // Wave 3: the Realm plugin registers synchronously at startup from its manifest; its
     // first capability discovery (held labelled MCP connection) runs in the background and
@@ -2630,9 +2561,11 @@ export async function runKanbanOSProtocolAgent(
           // 只读同进程已应用快照；不为子任务另发 Host RPC，也不在 ModelFactory 偷换模型。
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),
-          // Core 路由与 Substrate 内置 hook（SessionStart 登记 + turn-boundary steering 排空）：
+          // Core 路由与 Substrate 内置 hook（SessionStart 登记）：
           // 与协议宿主注入的其它 internalHooks 并列，直接交给 runtime HookRunner。
           internalHooks: assembleSessionHooks(appOptions.internalHooks),
+          // steering 只由 Main 消费；本进程仅在轮次边界向 Host 取已验证的请求。
+          ...(mainSubstrate ? { turnSteering: mainSubstrate.steering } : {}),
           connectorSubagentProfiles: swarmRuntime?.agentProfiles() ?? [],
           hostTools: swarmRuntime?.tools() ?? [],
           env: (() => {
@@ -2733,7 +2666,7 @@ export async function runKanbanOSProtocolAgent(
       },
       version: options.version,
     }));
-    officialMcpAuthContext = server.officialMcpAuthRequestContext;
+    officialMcpAuthContext = server.hostRequestContext;
     elicitationServer = server;
     if (configResult.config.features.mcp !== false) {
       nodeReplBrowserBroker = createNodeReplBrowserBroker({

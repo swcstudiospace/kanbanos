@@ -34,6 +34,7 @@ import type {
   PluginUiResourceUpdatedPayload,
   SessionEvent,
   SessionForkedPayload,
+  SteeringAppliedPayload,
   WorktreeCreatedPayload,
   SessionInputPromotedPayload,
   StreamRecoveryRetryStartedPayload,
@@ -2342,6 +2343,8 @@ export class ProductProjection {
         return this.onSessionForked(event);
       case SessionEventType.WorktreeCreated:
         return this.onWorktreeCreated(event);
+      case SessionEventType.SteeringApplied:
+        return this.onSteeringApplied(event);
       case SessionEventType.RewindTriggered:
         return this.onRewindTriggered(event);
       case SessionEventType.BackgroundTaskStarted:
@@ -6684,6 +6687,20 @@ export class ProductProjection {
         parentSessionId: String(payload.originalSessionId),
         parentRowId: 0,
       },
+    };
+    return [{ op: "row.appended", row }];
+  }
+
+  // ── steering marker（specs/phoenix-supervision.md §Steering 规则 4）──
+
+  private onSteeringApplied(event: SessionEvent): ConversationDelta[] {
+    const { requestId, fromAgentId, message } = event.payload as SteeringAppliedPayload;
+    const row: TimelineMarkerRow = {
+      ...this.rowBase(event, this.turnIdOf(event), `steering-applied:${requestId}`),
+      kind: "timelineMarker",
+      // 轮尾边界：不折进「已工作」分组，用户始终能看到。
+      lane: "turnTailBoundary",
+      marker: { type: "steeringApplied", requestId, fromAgentId, message },
     };
     return [{ op: "row.appended", row }];
   }

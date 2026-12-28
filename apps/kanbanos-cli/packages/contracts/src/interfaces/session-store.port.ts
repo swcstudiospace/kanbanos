@@ -689,12 +689,25 @@ export interface WorktreeCreationTimelinePart extends TimelinePartBase {
   worktreeCreation: WorktreeCreationFact;
 }
 
+/** 已应用的 steering：发送方是 Main 验证过的身份，message 原样展示。 */
+export interface SteeringAppliedFact {
+  requestId: string;
+  fromAgentId: string;
+  message: string;
+}
+
+export interface SteeringAppliedTimelinePart extends TimelinePartBase {
+  timelineType: "steering_applied";
+  steering: SteeringAppliedFact;
+}
+
 export type TimelinePart =
   | ContextCompactionTimelinePart
   | GoalVerificationTimelinePart
   | SessionForkTimelinePart
   | ModelChangeTimelinePart
-  | WorktreeCreationTimelinePart;
+  | WorktreeCreationTimelinePart
+  | SteeringAppliedTimelinePart;
 
 export type TimelinePartDraft = TimelinePart extends infer Part
   ? Part extends TimelinePart

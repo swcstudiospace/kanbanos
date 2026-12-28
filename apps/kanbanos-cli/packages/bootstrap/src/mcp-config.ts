@@ -344,11 +344,9 @@ export function resolveEffectiveMcpConfiguration(input: {
   // F-4: never present the long-lived SUBSTRATE_TOKEN via the MCP transport.
   // An explicit/file substrate entry bearing it (loopback-7410 while enabled
   // included) would hand the token to whoever owns the target port with no
-  // per-call responder authentication; a squatter harvesting it while genuine
-  // Substrate is down could forge the HMAC register proof and decrypt
-  // steeringTokenCiphertext (key sha256(token\0sessionId\0nonce\0proof)). Keep the entry itself,
-  // strip only the bearer — substrate attach/steering authenticates on the
-  // pinned-socket register path, not via MCP bearer presentation.
+  // per-call responder authentication. Keep the entry itself, strip only the
+  // bearer — substrate attach authenticates on the pinned-socket register path,
+  // not via MCP bearer presentation.
   // F-82: recognition is by VALUE, not header name — a `Bearer ${SUBSTRATE_TOKEN}`
   // (or any reference to it) under ANY header (Authorization, Proxy-Authorization,
   // X-Api-Key, ...) or naming the env var in bearerTokenEnvVar must be stripped,

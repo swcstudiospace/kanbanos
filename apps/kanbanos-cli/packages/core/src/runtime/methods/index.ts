@@ -196,6 +196,7 @@ import { persistPart } from "./message-persistence.js";
 import { rebuildProjection } from "./message-persistence.js";
 import {
   persistPendingWorktreeCreationTimeline,
+  applyTurnSteering,
   recordPendingModelChange,
   recordPendingWorktreeCreation,
 } from "./timeline-persistence.js";
@@ -406,6 +407,7 @@ export function installAgentRuntimeMethods(ctor: AgentRuntimeConstructor): void 
   proto.recordPendingModelChange = recordPendingModelChange;
   proto.recordPendingWorktreeCreation = recordPendingWorktreeCreation;
   proto.persistPendingWorktreeCreationTimeline = persistPendingWorktreeCreationTimeline;
+  proto.applyTurnSteering = applyTurnSteering;
   proto.persistPendingModelChangeTimeline = persistPendingModelChangeTimeline;
   proto.persistSyntheticUserNotice = persistSyntheticUserNotice;
   proto.persistSyntheticUserNoticeForSession = persistSyntheticUserNoticeForSession;

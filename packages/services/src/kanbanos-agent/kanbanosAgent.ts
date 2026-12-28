@@ -47,7 +47,12 @@ import type {
   KanbanOSMuseBridgeVerifyResult,
   KanbanOSToolkitSnapshot,
   KanbanOSToolkitToolId,
+  KanbanOSSteeringApplication,
   KanbanOSSteeringPauseResult,
+  KanbanOSSteeringReceiveResult,
+  KanbanOSSteeringRequest,
+  KanbanOSSteeringSender,
+  KanbanOSTrustedSteeringSendersParams,
   KanbanOSSwarmHealth,
   KanbanOSSubstrateAttachStatusResult,
   KanbanOSSubstrateAttachStatus,
@@ -728,6 +733,18 @@ export interface KanbanOSSubstrateAttachPort {
   supported(): Promise<boolean>;
   status(sessionId?: string): Promise<KanbanOSSubstrateAttachStatus[]>;
   setSteeringPaused(sessionId: string, paused: boolean): Promise<KanbanOSSubstrateAttachStatus>;
+  /** `substrate/steering` 接收口：验签、名单、幂等都在 Main。 */
+  receiveSteering(request: KanbanOSSteeringRequest): Promise<KanbanOSSteeringReceiveResult>;
+  /** 承载会话的 CLI 在轮次边界取走已验证的 steering。 */
+  drainSteering(
+    sessionId: string,
+    clientPid: number,
+    visible: boolean,
+  ): Promise<KanbanOSSteeringApplication[]>;
+  releaseSteering(sessionId: string, clientPid: number, requestIds: string[]): void;
+  /** Settings 可信发送方选择器的候选名单（fabric Agent 登记表）。 */
+  steeringSenders(sessionId: string): Promise<KanbanOSSteeringSender[]>;
+  setTrustedSteeringSender(params: KanbanOSTrustedSteeringSendersParams): Promise<void>;
   /** 会话绑定下发/撤销。 */
   onBinding(
     listener: (binding: KanbanOSSubstrateSessionBindingParams & { clientPid: number }) => void,
@@ -793,17 +810,15 @@ export interface IKanbanOSAgentService {
   pauseSubstrateSteering(
     params: KanbanOSAgentSessionTarget & { paused: boolean },
   ): Promise<KanbanOSSteeringPauseResult>;
-  /** F-8: substrate/steering intake (service wrapper mirroring pause wrappers). */
-  receiveSubstrateSteering(params: {
-    requestId: string;
-    targetSessionId: string;
-    fromAgentId: string;
-    message: string;
-    fromAgentToken?: string;
-  }): Promise<
-    | { status: "accepted"; requestId: string }
-    | { status: "dropped"; requestId: string; reason: string }
-  >;
+  /** `substrate/steering`：只有 Main 消费；没有接入端口的装配拒绝。 */
+  receiveSubstrateSteering(params: KanbanOSSteeringRequest): Promise<KanbanOSSteeringReceiveResult>;
+  /** Settings：Main 注册表里的会话（非桌面装配为空）。 */
+  listSubstrateSteeringSessions(): Promise<KanbanOSSubstrateAttachStatusResult>;
+  getSubstrateSteeringSenders(params: {
+    sessionId: string;
+  }): Promise<{ senders: KanbanOSSteeringSender[] }>;
+  /** `substrate/trustedSteeringSenders`：一次用户操作增删一个可信发送方。 */
+  setSubstrateTrustedSteeringSender(params: KanbanOSTrustedSteeringSendersParams): Promise<void>;
   /** 需要登录的 provider 目录（authKind 与当前登录引擎是否可执行）。 */
   getProviderLoginCatalog(): Promise<KanbanOSProviderLoginCatalogResult>;
   /** 开始一个 provider 登录会话（device-code / oauth-code）。 */

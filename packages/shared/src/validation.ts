@@ -4,6 +4,13 @@ import { databaseStartupControlSchema, databaseStartupStateSchema } from "./data
 import { mcpAppInstanceSchema } from "./mcp-apps/instance.js";
 import {
   kanbanosSubstrateAttachStatusSchema,
+  kanbanosSteeringApplicationSchema,
+  kanbanosSteeringDrainParamsSchema,
+  kanbanosSteeringReceiveResultSchema,
+  kanbanosSteeringReleaseParamsSchema,
+  kanbanosSteeringRequestSchema,
+  kanbanosSteeringSenderSchema,
+  kanbanosTrustedSteeringSendersParamsSchema,
   kanbanosSubstrateSessionBindingParamsSchema,
   kanbanosSwarmHealthSchema,
 } from "./kanbanos-protocol/toolkit.js";
@@ -1039,8 +1046,11 @@ export const hostSubstrateAttachReplyMessageSchema = z
     type: z.literal("substrate-attach-reply"),
     requestId: z.string().uuid(),
     sessions: z.array(kanbanosSubstrateAttachStatusSchema),
-    error: z.literal("unknown-session").optional(),
+    error: z.enum(["unknown-session", "unknown-sender", "fabric-unavailable"]).optional(),
     supported: z.boolean().optional(),
+    steeringResult: kanbanosSteeringReceiveResultSchema.optional(),
+    applications: z.array(kanbanosSteeringApplicationSchema).optional(),
+    senders: z.array(kanbanosSteeringSenderSchema).optional(),
   })
   .strict();
 export type HostSubstrateAttachReply = z.infer<typeof hostSubstrateAttachReplyMessageSchema>;
@@ -1082,6 +1092,33 @@ export const hostSubstrateAttachCommandResponseSchema = z
           sessionId: nonEmptyStringSchema,
           paused: z.boolean(),
         })
+        .strict(),
+      z
+        .object({
+          kind: z.literal("steering-receive"),
+          requestId: z.string().uuid(),
+          request: kanbanosSteeringRequestSchema,
+        })
+        .strict(),
+      kanbanosSteeringDrainParamsSchema
+        .safeExtend({
+          kind: z.literal("steering-drain"),
+          requestId: z.string().uuid(),
+          clientPid: substrateClientPidSchema,
+        })
+        .strict(),
+      kanbanosSteeringReleaseParamsSchema
+        .safeExtend({ kind: z.literal("steering-release"), clientPid: substrateClientPidSchema })
+        .strict(),
+      z
+        .object({
+          kind: z.literal("steering-senders"),
+          requestId: z.string().uuid(),
+          sessionId: nonEmptyStringSchema,
+        })
+        .strict(),
+      kanbanosTrustedSteeringSendersParamsSchema
+        .safeExtend({ kind: z.literal("steering-trust"), requestId: z.string().uuid() })
         .strict(),
     ]),
   })

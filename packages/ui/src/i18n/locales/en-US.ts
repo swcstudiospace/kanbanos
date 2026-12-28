@@ -4517,6 +4517,17 @@ const enUS: Record<string, string> = {
   "chat.substrate.paused": "{state} · paused",
   "chat.substrate.pauseLabel": "Pause live steering ({state})",
   "chat.substrate.pauseError": "Could not change steering. Try again.",
+  "chat.steering.applied": "Steering from {agent} applied",
+  "settings.substrate.senders.title": "Trusted steering senders",
+  "settings.substrate.senders.description":
+    "Only agents you turn on can steer a session. Choices reset when the session ends.",
+  "settings.substrate.senders.none": "No session is attached to Substrate.",
+  "settings.substrate.senders.empty": "No other agent is registered.",
+  "settings.substrate.senders.session": "Session {session}",
+  "settings.substrate.senders.refresh": "Refresh",
+  "settings.substrate.senders.loadError": "Could not read the agent registry.",
+  "settings.substrate.senders.saveError": "Could not update trusted senders. Try again.",
+  "settings.substrate.senders.unknown": "That agent is no longer registered.",
   "settings.askUserQuestionAutoResolution": "Automatically continue questions",
   "settings.askUserQuestionAutoResolutionDescription":
     "When enabled, Agent questions automatically continue after 5 minutes without an answer. When disabled, current and future questions wait for your response.",

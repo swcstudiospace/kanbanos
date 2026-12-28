@@ -818,6 +818,8 @@ const substrateEnvPatch = initialRuntimeProcessEnvPreparation?.patchPromise ?? P
 const substrateSupervision = createSubstrateSupervision({
   env: async () => ({ ...hostProcessLocalEnv, ...process.env, ...(await substrateEnvPatch) }),
   clientProcess: { entry: join(import.meta.dirname, "substrate-client.js") },
+  // 只存已应用 steering 的 id 哈希；Main 私有，任何会话都读不到。
+  steeringStorePath: join(app.getPath("userData"), "substrate-steering-ids.json"),
   warn: (message, error) => logger.warn(message, error),
 });
 const forceQuitRef = { current: false };

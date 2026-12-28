@@ -149,6 +149,8 @@ describe("toolkit protocol validators", () => {
         targetSessionId: "s",
         fromAgentId: "a",
         message: "x".repeat(8_001),
+        signature: "c2ln",
+        expiresAt: "2026-12-28T00:00:00Z",
       }).success,
     ).toBe(false);
     expect(
@@ -238,22 +240,21 @@ describe("toolkit protocol validators", () => {
     ).toBe(true);
   });
 
-  it("registers substrate/steering intake with token-capable strict contracts", () => {
-    expect(kanbanosProtocolMethods.substrateSteering).toBe(
-      KANBANOS_TOOLKIT_METHODS.substrateSteering,
-    );
+  it("accepts steering only in the signed shape", () => {
+    const signed = {
+      requestId: "r",
+      targetSessionId: "s",
+      fromAgentId: "a",
+      message: "hi",
+      signature: "c2ln",
+      expiresAt: "2026-12-28T00:00:00Z",
+    };
+    expect(kanbanosSteeringRequestSchema.safeParse(signed).success).toBe(true);
+    const { signature: _signature, ...unsigned } = signed;
+    expect(kanbanosSteeringRequestSchema.safeParse(unsigned).success).toBe(false);
     expect(
-      kanbanosProtocolSessionMethodContracts[kanbanosProtocolMethods.substrateSteering],
-    ).toBeDefined();
-    expect(
-      kanbanosSteeringRequestSchema.safeParse({
-        requestId: "r",
-        targetSessionId: "s",
-        fromAgentId: "a",
-        message: "hi",
-        fromAgentToken: "t",
-      }).success,
-    ).toBe(true);
+      kanbanosSteeringRequestSchema.safeParse({ ...signed, fromAgentToken: "t" }).success,
+    ).toBe(false);
   });
 
   it("only allows the derived board columns", () => {

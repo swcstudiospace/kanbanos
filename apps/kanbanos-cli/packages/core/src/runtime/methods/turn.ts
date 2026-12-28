@@ -653,11 +653,14 @@ export async function executeTurnCommand(
             projection,
           };
         }
+        const steeringContexts = options?.skipUserPromptSubmitHooks
+          ? []
+          : await this.applyTurnSteering(turnTraceContext);
         // UserPromptSubmit 的上下文交给本轮第一次输入附件收集，排在 prompt 之后、输入附件批次末尾；
         // rewind / retry 切到这条 prompt 时一起删除，不会重复。
         const userPromptHookContext = buildLifecycleHookContextEntry(
           HookEventName.UserPromptSubmit,
-          userPromptHookResult.additionalContexts,
+          [...userPromptHookResult.additionalContexts, ...steeringContexts],
         );
         injectReferencedSessionContextReminderIntoMessageHistory.call(this, input, options);
         // 话题原文由标准文本附件按需读取，可信来源归档不能再次生成隐藏上下文。

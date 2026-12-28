@@ -11,6 +11,13 @@ import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
+import type {
+  KanbanOSSteeringApplication,
+  KanbanOSSteeringReceiveResult,
+  KanbanOSSteeringRequest,
+  KanbanOSSteeringSender,
+  KanbanOSTrustedSteeringSendersParams,
+} from "@kanbanos/shared/kanbanos-protocol-toolkit";
 import {
   loadPeerPidLookup,
   processStartTime,
@@ -19,6 +26,14 @@ import {
 } from "./peer-credentials.js";
 import { buildSubstrateMcpEntry } from "./substrate-attach.js";
 import { createSubstrateProxy, type SubstrateProxy } from "./substrate-proxy.js";
+import { fetchFabricAgents, type FetchFabricAgents } from "./substrate-fabric.js";
+import {
+  createSteeringGate,
+  createSteeringState,
+  SubstrateSteeringError,
+  type SteeringState,
+} from "./substrate-steering.js";
+import { createSteeringIdStore } from "./substrate-steering-store.js";
 import { SUBSTRATE_CLIENT_ENV, SUBSTRATE_CLIENT_READY } from "./substrate-client.js";
 import { SubstrateUnverifiedResponderError } from "./substrate-attestation.js";
 import {
@@ -71,6 +86,27 @@ export interface SubstrateSupervision {
   supported(): Promise<boolean>;
   status(sessionId?: string): SubstrateAttachStatus[];
   setSteeringPaused(sessionId: string, paused: boolean): SubstrateAttachStatus;
+  /** `substrate/steering`: verifies and holds the request for the next turn boundary. */
+  receiveSteering(request: KanbanOSSteeringRequest): Promise<KanbanOSSteeringReceiveResult>;
+  /**
+   * The CLI's turn boundary. Returned requests are persisted as applied; `visible` is false when
+   * that CLI cannot write the timeline entry, and then nothing is handed out.
+   */
+  drainSteering(
+    sessionId: string,
+    cli: Pick<SubstrateCli, "pid" | "owner">,
+    visible: boolean,
+  ): Promise<KanbanOSSteeringApplication[]>;
+  /** The CLI could not write the timeline entry for requests it just drained. */
+  releaseSteering(
+    sessionId: string,
+    cli: Pick<SubstrateCli, "pid" | "owner">,
+    requestIds: readonly string[],
+  ): Promise<void>;
+  /** Candidate senders from the fabric Agent registry, for the Settings picker. */
+  steeringSenders(sessionId: string): Promise<KanbanOSSteeringSender[]>;
+  /** The only way the trusted-sender allowlist changes: one explicit user action per call. */
+  setTrustedSteeringSender(params: KanbanOSTrustedSteeringSendersParams): Promise<void>;
   /** Credential or pinned fingerprint was saved: re-run attach for every live session. */
   credentialsChanged(): void;
   dispose(): Promise<void>;
@@ -82,6 +118,10 @@ export interface SubstrateSupervisionOptions {
   readonly url?: string;
   readonly probe?: SubstrateProbe;
   readonly register?: SubstrateRegister;
+  /** Main-private file for applied-steering id hashes. Absent: steering is never applied. */
+  readonly steeringStorePath?: string;
+  readonly fetchAgents?: FetchFabricAgents;
+  readonly now?: () => number;
   /** The bundled client entry, run with this executable in Node mode. Absent: no session gets an entry. */
   readonly clientProcess?: { readonly entry: string; readonly execArgv?: readonly string[] };
   readonly loadPeerPid?: () => Promise<PeerPidLookup | undefined>;
@@ -102,9 +142,7 @@ interface SessionRecord {
   state: SubstrateAttachStatus["state"];
   subreason: SubstrateAttachStatus["subreason"];
   agentId: string | undefined;
-  steeringPaused: boolean;
-  /** Seam for §6: the secret registered with Substrate for this session's steering. */
-  readonly steeringToken: string;
+  readonly steering: SteeringState;
   generation: number;
   inFlight: boolean;
   /** A superseding event arrived mid-sequence; run again when it settles. */
@@ -131,6 +169,17 @@ export function createSubstrateSupervision(
   let enabled = false;
   let disposed = false;
   let proxy: SubstrateProxy | undefined;
+  const gate = createSteeringGate({
+    url,
+    lookup: (sessionId) => sessions.get(sessionId),
+    store:
+      options.steeringStorePath === undefined
+        ? undefined
+        : createSteeringIdStore({ path: options.steeringStorePath, now: options.now }),
+    fetchAgents: options.fetchAgents ?? fetchFabricAgents,
+    warn,
+    now: options.now,
+  });
 
   const proxyReady = (async () => {
     const peerPid = await (options.loadPeerPid ?? loadPeerPidLookup)();
@@ -172,7 +221,7 @@ export function createSubstrateSupervision(
       state: record.state,
       ...(record.state === "attached" ? { agentId: record.agentId } : {}),
       ...(record.state === "needs-credentials" ? { subreason: record.subreason } : {}),
-      steeringPaused: record.steeringPaused,
+      steeringPaused: record.steering.paused,
     };
   }
 
@@ -184,6 +233,7 @@ export function createSubstrateSupervision(
     const { child, grant } = record;
     record.grant = undefined;
     record.child = undefined;
+    gate.drop(record, "detached");
     if (grant !== undefined) {
       proxy?.revoke(record.proxyId);
       if (Date.now() - record.attachedAt > STABLE_ATTACH_MS) record.failures = 0;
@@ -295,7 +345,6 @@ export function createSubstrateSupervision(
         url,
         token,
         serverKeyFingerprint: fingerprint,
-        steeringToken: record.steeringToken,
         timeoutMs: SUBSTRATE_REGISTER_TIMEOUT_MS,
       }));
     } catch (error) {
@@ -411,6 +460,17 @@ export function createSubstrateSupervision(
     byProxyId.delete(record.proxyId);
   }
 
+  function known(sessionId: string): SessionRecord {
+    const record = sessions.get(sessionId);
+    if (record === undefined) throw new SubstrateUnknownSessionError(sessionId);
+    return record;
+  }
+
+  function isHostedBy(sessionId: string, cli: Pick<SubstrateCli, "pid" | "owner">): boolean {
+    const record = sessions.get(sessionId);
+    return record?.cli.pid === cli.pid && record.cli.owner === cli.owner;
+  }
+
   return {
     setEnabled(next) {
       if (next === enabled) return;
@@ -435,8 +495,7 @@ export function createSubstrateSupervision(
           state: enabled ? "attaching" : "detached",
           subreason: undefined,
           agentId: undefined,
-          steeringPaused: false,
-          steeringToken: randomBytes(32).toString("hex"),
+          steering: createSteeringState(),
           generation: 0,
           inFlight: false,
           rerun: false,
@@ -485,10 +544,32 @@ export function createSubstrateSupervision(
       return record === undefined ? [] : [statusOf(record)];
     },
     setSteeringPaused(sessionId, paused) {
-      const record = sessions.get(sessionId);
-      if (record === undefined) throw new SubstrateUnknownSessionError(sessionId);
-      record.steeringPaused = paused;
+      const record = known(sessionId);
+      record.steering.paused = paused;
+      if (paused) {
+        record.steering.pauseEpoch += 1;
+        gate.drop(record, "paused");
+      }
       return statusOf(record);
+    },
+    receiveSteering: (request) => gate.receive(request),
+    async drainSteering(sessionId, cli, visible) {
+      return isHostedBy(sessionId, cli) ? gate.drain(sessionId, visible) : [];
+    },
+    async releaseSteering(sessionId, cli, requestIds) {
+      if (isHostedBy(sessionId, cli)) await gate.release(sessionId, requestIds);
+    },
+    async steeringSenders(sessionId) {
+      const record = known(sessionId);
+      if (record.state !== "attached") throw new SubstrateSteeringError("fabric-unavailable");
+      return gate.senders(record);
+    },
+    async setTrustedSteeringSender({ sessionId, agentId, trusted }) {
+      const record = known(sessionId);
+      if (trusted && record.state !== "attached") {
+        throw new SubstrateSteeringError("fabric-unavailable");
+      }
+      await gate.setTrusted(record, agentId, trusted);
     },
     credentialsChanged() {
       for (const record of sessions.values()) {

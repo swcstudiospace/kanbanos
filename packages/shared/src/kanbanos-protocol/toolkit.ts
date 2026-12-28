@@ -215,20 +215,35 @@ export type KanbanOSSubstrateSessionBindingParams = z.infer<
 >;
 export const kanbanosSubstrateSessionBindingResultSchema = z.object({}).strict();
 
+/** `substrate/steering`：`signature` 覆盖域标签与其余五个字段（specs/phoenix-supervision.md §6）。 */
 export const kanbanosSteeringRequestSchema = z
   .object({
     requestId: nonEmptyString,
     targetSessionId: nonEmptyString,
     fromAgentId: nonEmptyString,
     message: nonEmptyString.max(8_000),
-    /** Per-attach steering secret of the sender session; token-less external senders fail closed in the production verifier. */
-    fromAgentToken: nonEmptyString.max(256).optional(),
-    // F-24: no `signature`/`expiresAt` fields — a security field the registry
-    // does not verify must not be accepted-and-ignored (strict rejects them);
-    // they land only atomically with a verifying consumer (spec amendment).
+    /** base64url Ed25519，发送方 Agent 在 fabric 登记的密钥。 */
+    signature: nonEmptyString.max(128),
+    /** ISO-8601 UTC。 */
+    expiresAt: z.string().datetime(),
   })
   .strict();
 export type KanbanOSSteeringRequest = z.infer<typeof kanbanosSteeringRequestSchema>;
+
+export const kanbanosSteeringDropReasonSchema = z.enum([
+  "unknown-session",
+  "detached",
+  "paused",
+  "self",
+  "duplicate",
+  "unverified-sender",
+  "untrusted-sender",
+  "idempotency-full",
+  "visibility-unavailable",
+  "persist-failed",
+  "queue-full",
+]);
+export type KanbanOSSteeringDropReason = z.infer<typeof kanbanosSteeringDropReasonSchema>;
 
 export const kanbanosSteeringReceiveResultSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("accepted"), requestId: nonEmptyString }).strict(),
@@ -236,20 +251,42 @@ export const kanbanosSteeringReceiveResultSchema = z.discriminatedUnion("status"
     .object({
       status: z.literal("dropped"),
       requestId: nonEmptyString,
-      reason: z.enum([
-        "unknown-session",
-        "detached",
-        "paused",
-        "self",
-        "duplicate",
-        "invalid",
-        "capacity",
-        "unauthenticated",
-      ]),
+      reason: kanbanosSteeringDropReasonSchema,
     })
     .strict(),
 ]);
 export type KanbanOSSteeringReceiveResult = z.infer<typeof kanbanosSteeringReceiveResultSchema>;
+
+/** CLI → Host `substrate/steeringDrain`（轮次边界）。`visible`：本进程能否写时间线条目。 */
+export const kanbanosSteeringDrainParamsSchema = z
+  .object({ sessionId: nonEmptyString, visible: z.boolean() })
+  .strict();
+export const kanbanosSteeringApplicationSchema = z
+  .object({ requestId: nonEmptyString, fromAgentId: nonEmptyString, message: nonEmptyString })
+  .strict();
+export type KanbanOSSteeringApplication = z.infer<typeof kanbanosSteeringApplicationSchema>;
+export const kanbanosSteeringDrainResultSchema = z
+  .object({ applications: z.array(kanbanosSteeringApplicationSchema) })
+  .strict();
+
+/** CLI → Host `substrate/steeringRelease`：时间线条目写入失败，释放已持久化的 id。 */
+export const kanbanosSteeringReleaseParamsSchema = z
+  .object({ sessionId: nonEmptyString, requestIds: z.array(nonEmptyString) })
+  .strict();
+export const kanbanosSteeringReleaseResultSchema = z.object({}).strict();
+
+/** `substrate/trustedSteeringSenders`：可信发送方名单的唯一写入口，一次一个发送方。 */
+export const kanbanosTrustedSteeringSendersParamsSchema = z
+  .object({ sessionId: nonEmptyString, agentId: nonEmptyString, trusted: z.boolean() })
+  .strict();
+export type KanbanOSTrustedSteeringSendersParams = z.infer<
+  typeof kanbanosTrustedSteeringSendersParamsSchema
+>;
+
+export const kanbanosSteeringSenderSchema = z
+  .object({ agentId: nonEmptyString, name: nonEmptyString.optional(), trusted: z.boolean() })
+  .strict();
+export type KanbanOSSteeringSender = z.infer<typeof kanbanosSteeringSenderSchema>;
 
 export const kanbanosSteeringPauseParamsSchema = z
   .object({ sessionId: nonEmptyString, paused: z.boolean() })
@@ -431,6 +468,9 @@ export const KANBANOS_TOOLKIT_METHODS = {
   substrateAttachStatus: "substrate/attachStatus",
   substrateSteeringPause: "substrate/steeringPause",
   substrateSteering: "substrate/steering",
+  substrateSteeringDrain: "substrate/steeringDrain",
+  substrateSteeringRelease: "substrate/steeringRelease",
+  substrateTrustedSteeringSenders: "substrate/trustedSteeringSenders",
   providerLoginCatalog: "provider/loginCatalog",
   providerLoginBegin: "provider/loginBegin",
   providerLoginPoll: "provider/loginPoll",
