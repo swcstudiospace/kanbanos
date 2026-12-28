@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   groupTaskIssuesByState,
   type BoardColumnId,
@@ -26,6 +26,7 @@ import {
   type SessionTimelineEntry,
 } from "@/board/sessionTimelineModel.js";
 import { useServices } from "@/hooks/useServices.js";
+import { useSessionSubagents } from "@/hooks/useSessionSubagents.js";
 import { getTaskListRowActivity, isTaskListRowRunning } from "@/v4/taskListRowActivity.js";
 
 export interface TaskWindowProps {
@@ -47,6 +48,117 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
     <div className="flex items-baseline justify-between gap-4 py-1.5">
       <dt className="shrink-0 text-xs text-muted-foreground">{label}</dt>
       <dd className="min-w-0 truncate text-sm text-foreground">{children}</dd>
+    </div>
+  );
+}
+
+const CARD_LIMIT = 3;
+/** 运行中任务的活动时间推进很频繁，按桶取值以免每个增量都重读子代理目录。 */
+const REFRESH_BUCKET_MS = 10_000;
+
+/** 任务会话的子代理子会话（session/subagents）：运行中的在前，随后是已结束的。 */
+function useTaskSubagents(task: KanbanOSTaskMeta, enabled: boolean) {
+  const activity = getTaskListRowActivity(task);
+  const directory = useSessionSubagents({
+    // 草稿会话还没有跑过任何轮次，不可能有子代理。
+    enabled: enabled && activity?.phase !== "draft",
+    workspacePath: task.workspacePath,
+    workspaceIdentity: task.workspaceIdentity,
+    sessionId: task.taskId,
+    refreshKey: `${activity?.phase}|${activity?.hasBackgroundWork}|${Math.floor(task.updatedAt / REFRESH_BUCKET_MS)}`,
+  });
+  return {
+    ...directory,
+    items: [...directory.running, ...directory.ended.items],
+    total: directory.running.length + directory.ended.total,
+  };
+}
+
+type SubagentItem = ReturnType<typeof useTaskSubagents>["items"][number];
+
+function SubagentLine({ item }: { item: SubagentItem }) {
+  const { intl } = useKanbanOSIntl();
+  return (
+    <span className="flex min-w-0 items-baseline justify-between gap-2">
+      <span className="min-w-0 truncate">{item.title}</span>
+      <span className="shrink-0 text-muted-foreground">
+        {intl.formatMessage({ id: `subagentDirectory.status.${item.status}` })}
+      </span>
+    </span>
+  );
+}
+
+/** 卡片进入视口附近后才查询，避免大看板一次性读取每个会话的子代理目录。 */
+export function CardSubagents({ task }: { task: KanbanOSTaskMeta }) {
+  const { intl } = useKanbanOSIntl();
+  const anchorRef = useRef<HTMLSpanElement>(null);
+  const [seen, setSeen] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    // 锚点本身没有盒子（display: contents），观察所在的卡片行。
+    const row = anchorRef.current?.closest("li");
+    if (seen || !row) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setSeen(true);
+      },
+      { rootMargin: "200px" },
+    );
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [seen]);
+  const { items, total } = useTaskSubagents(task, seen);
+  const shown = items.slice(0, CARD_LIMIT);
+  return (
+    <span ref={anchorRef} className="contents">
+      {total > 0 ? (
+        <span
+          className="flex flex-col gap-0.5 text-xs text-muted-foreground"
+          data-testid="board-card-subagents"
+        >
+          <span>{intl.formatMessage({ id: "board.card.subagents" })}</span>
+          {shown.map((item) => (
+            <SubagentLine key={item.childSessionId} item={item} />
+          ))}
+          {total > shown.length ? (
+            <span>
+              {intl.formatMessage(
+                { id: "board.card.moreSubagents" },
+                { count: total - shown.length },
+              )}
+            </span>
+          ) : null}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+function WindowSubagents({ task }: { task: KanbanOSTaskMeta }) {
+  const { intl } = useKanbanOSIntl();
+  const { items, total, ended, loading, loadMore, error } = useTaskSubagents(task, true);
+  if (total === 0 && !error) return null;
+  return (
+    <div className="mt-2 text-sm text-foreground" data-testid="board-task-subagents">
+      <h4 className="text-xs font-medium text-muted-foreground">
+        {intl.formatMessage({ id: "board.card.subagents" })}
+      </h4>
+      <ul className="mt-1 flex flex-col gap-1">
+        {items.map((item) => (
+          <li key={item.childSessionId}>
+            <SubagentLine item={item} />
+          </li>
+        ))}
+      </ul>
+      {ended.nextCursor ? (
+        <Button variant="ghost" size="sm" disabled={loading} onClick={() => void loadMore()}>
+          {intl.formatMessage({ id: "subagentDirectory.showMore" })}
+        </Button>
+      ) : null}
+      {error ? (
+        <p className="mt-1 text-xs text-destructive" role="alert">
+          {intl.formatMessage({ id: "subagentDirectory.loadFailed" })}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -87,7 +199,8 @@ function IssueTree({ nodes }: { nodes: readonly TaskIssueNode[] }) {
 
 /**
  * 展开的任务窗口：由任务元数据推导的回顾（不调用模型）、参与的会话、Issues / Sub-Issues。
- * 一个任务就是一个会话（taskId == sessionId）；子会话来自 forkedFromTaskId。
+ * 一个任务就是一个会话（taskId == sessionId）；分支会话来自 forkedFromTaskId，
+ * 子代理会话来自 session/subagents（它们不进任务索引）。
  */
 export function TaskWindow({
   task,
@@ -332,6 +445,7 @@ export function TaskWindow({
               </li>
             ))}
           </ul>
+          <WindowSubagents task={task} />
         </section>
 
         <section aria-labelledby="board-task-timeline" data-testid="board-task-timeline">

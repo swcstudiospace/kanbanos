@@ -38,6 +38,7 @@ describe("子代理冷恢复主列表隔离", () => {
     const childId = readChildId(parentId);
     await openChild();
     await assertChildIsolated(childId);
+    await assertBoardListsChild(parentId);
 
     // 真正重启 CLI 清空 detached publisher；打开历史详情必须恢复原身份。
     await restartIntoWorkspacePreservingProfile();
@@ -73,6 +74,19 @@ async function openChild() {
   );
   await action.waitForDisplayed({ timeout: 30000 });
   await action.click();
+}
+
+// specs/agentic-kanban-board.md「Subagent child sessions」：卡片与任务窗口列出子代理，但不新增卡片。
+async function assertBoardListsChild(parentId: string) {
+  await $('[data-testid="board-sidebar-open"]').click();
+  const subagents = $('[data-testid="board-card-subagents"]');
+  await subagents.waitForDisplayed({ timeout: 30000 });
+  expect(await $$('[data-testid="board-card"]').length).toBe(1);
+  await $('[data-testid="board-card"]').click();
+  await $('[data-testid="board-task-subagents"] li').waitForDisplayed({ timeout: 30000 });
+  await browser.keys("Escape");
+  await $(`[data-testid="${testId(TID_TASK_ITEM, parentId)}"]`).click();
+  await waitForV4AssistantMessageContaining(PARENT_DONE, 30000);
 }
 
 async function assertChildIsolated(childId: string) {
