@@ -56,10 +56,15 @@ export interface ProviderOAuthCodeFlow {
   readonly credentialEndpoint?: string;
   /** Native post-exchange step: JWT identity validation, or identity enrichment (Devin: skipped by design, see provider-login-devin). */
   readonly afterExchange?: "openai-codex-profile" | "devin-identity";
-  /** `json-code-verifier`: POST JSON {code, code_verifier} only (Devin standard=false shape). */
+  /** `callback-url`: authorize with `callback_url` + PKCE + state only (OpenRouter). */
+  readonly authorizationStyle?: "callback-url";
+  /** `json-code-verifier`: POST a JSON code + verifier body without client_id (standard=false). */
   readonly tokenRequestBody?: "json-code-verifier";
-  /** Non-standard token response parser (`devin-cli-token`: {token} JWT used as access+refresh). */
-  readonly tokenResponse?: "devin-cli-token";
+  /**
+   * Non-standard token response parser. `devin-cli-token`: {token} JWT used as access+refresh.
+   * `api-key`: {key}, a non-expiring API key (OpenRouter).
+   */
+  readonly tokenResponse?: "devin-cli-token" | "api-key";
   readonly timeoutMs?: number;
 }
 

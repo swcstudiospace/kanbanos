@@ -283,8 +283,9 @@ export interface DeclarativeOAuthCodeFlowConfig {
   readonly fallbackPort?: number;
   readonly portFallback?: boolean;
   readonly afterExchange?: "openai-codex-profile" | "devin-identity";
+  readonly authorizationStyle?: "callback-url";
   readonly tokenRequestBody?: "json-code-verifier";
-  readonly tokenResponse?: "devin-cli-token";
+  readonly tokenResponse?: "devin-cli-token" | "api-key";
 }
 
 /** 原生凭据录入流（Cloudflare AI Gateway：表单直填 token/accountId/gatewayId）。 */
@@ -528,7 +529,8 @@ export function declarativeProviderLoginFlow(
       ruleString(nestedRecord(login, "authorizeUrl")?.value),
     );
     if (authorizationEndpoint === undefined) missing.push("authorizationEndpoint");
-    // Devin shape: JSON {code, code_verifier} exchange without client_id (standard=false)。
+    // standard=false 的两种形状：JSON {code, code_verifier[, code_challenge_method]} 交换，无 client_id。
+    // Devin 响应是 {token}；OpenRouter 响应是 {key}（长期 API key）。
     const tokenRecord = nestedRecord(login, "token");
     const tokenParamsRecord = nestedRecord(tokenRecord, "params");
     const isJsonCodeVerifier =
@@ -549,8 +551,15 @@ export function declarativeProviderLoginFlow(
     ) {
       return { ok: false, reason: "missing-field", hooks: [], missing: effectiveMissing.sort() };
     }
+    // 根因：OpenRouter 的响应是 {key}，此前与 Devin 共用解析器（读 {token}），登录必然失败。
+    const isApiKeyExchange =
+      isJsonCodeVerifier && nestedRecord(login, "credential", "access")?.["path"] === "key";
     const redirectUri = ruleString(nestedRecord(login, "callback", "redirectUri")?.value);
-    const extraAuthorizeParams = stringRecord(login.authorizeParams);
+    const authorizeParams = stringRecord(login.authorizeParams);
+    // 根因：OpenRouter 用 callback_url 代替 redirect_uri；规则里的 {redirect_uri}/{code_challenge}
+    // 占位由引擎按本次会话生成，不能当静态参数原样发出。
+    const callbackUrlStyle = authorizeParams?.["callback_url"] === "{redirect_uri}";
+    const extraAuthorizeParams = callbackUrlStyle ? undefined : authorizeParams;
     const callbackPort = nestedRecord(login, "callback")?.["port"];
     const callbackPath = asString(nestedRecord(login, "callback")?.["path"]);
     // 根因：hostname 曾被丢弃，redirect_uri 恒为 127.0.0.1，与 GitLab 注册的 localhost 不一致被拒。
@@ -581,10 +590,11 @@ export function declarativeProviderLoginFlow(
         ...(typeof fallbackPort === "number" ? { fallbackPort } : {}),
         ...(portFallback ? { portFallback } : {}),
         ...(nativeAfterExchange === undefined ? {} : { afterExchange: nativeAfterExchange }),
+        ...(callbackUrlStyle ? { authorizationStyle: "callback-url" as const } : {}),
         ...(isJsonCodeVerifier
           ? {
               tokenRequestBody: "json-code-verifier" as const,
-              tokenResponse: "devin-cli-token" as const,
+              tokenResponse: isApiKeyExchange ? ("api-key" as const) : ("devin-cli-token" as const),
             }
           : {}),
       },
