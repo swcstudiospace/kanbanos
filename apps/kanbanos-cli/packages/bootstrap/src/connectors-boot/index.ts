@@ -24,6 +24,7 @@ import type {
   ConnectorWarning,
 } from "@kanbanos/connectors";
 import type { CustomCommandRoot, Logger, SkillRoot } from "@kanbanos/contracts";
+// 本地类型导入不可省：下方 `export ... from` 不会在本模块内创建绑定，而 ConnectorBootOptions.disabledConnectors 引用了该类型。
 import { collectConnectorDisableAttempts, type ConnectorDisableAttempt } from "./disable-attempts.js";
 
 export { ULTRATHINK_HOST_ENV_KEY, ULTRATHINK_HOST_ID, resolveUltrathinkHostEnv } from "./ultrathink-host.js";
