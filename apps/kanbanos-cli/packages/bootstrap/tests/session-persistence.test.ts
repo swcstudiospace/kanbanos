@@ -54,6 +54,10 @@ import {
   createTestProviderRegistry,
 } from "./helpers/registry-backed-test-app.js";
 
+const DESIGN_PLUGIN_ENABLED = {
+  plugins: { enabledPlugins: { "design@kanbanos-plugins-official": true } },
+};
+
 describe("session persistence", () => {
   // ZCT-2109847556412547072：deferred 会话首条消息前切模，真实 SQLite 外键拒绝 entry 写入；
   // 首次持久化必须以最新选择补写，且该已知时序不能以 warn 进入生产日志。
@@ -1973,7 +1977,12 @@ describe("session persistence", () => {
       await writeFile(fixturePath, "fixture-line\nsecond-line\n", "utf8");
       // Bugfix：这个用例断言精确消息数，必须关闭默认 skill 扫描。
       // 否则真实用户目录里的 SKILL.md 会注入额外上下文消息，让持久化计数依赖本机状态。
-      await writeFile(configPath, JSON.stringify({ skills: { enabled: false } }), "utf8");
+      // design 插件默认关闭，这里显式启用它的 SessionStart hook 以覆盖 hook 上下文持久化。
+      await writeFile(
+        configPath,
+        JSON.stringify({ skills: { enabled: false }, ...DESIGN_PLUGIN_ENABLED }),
+        "utf8",
+      );
 
       const app = await createKanbanOSApp({
         env: {},
@@ -2484,10 +2493,15 @@ describe("session persistence", () => {
     let capturedMessages: Array<{ role: string; content: string }> = [];
 
     try {
+      // design 插件默认关闭，这里显式启用它的 SessionStart hook 以覆盖 hook 上下文的恢复。
+      const projectConfigPath = join(tempRoot, "config.json");
+      await writeFile(projectConfigPath, JSON.stringify(DESIGN_PLUGIN_ENABLED), "utf8");
+
       const firstApp = await createKanbanOSApp({
         // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
         skipUserConfig: true,
         pluginStorageRoot: join(tempRoot, "plugins"),
+        projectConfigPath,
         env: {},
         modelExecutor: {
           async generateText() {
@@ -2515,6 +2529,7 @@ describe("session persistence", () => {
         // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
         skipUserConfig: true,
         pluginStorageRoot: join(tempRoot, "plugins"),
+        projectConfigPath,
         env: {},
         modelExecutor: {
           async generateText(request: { messages: Array<{ role: string; content: string }> }) {
@@ -2613,10 +2628,15 @@ describe("session persistence", () => {
     let capturedMessages: Array<{ role: string; content: string }> = [];
 
     try {
+      // design 插件默认关闭，这里显式启用它的 SessionStart hook 以覆盖 hook 上下文的恢复。
+      const projectConfigPath = join(tempRoot, "config.json");
+      await writeFile(projectConfigPath, JSON.stringify(DESIGN_PLUGIN_ENABLED), "utf8");
+
       const firstApp = await createKanbanOSApp({
         // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
         skipUserConfig: true,
         pluginStorageRoot: join(tempRoot, "plugins"),
+        projectConfigPath,
         env: {},
         modelExecutor: {
           async generateText() {
@@ -2644,6 +2664,7 @@ describe("session persistence", () => {
         // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
         skipUserConfig: true,
         pluginStorageRoot: join(tempRoot, "plugins"),
+        projectConfigPath,
         env: {},
         modelExecutor: {
           async generateText(request: { messages: Array<{ role: string; content: string }> }) {
@@ -2698,6 +2719,10 @@ describe("session persistence", () => {
       expect(liveEventTypes).toEqual([
         SessionEventType.SessionTitleUpdated,
         SessionEventType.SessionResumed,
+        // 恢复时 design 插件的 SessionStart hook 运行一次，并重新发布 MCP 信任准入。
+        SessionEventType.HookRunStarted,
+        SessionEventType.HookRunCompleted,
+        SessionEventType.WorkspaceMcpAdmissionUpdated,
       ]);
     } finally {
       store.close();

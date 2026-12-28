@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 75,
+  "revision": 76,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -10285,7 +10285,7 @@
         },
         {
           "modelMatch": ".*",
-          "baseUrlMatch": "https://kanbanos\\.z\\.ai/api/v1/kanbanos-plan/anthropic/?",
+          "baseUrlMatch": "https://(?:kanbanos|zcode)\\.z\\.ai/api/v1/(?:kanbanos|zcode)-plan/anthropic/?",
           "config": {
             "properties": {
               "inputFormat": {
@@ -10297,7 +10297,7 @@
         },
         {
           "modelMatch": ".*",
-          "baseUrlMatch": "https://kanbanos\\.z\\.ai/api/v1/highspeed/anthropic/?",
+          "baseUrlMatch": "https://(?:kanbanos|zcode)\\.z\\.ai/api/v1/highspeed/anthropic/?",
           "config": {
             "properties": {
               "inputFormat": {
@@ -10334,7 +10334,7 @@
         {
           "modelMatch": "glm-5\\.3",
           "apiTypeMatch": "anthropic-messages",
-          "baseUrlMatch": "https://kanbanos\\.z\\.ai/api/v1/highspeed/anthropic/?",
+          "baseUrlMatch": "https://(?:kanbanos|zcode)\\.z\\.ai/api/v1/highspeed/anthropic/?",
           "config": {
             "properties": {
               "inputFormat": {
@@ -10411,7 +10411,7 @@
         {
           "modelMatch": ".*",
           "apiTypeMatch": "anthropic-messages",
-          "baseUrlMatch": "https://kanbanos\\.z\\.ai/api/v1/kanbanos-plan/anthropic/?",
+          "baseUrlMatch": "https://(?:kanbanos|zcode)\\.z\\.ai/api/v1/(?:kanbanos|zcode)-plan/anthropic/?",
           "config": {
             "properties": {
               "supportsNativeWebSearch": true,
@@ -10422,7 +10422,7 @@
         {
           "modelMatch": ".*",
           "apiTypeMatch": "anthropic-messages",
-          "baseUrlMatch": "https://kanbanos\\.z\\.ai/api/v1/off-peak/anthropic/?",
+          "baseUrlMatch": "https://(?:kanbanos|zcode)\\.z\\.ai/api/v1/off-peak/anthropic/?",
           "config": {
             "properties": {
               "supportsNativeWebSearch": false,
@@ -10433,7 +10433,7 @@
         {
           "modelMatch": ".*",
           "apiTypeMatch": "anthropic-messages",
-          "baseUrlMatch": "https://kanbanos\\.z\\.ai/api/v1/highspeed/anthropic/?",
+          "baseUrlMatch": "https://(?:kanbanos|zcode)\\.z\\.ai/api/v1/highspeed/anthropic/?",
           "config": {
             "properties": {
               "supportsNativeWebSearch": true,

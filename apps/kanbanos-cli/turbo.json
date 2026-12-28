@@ -60,7 +60,8 @@
     "lint": {},
     "lint:fix": {},
     "typecheck": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build"],
+      "cache": false
     },
     "clean": {
       "cache": false

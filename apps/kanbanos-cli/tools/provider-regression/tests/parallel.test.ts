@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFile, writeFile, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -29,10 +29,12 @@ describe("parallel regression and durable reports", () => {
         providerId: id,
         config: {
           ...cfg.providerRules[0].config,
-          api: { type: "openai-chat-completions", baseUrl: `https://${id}.example.com/v1` },
+          api: { type: "openai-chat-completions", baseUrl: `https://gateway.example.com/${id}/v1` },
         },
       }));
       await writeFile(f.options.providersFile, JSON.stringify(cfg));
+      // 出口加固后非规范源须由本地环境变量固定；固定值只能有一个源，故三家以路径区分。
+      vi.stubEnv("KANBANOS_OPENAI_COMPATIBLE_BASE_URL", "https://gateway.example.com");
       const builtinPath = join(f.dir, "builtin.json");
       const builtin = JSON.parse(await readFile(builtinPath, "utf8"));
       builtin.config.providerConfigRules.templateRules[0].config.builtinModelIds = [
@@ -61,7 +63,7 @@ describe("parallel regression and durable reports", () => {
       const running = runRegression({
         ...f.options,
         transport: async (url, init) => {
-          const provider = new URL(String(url)).hostname.split(".")[0];
+          const provider = new URL(String(url)).pathname.split("/")[1];
           const body = JSON.parse(String(init?.body));
           const key = `${provider}/${body.model}`;
           const identity = `${key}/${body.reasoning_effort}`;
@@ -98,6 +100,7 @@ describe("parallel regression and durable reports", () => {
       expect(count).toBe(12);
       expect(report.execution?.targets[1].concurrency).toEqual({ models: 2, cases: 2 });
     } finally {
+      vi.unstubAllEnvs();
       await rm(f.dir, { recursive: true, force: true });
     }
   });

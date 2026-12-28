@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSharedKanbanOSCredentialStore,
   type SharedKanbanOSCredentialStore,
@@ -354,6 +354,12 @@ async function createCredentials(secret: string): Promise<{
   };
 }
 
+// 无钥匙串的机器（CI、headless）上系统凭据库不可用：用受管密钥让用例自带加密材料。
+beforeEach(() => {
+  vi.stubEnv("KANBANOS_CREDENTIAL_SECRET", "hermetic-test-secret-0123456789abcdef");
+  vi.stubEnv("KANBANOS_CREDENTIAL_SECRET_FILE", undefined);
+});
+
 describe("MCP OAuth cross-process end-to-end", () => {
   it("two real processes refresh one near-expiry token with exactly one network request", async () => {
     const stack = await startFakeStack();
@@ -502,7 +508,15 @@ describe("MCP OAuth cross-process end-to-end", () => {
       );
       // 预算到点只返回快照:connecting + 授权 URL,事务没有被杀。
       expect(budgeted.status).toBe("connecting");
-      expect(budgeted.authorization?.authorizationUrl).toContain(stack.asBaseUrl);
+      // 授权链接发布含发现请求与加密落盘，不保证快于 100ms 的调用方预算；事务继续，链接随后可读。
+      await vi.waitFor(
+        async () => {
+          expect((await adapter.status()).budget?.authorization?.authorizationUrl).toContain(
+            stack.asBaseUrl,
+          );
+        },
+        { timeout: 10_000, interval: 50 },
+      );
 
       let final = budgeted;
       for (let attempt = 0; attempt < 100 && final.status !== "connected"; attempt += 1) {

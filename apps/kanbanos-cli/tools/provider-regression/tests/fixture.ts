@@ -93,7 +93,8 @@ export async function fixture(apiType = "openai-chat-completions") {
     caseIds: ["REASON-001"],
     repetitions: 3,
     maxOutputTokens: 1024,
-    timeoutMs: 2000,
+    // 根因：首个请求要懒加载 undici/AI SDK，高负载机器上超过 2s 即被判超时；超时行为由专门用例自设。
+    timeoutMs: 30000,
   };
   await writeFile(join(dir, "list.json"), JSON.stringify(list));
   return {

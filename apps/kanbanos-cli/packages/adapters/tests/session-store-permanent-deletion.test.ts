@@ -19,7 +19,8 @@ describe("永久删除迁移兼容", () => {
   const migrationId = "0025_session_permanent_deletion";
   const released = SQLITE_MIGRATIONS.filter((migration) => migration.id <= migrationId);
   // 固定已发布 SQL 的摘要，防止测试夹具随实现一起变化而漏掉旧库 checksum 不兼容。
-  const publishedChecksum = "608f3ea3aad458679a4b377968413575749f2231c88133765a088564fc20691e";
+  // KanbanOS 基线发布的 0025 用 kanbanos-artifact:// 协议，摘要以该版本为准。
+  const publishedChecksum = "2045f1ed6a150c565d7c5c6f5bfbdcdcd81e6f4ae2e94939348d2e5b47b99b31";
 
   function contentHashes(db: DatabaseSync) {
     return Object.fromEntries(

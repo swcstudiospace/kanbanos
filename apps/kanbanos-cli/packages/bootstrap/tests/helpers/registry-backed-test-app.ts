@@ -21,6 +21,12 @@ const DEFAULT_TEST_MODEL = {
   modelId: "glm-4.6",
 } as const;
 
+/** 产品不再按 Registry 顺序推荐首个模型；需要可执行新会话的用例须像用户一样保存默认模型。 */
+export const DEFAULT_TEST_MODEL_SELECTION = {
+  ...DEFAULT_TEST_MODEL,
+  options: { reasoningLevel: "deep" },
+};
+
 export interface RegistryBackedTestModelExecution {
   providerId: string;
   modelId: string;
@@ -58,6 +64,10 @@ export async function createRegistryBackedTestApp(
 
   const app = await createKanbanOSApp({
     ...appOptions,
+    // 恢复历史不补默认模型，只给新会话提供。
+    ...(options.resume || options.configuredDefaultModelSelection
+      ? {}
+      : { configuredDefaultModelSelection: DEFAULT_TEST_MODEL_SELECTION }),
     runtimeConfig: {
       ...appOptions.runtimeConfig,
       // 测试基座默认关闭标题生成，避免无关 Session 测试产生额外模型调用与事件。

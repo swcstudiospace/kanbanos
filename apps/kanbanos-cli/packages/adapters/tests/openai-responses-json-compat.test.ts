@@ -167,7 +167,8 @@ describe("OpenAI Responses JSON compatibility", () => {
     });
 
     try {
-      const baseURL = await listenServer(server);
+      // 本地根基址只放行推理前缀（/v1 等），与真实本地服务一致。
+      const baseURL = `${await listenServer(server)}/v1`;
       const adapter = new AiSdkModelAdapter({
         registry: new TestProviderConfigFixture({
           env: {},
@@ -189,7 +190,7 @@ describe("OpenAI Responses JSON compatibility", () => {
       });
 
       expect(result.text).toBe("RESPONSES_COMPACT_SUMMARY_MARKER");
-      expect(requests).toEqual([{ method: "POST", url: "/responses" }]);
+      expect(requests).toEqual([{ method: "POST", url: "/v1/responses" }]);
     } finally {
       await closeServer(server);
     }
@@ -232,7 +233,8 @@ describe("OpenAI Responses JSON compatibility", () => {
     });
 
     try {
-      const baseURL = await listenServer(server);
+      // 本地根基址只放行推理前缀（/v1 等），与真实本地服务一致。
+      const baseURL = `${await listenServer(server)}/v1`;
       const registry = new TestProviderConfigFixture({
         env: {},
         providers: {
@@ -251,7 +253,7 @@ describe("OpenAI Responses JSON compatibility", () => {
 
       expect(result.text).toBe("CHAT_COMPLETIONS_MARKER");
       expect(result.response.body).toEqual(responseBody);
-      expect(requests).toEqual([{ method: "POST", url: "/chat/completions" }]);
+      expect(requests).toEqual([{ method: "POST", url: "/v1/chat/completions" }]);
     } finally {
       await closeServer(server);
     }

@@ -1116,7 +1116,7 @@ describe("browser-client facade", () => {
   it("browser.documentation() and agent.documentation.get() load plugin docs", async () => {
     const { execute } = fakeExecute();
     const browsers = createFacade(execute, [IAB_INFO], {
-      documentationRoot: resolve(process.cwd(), "../browser-use-plugin/docs"),
+      documentationRoot: resolve(import.meta.dirname, "../../browser-use-plugin/docs"),
     });
     const doc = await (await browsers.getDefault()).documentation();
     for (const kw of [
@@ -1154,7 +1154,7 @@ describe("browser-client facade", () => {
         list: async () => [IAB_INFO],
         execute: async () => ({ ok: true, elapsedMs: 0 }),
       },
-      documentationRoot: resolve(process.cwd(), "../browser-use-plugin/docs"),
+      documentationRoot: resolve(import.meta.dirname, "../../browser-use-plugin/docs"),
     });
     const screenshots = await (
       globals.agent as { documentation: { get(name: string): Promise<string> } }
@@ -1177,7 +1177,7 @@ describe("browser-client facade", () => {
     };
     const browsers = createFacade(execute, [IAB_INFO], {
       assertAvailable,
-      documentationRoot: resolve(process.cwd(), "../browser-use-plugin/docs"),
+      documentationRoot: resolve(import.meta.dirname, "../../browser-use-plugin/docs"),
     });
     const iab = await browsers.get("iab");
 

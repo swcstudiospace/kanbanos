@@ -69,7 +69,7 @@ const createChildContext = (
 const writeEntry = async (lowered: string): Promise<{ path: string; dispose: () => Promise<void> }> => {
   const root = await mkdtemp(join(tmpdir(), "dwf-child-cmd-"));
   const path = join(root, "run.mjs");
-  await writeFile(path, renderChildEntry({ lowered }, { runId: "run" }), "utf8");
+  await writeFile(path, renderChildEntry({ lowered, run: { id: "run" } }, { runId: "run" }), "utf8");
   return { path, dispose: () => rm(root, { force: true, recursive: true }) };
 };
 

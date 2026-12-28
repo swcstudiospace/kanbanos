@@ -155,7 +155,7 @@ type ActorPlan =
   // 拒绝接续它的在飞 ask，见 workflow-driver-quiescence.ts）。本种类才是正常形状。
   | { kind: "hang-until-cancelled" }
   // 模型请求以 adapter 错误 reject（模型侧错误收容用例）。
-  | { kind: "throw"; error: unknown };
+  | { kind: "throw"; error: unknown; after?: () => Promise<unknown> };
 
 /** 一次 generateText 请求的观察面：模型这一轮看见的消息与被提供的工具。 */
 interface ModelRequestLog {
@@ -193,7 +193,10 @@ function scriptedModelAdapter(
           else signal.addEventListener("abort", fail, { once: true });
         });
       }
-      if (planned.kind === "throw") throw planned.error;
+      if (planned.kind === "throw") {
+        await planned.after?.();
+        throw planned.error;
+      }
       const usage = { inputTokens: 12, outputTokens: 8, totalTokens: 20 };
       if (planned.kind === "submit") {
         return {
@@ -5767,7 +5770,9 @@ describe("dynamic workflow run service — replayProgressForSession（冷回放�
     const last = replayed.at(-1);
     expect(last).toMatchObject({
       runId: "dwfrun-interrupted",
-      sequence: before,
+      // 合成结算沿用末条 journal 事件的 sequence，不预占 N+1（恢复后的真实事件要用它）。
+      sequence: before - 1,
+      syntheticSettlement: true,
       eventType: "run-settled",
       payload: {
         status: "stopped",
@@ -8147,11 +8152,18 @@ describe("dynamic workflow run service — 模型侧错误的收容（apps/kanba
     });
 
   it("一个子代理撞上确定性模型错误 → run stopped(provider)，兄弟在飞 ask 被 abort，可恢复", async () => {
-    const harness = makeHarness({
+    const harness: ReturnType<typeof makeHarness> = makeHarness({
       actorScripts: {
         "actor#1@1": [
           {
             kind: "throw",
+            // 兄弟 ask 派发之后才抛错：否则「在飞兄弟被 abort」取决于两条派发谁先跑完。
+            after: () =>
+              vi.waitFor(() =>
+                expect(
+                  harness.runEvents.filter((event) => event.eventType === "node-dispatched"),
+                ).toHaveLength(2),
+              ),
             error: adapterError(
               {
                 reason: "auth_failed",

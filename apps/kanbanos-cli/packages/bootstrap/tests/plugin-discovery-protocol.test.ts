@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@kanbanos/adapters/config", () => ({
   createConfig: mocks.config,
+  createConfigWithPluginMigrations: mocks.config,
   resolvePath: (path: string) => path,
 }));
 vi.mock("../src/plugins.js", () => ({

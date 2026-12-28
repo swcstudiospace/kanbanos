@@ -12,14 +12,14 @@ import {
 import { loadBrowserDocumentation } from "../src/browser-client/documentation.js";
 import { NodeReplSession } from "../src/repl/node-repl-session.js";
 
-const docsRoot = resolve(process.cwd(), "../browser-use-plugin/docs");
-const skillPath = resolve(process.cwd(), "../browser-use-plugin/skills/control-browser/SKILL.md");
+const docsRoot = resolve(import.meta.dirname, "../../browser-use-plugin/docs");
+const skillPath = resolve(import.meta.dirname, "../../browser-use-plugin/skills/control-browser/SKILL.md");
 const overviewPath = resolve(docsRoot, "overview.md");
 const workflowPath = resolve(docsRoot, "workflow.md");
 const playwrightPath = resolve(docsRoot, "playwright.md");
 const testerSkillPath = resolve(
-  process.cwd(),
-  "../browser-use-plugin/skills/web-gui-tester/SKILL.md",
+  import.meta.dirname,
+  "../../browser-use-plugin/skills/web-gui-tester/SKILL.md",
 );
 const iab: BrowserInfo = {
   id: "iab-runtime-1",

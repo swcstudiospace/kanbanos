@@ -1,5 +1,5 @@
 import { generateText } from "ai";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRegistryProviderConfig, parseProviderConfig } from "@kanbanos/provider";
 import { AiSdkModelExecution } from "../src/model/model-execution.js";
 
@@ -19,6 +19,17 @@ const STATIC_HEADERS = [
   { authorization: "Bearer old-key", "X-API-KEY": "old-key" },
   { AuThOrIzAtIoN: "Bearer old-key", "X-Api-Key": "old-key" },
 ];
+
+// 出口校验在注入的 transport 之前做公网 DNS 解析；打上全局 fetch 桩后，tests/setup/stubbed-fetch.ts
+// 返回固定公网地址，用例不再依赖真实 DNS。任何绕过注入端口的请求都会直接失败。
+beforeEach(() => {
+  vi.stubGlobal("fetch", async () => {
+    throw new Error("unexpected network request");
+  });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function fixture(
   apiType: (typeof API_TYPES)[number],

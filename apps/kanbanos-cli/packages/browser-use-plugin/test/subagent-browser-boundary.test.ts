@@ -17,7 +17,7 @@ describe("subagent browser boundary", () => {
       signal: new AbortController().signal,
     });
     const globals = createBrowserBridgeGlobals({
-      documentationRoot: resolve(process.cwd(), "docs"),
+      documentationRoot: resolve(import.meta.dirname, "../docs"),
       generation: 1,
       getActiveCall: activeCall,
       // 本用例只走本地 documentation guard，不会执行需要 response meta 的 transport。

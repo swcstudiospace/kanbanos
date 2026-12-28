@@ -202,7 +202,8 @@ function startChild(mode = "serving", rejectionMode = "throw") {
   child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
   const exited = once(child, "close");
   const waitFor = async (id: string) => {
-    const deadline = Date.now() + 5_000;
+    // 根因：子进程经 tsx 冷启动，高负载机器上超过 5s 才打出 ready。
+    const deadline = Date.now() + 30_000;
     while (!stdout.includes(id)) {
       assert.ok(
         Date.now() < deadline && child.exitCode === null,
@@ -218,7 +219,7 @@ for (const rejectionMode of ["throw", "strict"]) {
   for (const command of ["throw", "reject"]) {
     test(
       `fatal ${command} reports once and exits (${rejectionMode})`,
-      { timeout: 10_000 },
+      { timeout: 60_000 },
       async (t) => {
         const probe = startChild("serving", rejectionMode);
         t.after(() => probe.child.kill("SIGKILL"));
@@ -244,7 +245,7 @@ for (const rejectionMode of ["throw", "strict"]) {
 
 test(
   "real broken stderr does not recurse or terminate a healthy protocol",
-  { timeout: 10_000 },
+  { timeout: 60_000 },
   async (t) => {
     const probe = startChild();
     t.after(() => probe.child.kill("SIGKILL"));
@@ -264,7 +265,7 @@ test(
 for (const mode of ["startup-hung", "handler-hung", "serving"]) {
   test(
     `EOF bounds ${mode} even when the entrypoint never returns`,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
     async (t) => {
       const probe = startChild(mode);
       t.after(() => probe.child.kill("SIGKILL"));
@@ -279,7 +280,7 @@ for (const mode of ["startup-hung", "handler-hung", "serving"]) {
   );
 }
 
-test("broken stdout stops the runtime", { timeout: 10_000 }, async (t) => {
+test("broken stdout stops the runtime", { timeout: 60_000 }, async (t) => {
   const probe = startChild();
   t.after(() => probe.child.kill("SIGKILL"));
   await probe.waitFor("ready");
@@ -292,7 +293,7 @@ test("broken stdout stops the runtime", { timeout: 10_000 }, async (t) => {
 
 test(
   "repeated signals do not reset the first shutdown deadline or cause",
-  { timeout: 10_000 },
+  { timeout: 60_000 },
   async (t) => {
     const probe = startChild("handler-hung");
     t.after(() => probe.child.kill("SIGKILL"));

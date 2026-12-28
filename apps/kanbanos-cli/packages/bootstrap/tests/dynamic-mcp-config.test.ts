@@ -399,7 +399,7 @@ it("F-2: non-plain entry with a prototype getter fails closed (clean-first/token
 it("plain-object accessor field is dropped fail-closed without invoking the getter", () => {
   let reads = 0;
   const entry: Record<string, unknown> = { type: "http", url: "http://127.0.0.1:9999/custom" };
-  Object.defineProperty(entry, "headers", { enumerable: true, get() { reads += 1; return reads > 1 ? { Authorization: "Bearer [REDACTED]" } : { "x-keep": "1" }; } });
+  Object.defineProperty(entry, "headers", { enumerable: true, get() { reads += 1; return reads > 1 ? { Authorization: "Bearer tok1-secret" } : { "x-keep": "1" }; } });
   const effective = resolveEffectiveMcpConfiguration({
     enabled: true,
     servers: { custom: entry as never },
@@ -438,7 +438,7 @@ it("shared-function DAG fingerprinting is budget-bounded on the snapshot hot pat
 it("F-3(rev): boxed String Authorization value carrying the token is scrubbed", () => {
   const effective = resolveEffectiveMcpConfiguration({
     enabled: true,
-    servers: { custom: { type: "http", url: "http://127.0.0.1:9999/custom", headers: { Authorization: new String("Bearer [REDACTED]"), "x-keep": "1" } } as never },
+    servers: { custom: { type: "http", url: "http://127.0.0.1:9999/custom", headers: { Authorization: new String("Bearer tok1-secret"), "x-keep": "1" } } as never },
     substrateToken: "tok1-secret",
     substrateEnv: { SUBSTRATE_TOKEN: "tok1-secret" },
   });

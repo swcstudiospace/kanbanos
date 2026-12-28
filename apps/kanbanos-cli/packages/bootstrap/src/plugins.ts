@@ -422,9 +422,22 @@ export async function getKanbanOSPluginsOverview(
   // 同时按 id 收集目录条目的商店信息，供已安装插件 join（详情/图标条/管理视图共用）。
   const listingByPluginId = new Map<string, PluginStoreListing>();
   const extensionSummaryByPluginId = new Map<string, PluginExtensionSummary>();
-  const availablePlugins = catalogs.flatMap((catalog) =>
+  // 根因：官方市场去掉 CDN 来源后不再登记 known record，随应用 seed 的内置目录随之无人读取，
+  // 商店、@ 引用目录与插件推荐里的内置插件整批消失。没有登记时直接投影本地 seed 目录；
+  // 它没有可刷新的来源，所以只提供条目，不生成市场摘要。
+  const localOfficialEntries = effectiveMarketplaces.some(
+    ({ record }) => record.id === KANBANOS_OFFICIAL_PLUGIN_MARKETPLACE,
+  )
+    ? []
+    : (loadMarketplaceManifestSync(pluginStorageRoot, KANBANOS_OFFICIAL_PLUGIN_MARKETPLACE)
+        ?.plugins ?? []);
+  const listedCatalogs = [
+    { marketplaceId: KANBANOS_OFFICIAL_PLUGIN_MARKETPLACE, entries: localOfficialEntries },
+    ...catalogs.map(({ summary, entries }) => ({ marketplaceId: summary.id, entries })),
+  ];
+  const availablePlugins = listedCatalogs.flatMap((catalog) =>
     catalog.entries.map((entry) => {
-      const data = toAvailablePluginData(entry, catalog.summary.id, installedIds);
+      const data = toAvailablePluginData(entry, catalog.marketplaceId, installedIds);
       latestPinByPluginId.set(data.id, {
         ...(entry.version ? { version: entry.version } : {}),
         ...(readPluginSourceIdentityPin(entry.source)

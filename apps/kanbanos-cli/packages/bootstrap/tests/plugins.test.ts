@@ -747,7 +747,7 @@ describe("KanbanOS plugins", () => {
     }
   });
 
-  it("includes the merged KanbanOS official marketplace and Claude marketplace for empty storage", async () => {
+  it("lists bundled official plugins and registers only the Claude marketplace for empty storage", async () => {
     const root = await mkdtemp(join(tmpdir(), "kanbanos-bootstrap-default-marketplace-"));
 
     try {
@@ -759,41 +759,29 @@ describe("KanbanOS plugins", () => {
         workingDirectory: root,
       });
 
-      expect(overview.marketplaces).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            id: "kanbanos-plugins-official",
-            isOfficial: true,
-            name: "kanbanos-plugins-official",
-            pluginCount: 16,
-            source: {
-              source: "url",
-              url: "https://cdn-zcode.z.ai/zcode/official-plugin/marketplace.json",
-            },
-          }),
-          expect.objectContaining({
-            id: "claude-plugins-official",
-            isOfficial: true,
-            name: "claude-plugins-official",
-            pluginCount: 0,
-            source: {
-              repo: "anthropics/claude-plugins-official",
-              source: "github",
-            },
-          }),
-        ]),
-      );
+      // 官方市场不再带 CDN 来源：默认只登记 Claude 市场，内置插件仍从本地 seed 目录列出。
+      expect(overview.marketplaces).toEqual([
+        expect.objectContaining({
+          id: "claude-plugins-official",
+          isOfficial: true,
+          name: "claude-plugins-official",
+          pluginCount: 0,
+          source: {
+            repo: "anthropics/claude-plugins-official",
+            source: "github",
+          },
+        }),
+      ]);
+      expect(
+        overview.availablePlugins.filter(
+          (plugin) =>
+            plugin.marketplace === "kanbanos-plugins-official" && plugin.name !== "node-repl-host",
+        ),
+      ).toHaveLength(16);
       expect(
         JSON.parse(await readFile(join(pluginStorageRoot, "known_marketplaces.json"), "utf8")),
       ).toMatchObject({
-        marketplaces: [
-          expect.objectContaining({
-            id: "kanbanos-plugins-official",
-          }),
-          expect.objectContaining({
-            id: "claude-plugins-official",
-          }),
-        ],
+        marketplaces: [expect.objectContaining({ id: "claude-plugins-official" })],
       });
     } finally {
       await rm(root, { force: true, recursive: true });
@@ -2708,15 +2696,16 @@ describe("KanbanOS plugins", () => {
         workingDirectory: root,
       });
 
+      // 保留 id 的 User 声明不生成市场，内置插件目录不受影响。
       expect(
         overview.marketplaces.find((marketplace) => marketplace.id === "kanbanos-plugins-official"),
-      ).toMatchObject({
-        pluginCount: 16,
-        source: {
-          source: "url",
-          url: "https://cdn-zcode.z.ai/zcode/official-plugin/marketplace.json",
-        },
-      });
+      ).toBeUndefined();
+      expect(
+        overview.availablePlugins.filter(
+          (plugin) =>
+            plugin.marketplace === "kanbanos-plugins-official" && plugin.name !== "node-repl-host",
+        ),
+      ).toHaveLength(16);
       expect(overview.diagnostics).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
