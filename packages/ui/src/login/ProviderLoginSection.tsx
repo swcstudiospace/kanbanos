@@ -143,6 +143,12 @@ export function ProviderLoginSection({
   const visible = filterLoginProviders(catalog.providers, normalizedQuery, locale);
   const selected = catalog.providers.find((entry) => entry.id === selectedId);
 
+  // 修复根因：标记不清除时，按钮被搜索过滤后重新出现会再次抢走搜索框焦点。
+  // ref 在 effect 之前执行，返回时的焦点落点不受影响。
+  useEffect(() => {
+    if (returnedFromId !== null) setReturnedFromId(null);
+  }, [returnedFromId]);
+
   if (selected !== undefined) {
     return (
       <ProviderLoginForm

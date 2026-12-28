@@ -35,7 +35,14 @@ export function useRecordProviderSetupStatus(): () => Promise<void> {
 }
 
 /** 首启跳过或未完成的 provider 步骤，在没有可用 provider 时从这里续接。 */
-export function ProviderResumeBanner({ onResume }: { onResume: () => void }) {
+export function ProviderResumeBanner({
+  onResume,
+  recordRevision,
+}: {
+  onResume: () => void;
+  /** 每次步骤状态写入完成后递增，让横幅重新读取记录。 */
+  recordRevision: number;
+}) {
   const { intl } = useKanbanOSIntl();
   const onboardingRecord = useOnboardingRecordService();
   const { modelSelectionService } = useServices();
@@ -59,7 +66,8 @@ export function ProviderResumeBanner({ onResume }: { onResume: () => void }) {
     return () => {
       disposed = true;
     };
-  }, [needsProvider, onboardingRecord]);
+    // 修复根因：保存后的记录写入晚于可用性变化，只在 needsProvider 变化时读取会停在旧的 completed。
+  }, [needsProvider, onboardingRecord, recordRevision]);
 
   if (!needsProvider || status === null || status === "completed") return null;
 

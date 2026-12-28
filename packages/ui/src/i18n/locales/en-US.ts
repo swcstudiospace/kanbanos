@@ -2124,6 +2124,8 @@ const enUS: Record<string, string> = {
   "login.providers.waiting": "Waiting for sign-in to finish…",
   "login.providers.completeTitle": "Signed in.",
   "login.providers.done": "Done",
+  "login.providers.noProviderAdded":
+    "Signed in to {provider}, but no model provider was added. Choose another provider or add an API key.",
   "login.providers.failed": "Sign-in failed: {error}",
   "login.providers.expired": "The sign-in code expired. Try again.",
   "login.providers.denied": "Sign-in was denied.",

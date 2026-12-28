@@ -5,7 +5,11 @@ import {
   normalizeLocalBaseUrl as normalizeSharedLocalBaseUrl,
   resolveProviderTemplateName,
 } from "@kanbanos/provider";
-import { OFFICIAL_PROVIDER_TEMPLATE_IDS, toZhOrEnLocale } from "@kanbanos/shared";
+import {
+  type KanbanOSProviderLoginCatalogProvider,
+  OFFICIAL_PROVIDER_TEMPLATE_IDS,
+  toZhOrEnLocale,
+} from "@kanbanos/shared";
 import { ArrowLeftIcon, LoaderCircle, PlusIcon, SearchIcon, TriangleAlertIcon } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { Alert, AlertDescription } from "@/components/ui/alert.js";
@@ -15,6 +19,7 @@ import { usePlatform } from "@/hooks/usePlatform.js";
 import { useProviderSettingsView } from "@/hooks/useProviderSettingsView.js";
 import { useServices } from "@/hooks/useServices.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
+import { resolveProviderAvailabilityState } from "@/lib/modelProviderAvailability.js";
 import { logger } from "@/logger.js";
 import { buildLoginApiKeyDefaultModelPreferenceFromSelection } from "@/login/LoginApiKeyForm.helpers.js";
 import {
@@ -50,13 +55,11 @@ interface ProviderOnboardingFormProps {
 const LOCAL_PROVIDER_TEMPLATE_ID = "local";
 /** 自定义 OpenAI 兼容端点的步骤 id（不是模板 id）。 */
 const CUSTOM_STEP_ID = "custom-openai-compatible";
-/** 推荐组里的主要登录供应商（仅展示目录中受支持者）。 */
-const MAIN_LOGIN_PROVIDER_IDS: readonly string[] = [
-  "openai-codex",
-  "github-copilot",
-  "xai-oauth",
-  "kimi-code",
-];
+/**
+ * 推荐组里的主要登录供应商（仅展示目录中受支持者）。
+ * 修复根因：github-copilot 没有 Built-in 模板，登录后不会创建任何供应商，补上模板前不进推荐组。
+ */
+const MAIN_LOGIN_PROVIDER_IDS: readonly string[] = ["openai-codex", "xai-oauth", "kimi-code"];
 const LOCAL_FORM_ENTER_DURATION_SECONDS = 0.18;
 const LOCAL_FORM_ENTER_EASING = [0.23, 1, 0.32, 1] as const;
 
@@ -119,6 +122,8 @@ export function ProviderOnboardingForm({
   const localFormMotion = resolveLocalFormMotion(useReducedMotion() === true);
   const [custom, setCustom] = useState(EMPTY_CUSTOM_PROVIDER);
   const [selectedLoginId, setSelectedLoginId] = useState<string | null>(null);
+  /** 最近一次登录成功却没有得到可用供应商时的供应商名称；用于在列表里说明原因。 */
+  const [unusableLoginName, setUnusableLoginName] = useState<string | null>(null);
   const loginCatalog = useProviderLoginCatalog();
   const [progress, setProgress] = useState<"idle" | "validating" | "saving">("idle");
   const busy = progress !== "idle";
@@ -205,12 +210,24 @@ export function ProviderOnboardingForm({
   };
 
   // 根因修复：登录表单以前没接完成回调，首启登录成功后既不记录步骤状态也不离开本步。
-  const finishLogin = async () => {
+  const finishLogin = async (login: KanbanOSProviderLoginCatalogProvider) => {
+    let addedNoProvider = false;
     try {
       // 登录由 CLI 落盘，先刷新本进程的供应商视图，否则可用性仍是旧值。
       await providerSettingsService.refresh("provider-login");
+      addedNoProvider = !resolveProviderAvailabilityState({
+        modelSelectionView: await modelSelectionService.getView(),
+      }).hasUsableProvider;
     } catch (cause) {
+      // 读不到视图时无法断定“没有新增供应商”，按原流程结束本步。
       logger.warn("[provider-onboarding] 登录后刷新供应商失败", { error: String(cause) });
+    }
+    // 修复根因：没有模板的登录不会创建供应商，以前仍关闭本步，用户进入应用后没有可用模型也没有说明。
+    if (addedNoProvider) {
+      await recordProviderSetupStatus();
+      setUnusableLoginName(login.name);
+      setSelectedLoginId((current) => (current === login.id ? null : current));
+      return;
     }
     await finishSave(null);
   };
@@ -412,7 +429,7 @@ export function ProviderOnboardingForm({
       <ProviderLoginForm
         provider={selectedLogin}
         onBack={() => setSelectedLoginId(null)}
-        onComplete={finishLogin}
+        onComplete={() => finishLogin(selectedLogin)}
       />
     );
   }
@@ -597,7 +614,13 @@ export function ProviderOnboardingForm({
     listedLogins.length === 0 &&
     loginCatalog.status !== "loading";
 
+  const openLogin = (providerId: string) => {
+    setUnusableLoginName(null);
+    setSelectedLoginId(providerId);
+  };
+
   const openTemplate = (templateId: string, templateBaseUrl: string) => {
+    setUnusableLoginName(null);
     clickHandledSelectionRef.current = templateId;
     setSelectedTemplateId(templateId);
     // F-9: clear any key typed for the previously selected provider.
@@ -669,6 +692,16 @@ export function ProviderOnboardingForm({
           data-testid="provider-onboarding-search"
         />
       </div>
+      {/* 放在搜索框之后：两者同时挂载时焦点落在提示上。 */}
+      {unusableLoginName === null ? null : (
+        <ProviderCredentialAlert
+          testId="provider-onboarding-login-no-provider"
+          message={intl.formatMessage(
+            { id: "login.providers.noProviderAdded" },
+            { provider: unusableLoginName },
+          )}
+        />
+      )}
       {searching ? null : (
         <section className="flex flex-col gap-1.5" data-testid="provider-onboarding-curated">
           <h3 className="text-ui-sm font-medium text-foreground-subtle">
@@ -676,7 +709,7 @@ export function ProviderOnboardingForm({
           </h3>
           <ul className="flex flex-col gap-1.5" role="list">
             {curatedTemplates.map(renderTemplate)}
-            <ProviderLoginButtons providers={curatedLogins} onSelect={setSelectedLoginId} />
+            <ProviderLoginButtons providers={curatedLogins} onSelect={openLogin} />
           </ul>
         </section>
       )}
@@ -721,7 +754,7 @@ export function ProviderOnboardingForm({
             {intl.formatMessage({ id: "login.providers.title" })}
           </h3>
           <ul className="flex max-h-56 flex-col gap-1.5 overflow-y-auto" role="list">
-            <ProviderLoginButtons providers={listedLogins} onSelect={setSelectedLoginId} />
+            <ProviderLoginButtons providers={listedLogins} onSelect={openLogin} />
           </ul>
         </div>
       ) : null}

@@ -1937,6 +1937,8 @@ const zhCN: Record<string, string> = {
   "login.providers.waiting": "等待登录完成…",
   "login.providers.completeTitle": "已登录。",
   "login.providers.done": "完成",
+  "login.providers.noProviderAdded":
+    "已登录 {provider}，但没有添加任何模型供应商。请选择其他供应商或添加 API Key。",
   "login.providers.failed": "登录失败：{error}",
   "login.providers.expired": "登录码已过期，请重试。",
   "login.providers.denied": "登录被拒绝。",

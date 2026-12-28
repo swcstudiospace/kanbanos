@@ -257,6 +257,7 @@ export function ModelProviderSection({
   const confirmDialog = useConfirmDialog();
   const platform = usePlatform();
   const recordProviderSetupStatus = useRecordProviderSetupStatus();
+  const [providerRecordRevision, setProviderRecordRevision] = useState(0);
   const { modelSelectionService, oauthService } = useServices();
   const {
     modelProviders,
@@ -751,7 +752,10 @@ export function ModelProviderSection({
         // 配置不可执行不是用户退出账号；保存不得顺带清空账号域，否则套餐再选也无法就绪。
         await saveProvider(config);
         // 设置页保存是 provider 步骤的重入路径：按保存后的可用性记 completed / partial。
-        void recordProviderSetupStatus();
+        // 写入完成后通知续接横幅重读；不阻塞保存本身（该函数自行处理写失败）。
+        void recordProviderSetupStatus().then(() =>
+          setProviderRecordRevision((revision) => revision + 1),
+        );
         if (shouldRefreshCodingPlanEntitlementsAfterSave(previousProvider, config)) {
           refreshCodingPlanEntitlements();
         }
@@ -1179,7 +1183,10 @@ export function ModelProviderSection({
         </p>
       ) : null}
       {templatePickerOpen ? null : (
-        <ProviderResumeBanner onResume={() => setTemplatePickerOpen(true)} />
+        <ProviderResumeBanner
+          onResume={() => setTemplatePickerOpen(true)}
+          recordRevision={providerRecordRevision}
+        />
       )}
       {templatePickerOpen ? (
         <ProviderTemplatePicker
