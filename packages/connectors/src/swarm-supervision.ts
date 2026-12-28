@@ -27,6 +27,8 @@ export type SwarmSupervisorPort = Pick<PhoenixSupervisor, "start" | "drain" | "s
 export interface SwarmSupervisionOptions {
   /** 向上查找 connectors 根的起点（绝不用工作目录）。 */
   readonly moduleDir: string;
+  /** 打包态传 `resources` 目录：查找绝不越过安装目录。 */
+  readonly moduleCeiling?: string;
   /** 运行时环境（含登录 shell 的 PATH）；探测与 Phoenix 子进程共用。 */
   readonly env: NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
   readonly warn: (message: string, error: unknown) => void;
@@ -67,6 +69,7 @@ export function createSwarmSupervision(options: SwarmSupervisionOptions): SwarmS
     const { root } = await resolveConnectorsRoot({
       env,
       moduleDir: options.moduleDir,
+      ceiling: options.moduleCeiling,
       pathExists: defaultAdapterDeps.exists,
     });
     if (root === undefined) return undefined;

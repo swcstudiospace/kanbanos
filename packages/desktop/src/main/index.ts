@@ -802,6 +802,8 @@ function takeRuntimeProcessEnvPreparation(): RuntimeProcessEnvPreparation {
 // 设置页与开关打到的往往不是持有单例锁的那一个。首个 Window Host 下发偏好前不启动。
 const swarmSupervision = createSwarmSupervision({
   moduleDir: import.meta.dirname,
+  // 打包产物不带 connectors/：越过安装目录查找会执行别人种下的 Phoenix 二进制。
+  moduleCeiling: app.isPackaged ? process.resourcesPath : undefined,
   // 打包后的 GUI 进程缺登录 shell 的 PATH，探测运行时与 Phoenix 子进程都用补齐后的环境。
   env: (initialRuntimeProcessEnvPreparation?.patchPromise ?? Promise.resolve({})).then((patch) => ({
     ...hostProcessLocalEnv,
@@ -2039,6 +2041,7 @@ async function executeDesktopCommandForApp(
       app.relaunch();
       app.quit();
     },
+    beforeCrashRestart: () => swarmSupervision.dispose(),
     beforeClearAllData: () => {
       if (activeDataBaseDirMigration || quitConfirmationOpen || forceQuitRef.current) {
         throw new Error("Cannot clear data during data directory migration or shutdown");
@@ -2528,6 +2531,7 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
       locale: currentApplicationLocale,
       isQuitting: () =>
         forceQuitRef.current || hasPreparedAppQuit || appQuitPreparationInFlight !== null,
+      beforeRestart: () => swarmSupervision.dispose(),
       logger,
     });
   });

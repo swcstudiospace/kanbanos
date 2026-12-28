@@ -44,9 +44,12 @@ function describeSwarmHealth(intl: Intl, health: KanbanOSSwarmHealth): string {
   if (health.port !== undefined) {
     parts.push(intl.formatMessage({ id: "settings.toolkit.swarm.port" }, { port: health.port }));
   }
-  parts.push(
-    intl.formatMessage({ id: "settings.toolkit.swarm.agents" }, { count: health.roster.length }),
-  );
+  // 没有监管端口的装配（web server、远端）与找不到检出时名册为空，显示「0 个代理」是错的。
+  if (health.roster.length > 0 || health.quarantined.length > 0) {
+    parts.push(
+      intl.formatMessage({ id: "settings.toolkit.swarm.agents" }, { count: health.roster.length }),
+    );
+  }
   if (health.quarantined.length > 0) {
     parts.push(
       intl.formatMessage(

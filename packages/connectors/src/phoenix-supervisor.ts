@@ -14,7 +14,7 @@
  * predicate module (imports nothing; shared never imports connectors, so no cycle); the host
  * validates the health shape against the shared wire schema before it reaches the renderer.
  */
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Agent, request as httpRequest } from "node:http";
@@ -418,6 +418,45 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     env[key] = value;
   }
   return env;
+}
+
+/** 进程状态与启动时间；读不到返回 null。非 Linux 走子进程且必须异步，Electron Main 的事件循环不能被 PowerShell 卡住。 */
+async function readProcessStat(pid: number): Promise<{ state: string; startTime: string } | null> {
+  try {
+    if (process.platform === "linux") {
+      const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const close = raw.lastIndexOf(")");
+      if (close < 0) return null;
+      const rest = raw.slice(close + 2).split(" ");
+      return { state: rest[0] ?? "", startTime: rest[19] ?? "" };
+    }
+    if (process.platform === "win32") {
+      const text = await readCommandOutput(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString("o") }`],
+        2_000,
+      );
+      if (text === null || text === "") return null;
+      return { state: "R", startTime: text.split(/\r?\n/)[0]?.trim() ?? "" };
+    }
+    const text = await readCommandOutput("ps", ["-o", "stat=,lstart=", "-p", String(pid)], 500);
+    const state = text?.split(/\s+/)[0] ?? "";
+    if (text === null || state === "") return null;
+    // F-5: keep the raw lstart string — Date.parse+floor collapsed distinct
+    // spellings to the same second and widened same-second pid-reuse collisions.
+    return { state, startTime: text.slice(state.length).trim().replace(/\s+/g, " ") };
+  } catch {
+    return null;
+  }
+}
+
+/** 非零退出、超时或启动失败返回 null。 */
+function readCommandOutput(command: string, args: string[], timeoutMs: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: "utf8", timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
+      resolve(error === null ? stdout.trim() : null);
+    });
+  });
 }
 
 export class PhoenixSupervisor {
@@ -1048,58 +1087,20 @@ export class PhoenixSupervisor {
     const agent = new Agent({ keepAlive: true, maxSockets: 1 });
     // F-5: pin spawned-child identity ONCE for the whole readiness sequence
     // (not recaptured per poll iteration, which reset pid-reuse pinning), and
-    // liveness re-reads /proc synchronously (no spawn); on other platforms
-    // pidAlive re-runs ps/powershell on every check to re-verify start time
-    // and zombie state (F-4) — kill(pid,0) alone passes zombies/reused pids.
-    // Fail closed until the non-Linux pin is captured.
-    let procCache: { pid: number; at: number; val: { state: string; startTime: string } | null } | null = null;
-    const procStatUncached = (pid: number): { state: string; startTime: string } | null => { // F-6: 250ms TTL — sync ps/powershell per check stalls the readiness loop past its deadline; the fresh-dial send still gates on proof+pid headers + direct-child handle liveness
-      // F-4: never serve the 250ms cache — a pid reused within the window after the genuine child exits would return the dead child's cached startTime and pass pidAlive's equality check for the reuser. Every pin capture / liveness check computes fresh; the cache is write-only bookkeeping.
-      const compute = (): { state: string; startTime: string } | null => {
-      try {
-        if (process.platform === "linux") {
-          const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
-          const close = raw.lastIndexOf(")");
-          if (close < 0) return null;
-          const rest = raw.slice(close + 2).split(" ");
-          return { state: rest[0] ?? "", startTime: rest[19] ?? "" };
-        }
-        if (process.platform === "win32") {
-          const out = spawnSync(
-            "powershell.exe",
-            ["-NoProfile", "-NonInteractive", "-Command", `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString("o") }`],
-            { encoding: "utf8", timeout: 2_000, windowsHide: true },
-          );
-          const text = typeof out.stdout === "string" ? out.stdout.trim() : "";
-          if (out.status !== 0 || text === "") return null;
-          return { state: "R", startTime: text.split(/\r?\n/)[0]?.trim() ?? "" };
-        }
-        const stat = spawnSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 500 });
-        const text = typeof stat.stdout === "string" ? stat.stdout.trim() : "";
-        const state = text.split(/\s+/)[0] ?? "";
-        if (stat.status !== 0 || state === "") return null;
-        const rawStart = text.slice(state.length).trim().replace(/\s+/g, " ");
-        // F-5: keep the raw lstart string — Date.parse+floor collapsed
-        // distinct spellings to the same second and widened same-second
-        // pid-reuse collisions.
-        return { state, startTime: rawStart };
-      } catch { return null; }
-      };
-      const val = compute();
-      procCache = { pid, at: Date.now(), val };
-      return val;
-    };
+    // liveness re-reads OS process state on every check (F-4) — kill(pid,0)
+    // alone passes zombies/reused pids. Fail closed until the pin is captured.
     const pinnedChildPid = expectedChild.pid;
-    let childStartTime = pinnedChildPid !== undefined ? procStatUncached(pinnedChildPid)?.startTime : undefined;
-    if (childStartTime === "") childStartTime = undefined;
+    let childStartTime = pinnedChildPid !== undefined ? (await readProcessStat(pinnedChildPid))?.startTime : undefined;
+    // 读取是异步的：期间子进程若已退出被回收，读到的可能是复用该 pid 的进程，丢弃。
+    if (childStartTime === "" || !childStillOurs()) childStartTime = undefined;
     // F-6: no cached-true on non-Linux — kill(pid,0) succeeds for zombies and
     // just-reused pids, so every check re-verifies start time + zombie state.
-    const pidAlive = (): boolean => {
+    const pidAlive = async (): Promise<boolean> => {
       const pid = expectedChild.pid;
       if (pid === undefined) return false;
       try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EPERM") return false; }
       if (process.platform === "linux") {
-        const now = procStatUncached(pid);
+        const now = await readProcessStat(pid);
         if (now === null || now.state.startsWith("Z")) return false;
         if (childStartTime) return now.startTime !== "" && now.startTime === childStartTime;
         return false; // no spawn-time pin: never lazily pin the current pid holder (may be a reuser)
@@ -1112,11 +1113,13 @@ export class PhoenixSupervisor {
       // F-4: every check re-verifies on non-Linux too — kill(pid,0) alone
       // passes zombies and just-exited/reused pids whose exit event has
       // not been processed, reopening the fresh-dial bearer-harvest race.
-      const now = procStatUncached(pid);
+      const now = await readProcessStat(pid);
       if (now === null) return false; // F-3: fail closed — a transient ps/powershell failure must not pass the fresh-dial liveness gate on the child handle alone (zombie/reused pid could harvest the bearer)
       return !now.state.startsWith("Z") && now.startTime !== "" && now.startTime === childStartTime;
     };
-    const childSendable = (): boolean => childStillOurs() && pidAlive();
+    // The handle check runs again after the await: the child can exit while the OS is queried.
+    const childSendable = async (): Promise<boolean> =>
+      childStillOurs() && (await pidAlive()) && childStillOurs();
     try {
     while (Date.now() < deadline) {
       if (isExited() || this.#stopRequested) return { kind: "exited" };
@@ -1145,17 +1148,17 @@ export class PhoenixSupervisor {
         // with an unauthenticated challenge on a fresh socket (proof+pid
         // require bearer knowledge a squatter does not have), pin the bearer
         // to that socket when it is reusable, and gate every send on
-        // synchronous OS liveness (kill(pid,0)), not cached exit state.
+        // fresh OS liveness, not cached exit state.
         // F-23: kill(pid,0) succeeds on zombies and reused pids — on Linux
         // also require /proc state != Z (zombie child not yet reaped by us)
         // and the same start-time captured for this spawned child, so a
         // squatter binding the port after the genuine child died (or pid
         // reuse) can never pass childSendable() on the fresh-dial path.
-        // F-4: synchronous OS liveness on every platform — /proc on Linux,
-        // `ps` on other POSIX, `tasklist` on Windows. kill(pid,0)+cached exit
+        // F-4: OS liveness on every platform — /proc on Linux,
+        // `ps` on other POSIX, PowerShell on Windows. kill(pid,0)+cached exit
         // flags alone pass zombies/just-exited children whose exit event
         // libuv has not processed, reopening the fresh-dial harvest race.
-        // F-5: procStatUncached/childStartTime/pidAlive/childSendable are pinned once above, outside the poll loop.
+        // F-5: childStartTime/pidAlive/childSendable are pinned once above, outside the poll loop.
         const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent, undefined, undefined, probeAbort.signal); // F-1: cancelled on child exit/stop
         const reusePinned = unauthenticated.socket !== undefined && !unauthenticated.socket.destroyed && !this.#forbidsReuse(unauthenticated.headers);
         if (unauthenticated.status === 401 && header !== null && token !== null && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
@@ -1171,13 +1174,13 @@ export class PhoenixSupervisor {
             if (
               freshUnauthenticated.status === 401 &&
               this.#isBoundResponder(freshUnauthenticated.headers, freshNonce, token, expectedChild) &&
-              childSendable()
+              (await childSendable())
             ) {
               const freshReusable = freshUnauthenticated.socket !== undefined && !freshUnauthenticated.socket.destroyed && !this.#forbidsReuse(freshUnauthenticated.headers);
               // F-6/F-7: send on the pinned fresh socket when reusable; when
               // the fresh response forbids reuse (Connection: close after
               // every response), send the authenticated probe on a fresh
-              // dial gated by the fresh proof+pid above and synchronous
+              // dial gated by the fresh proof+pid above and
               // childSendable() at send time (beforeSend) — skipping it
               // would never become ready against a close-mode Phoenix.
               // F-6: close-mode Phoenix (Connection: close on every response)
@@ -1244,7 +1247,7 @@ export class PhoenixSupervisor {
     extraHeaders: Record<string, string> = {},
     agent?: Agent,
     expectedSocket?: Socket,
-    beforeSend?: () => boolean,
+    beforeSend?: () => Promise<boolean>,
     signal?: AbortSignal, // F-1: abort on child exit / stop so a hanging squatter cannot hold the probe to the ready deadline
   ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; socket: Socket | undefined }> {
     return new Promise((resolve, reject) => {
@@ -1304,7 +1307,7 @@ export class PhoenixSupervisor {
       // F-4: end the request only once the assigned socket is proven identical
       // to the pinned one, so no Authorization header leaves this process on a
       // swapped socket.
-      const send = () => {
+      const send = async () => {
         if (socket === undefined) socket = request.socket as Socket | undefined; // F-4: re-read pre-assigned socket if 'socket' event already fired
         if (sent || settled) return;
         // F-68: re-validate at send time — a timeout/destroy racing socket
@@ -1335,14 +1338,19 @@ export class PhoenixSupervisor {
         }
         // F-7: on a fresh dial (unauthenticated response forbade reuse) the
         // socket cannot be pinned to the proven one; recheck child liveness
-        // synchronously at send time so the bearer is never written once the
-        // spawned child has exited.
-        if (beforeSend !== undefined && !beforeSend()) {
-          fail(new Error("phoenix readiness probe socket changed"));
-          request.destroy();
-          return;
+        // at send time so the bearer is never written once the spawned child
+        // has exited.
+        if (beforeSend !== undefined) {
+          const alive = await beforeSend().catch(() => false);
+          // 检查期间请求可能已超时/取消，连接也可能已断开。
+          if (settled || request.destroyed) return;
+          if (!alive || socket.destroyed) {
+            fail(new Error("phoenix readiness probe socket changed"));
+            request.destroy();
+            return;
+          }
         }
-        // F-2: bearer enters the request only here — synchronously after the
+        // F-2: bearer enters the request only here — after the
         // pinned-socket identity check, on the socket that returned the proof.
         for (const [k, v] of Object.entries(extraHeaders)) request.setHeader(k, v);
         if (authorization !== null) request.setHeader("authorization", authorization);
@@ -1360,11 +1368,11 @@ export class PhoenixSupervisor {
         if (socket.connecting) {
           if (!connectWaitArmed) {
             connectWaitArmed = true;
-            socket.once("connect", () => send());
+            socket.once("connect", () => void send().catch(fail));
           }
           return;
         }
-        send();
+        void send().catch(fail);
       };
       request.on("socket", (assigned: Socket) => {
         socket = assigned;
