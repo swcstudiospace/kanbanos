@@ -453,9 +453,11 @@ async function readProcessStat(pid: number): Promise<{ state: string; startTime:
 /** 非零退出、超时或启动失败返回 null。 */
 function readCommandOutput(command: string, args: string[], timeoutMs: number): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(command, args, { encoding: "utf8", timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
+    const child = execFile(command, args, { encoding: "utf8", timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
       resolve(error === null ? stdout.trim() : null);
     });
+    // Windows 的 PowerShell 可能一直等 stdin EOF 才退出，导致探测超时返回 null。
+    child.stdin?.end();
   });
 }
 
