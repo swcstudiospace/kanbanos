@@ -11,6 +11,7 @@ const MAX_PAGE_SIZE = 100;
 
 export interface SessionSubagentsViewState {
   revision: number;
+  running: KanbanOSSessionSubagentsResult["running"];
   ended: KanbanOSSessionSubagentsResult["ended"];
   error: string | null;
   loading: boolean;
@@ -19,6 +20,7 @@ export interface SessionSubagentsViewState {
 function emptyState(): SessionSubagentsViewState {
   return {
     revision: 0,
+    running: [],
     ended: { total: 0, items: [] },
     error: null,
     loading: false,
@@ -56,6 +58,10 @@ export function useSessionSubagents(options: {
   const [state, setState] = useState<SessionSubagentsViewState>(emptyState);
   const requestVersionRef = useRef(0);
   const requestInFlightRef = useRef(false);
+  // 在途期间到达的刷新不能丢：结束后补跑一次，否则卡片会停在旧的子代理列表
+  // （StrictMode 的 effect 重放同理：首个响应按版本作废，只能靠补跑拿到数据）。
+  const refreshQueuedRef = useRef(false);
+  const refreshRef = useRef<() => Promise<void>>(async () => {});
   const loadedEndedCountRef = useRef(PAGE_SIZE);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -95,7 +101,10 @@ export function useSessionSubagents(options: {
       setState(emptyState());
       return;
     }
-    if (requestInFlightRef.current) return;
+    if (requestInFlightRef.current) {
+      refreshQueuedRef.current = true;
+      return;
+    }
     requestInFlightRef.current = true;
     const requestVersion = ++requestVersionRef.current;
     setState((current) => ({ ...current, loading: current.revision === 0, error: null }));
@@ -103,6 +112,8 @@ export function useSessionSubagents(options: {
       const requestedCount = Math.max(PAGE_SIZE, loadedEndedCountRef.current);
       let response = await requestPage(Math.min(requestedCount, MAX_PAGE_SIZE));
       const previous = stateRef.current;
+      // running 只取首页响应；后续分页只补 ended。
+      const running = response.running;
       // 新完成项会插入 ended 顶部。多取同样数量的旧项，避免刷新时把用户已经
       // 加载到目录底部的项目挤出当前内存页；浏览器滚动锚点可继续保持可见行。
       const targetCount = resolveEndedSubagentRefreshTargetCount({
@@ -123,6 +134,7 @@ export function useSessionSubagents(options: {
       loadedEndedCountRef.current = Math.max(PAGE_SIZE, items.length);
       setState({
         revision: response.revision,
+        running,
         ended: {
           total: response.ended.total,
           items,
@@ -142,6 +154,10 @@ export function useSessionSubagents(options: {
       setState((current) => ({ ...current, error: message, loading: false }));
     } finally {
       requestInFlightRef.current = false;
+      if (refreshQueuedRef.current) {
+        refreshQueuedRef.current = false;
+        void refreshRef.current();
+      }
     }
   }, [
     enabled,
@@ -151,6 +167,8 @@ export function useSessionSubagents(options: {
     options.workspacePath,
     requestPage,
   ]);
+
+  refreshRef.current = refresh;
 
   const loadMore = useCallback(async () => {
     const current = stateRef.current;
@@ -167,6 +185,7 @@ export function useSessionSubagents(options: {
       loadedEndedCountRef.current = Math.max(PAGE_SIZE, items.length);
       setState({
         revision: response.revision,
+        running: response.running,
         ended: {
           total: response.ended.total,
           items,
@@ -184,6 +203,10 @@ export function useSessionSubagents(options: {
       }));
     } finally {
       requestInFlightRef.current = false;
+      if (refreshQueuedRef.current) {
+        refreshQueuedRef.current = false;
+        void refreshRef.current();
+      }
     }
   }, [enabled, requestPage]);
 

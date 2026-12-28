@@ -11,7 +11,7 @@ import { useRemoteWorkspaceSessionStore } from "@/store/remoteWorkspaceSessionSt
 import { getTaskListRowActivity } from "@/v4/taskListRowActivity.js";
 import type { BoardColumnId } from "@kanbanos/shared";
 import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
-import { TaskWindow } from "@/board/TaskWindow.js";
+import { CardSubagents, TaskWindow } from "@/board/TaskWindow.js";
 import { linearColumnStateScopeKey } from "@/board/linearColumnStatePreference.js";
 
 /** 陈旧标记随时间推进：一分钟一次足够，卡片本身只在任务变化时重渲染。 */
@@ -74,7 +74,8 @@ export const BoardMainView = memo(function BoardMainView({
     () => buildBoardView(tasks, nowMs, disconnectedIds),
     [tasks, nowMs, disconnectedIds],
   );
-  // 「哪些会话在做这个任务」：forkedFromTaskId 指向本任务的分支/子会话数（含子代理会话）。
+  // 「哪些会话在做这个任务」：forkedFromTaskId 指向本任务的分支会话数。
+  // 子代理会话不在任务索引里（辅助会话），由 CardSubagents 单独读取。
   const childCountByParent = useMemo(() => {
     const counts = new Map<string, number>();
     for (const task of tasks) {
@@ -449,6 +450,7 @@ export const BoardMainView = memo(function BoardMainView({
                               )}
                             </span>
                           ) : null}
+                          <CardSubagents task={task} />
                           <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                             <time dateTime={new Date(task.updatedAt).toISOString()}>
                               {new Date(task.updatedAt).toLocaleString(locale, {

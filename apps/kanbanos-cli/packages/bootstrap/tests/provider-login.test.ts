@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -836,6 +837,99 @@ describe("generated rule redirect URIs", () => {
     await port.cancel({ loginId: started.loginId });
     expect(redirect.hostname).toBe("localhost");
     expect(redirect.pathname).toBe("/callback");
+  });
+});
+
+describe("openrouter sign-in", () => {
+  it("runs begin, loopback callback, key exchange and materialises the provider", async () => {
+    const generated = providerLoginRulesFileSchema.parse(
+      JSON.parse(
+        readFileSync(
+          new URL(
+            "../../../../../config/provider/omp-provider-login.generated.json",
+            import.meta.url,
+          ),
+          "utf8",
+        ),
+      ),
+    );
+    const exchanges: { url: string; body: unknown }[] = [];
+    const stored: Record<string, string | null> = {};
+    const created: { templateId?: string; initialConfig?: ProviderConfig }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          ["openrouter", { templateId: "openrouter", config: {} }],
+        ]),
+        personalProviders: new Map(),
+      }),
+      createPersonalProvider: async (input: {
+        templateId?: string;
+        initialConfig?: ProviderConfig;
+      }) => {
+        created.push(input);
+        return { providerId: "openrouter-personal" };
+      },
+    };
+    const port = createProviderLoginPort({
+      rules: generated,
+      fetchFn: async (url, init) => {
+        exchanges.push({ url, body: JSON.parse(String(init?.body)) });
+        return new Response(JSON.stringify({ key: "sk-or-v1-test" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+      onCredential: createSharedCredentialSink({
+        updateMany: async (entries) => {
+          Object.assign(stored, entries);
+        },
+      }),
+      materialize: async (entry, apiKey) => {
+        await materializeLoginProvider(configService as never, {
+          providerId: entry.id,
+          providerName: entry.name,
+          accessToken: apiKey,
+          templateIds: entry.templateIds,
+        });
+      },
+    });
+    const started = await port.begin({ providerId: "openrouter", authKind: "oauth-code" });
+    const authorize = new URL(started.verificationUri);
+    expect(authorize.origin + authorize.pathname).toBe("https://openrouter.ai/auth");
+    expect([...authorize.searchParams.keys()].sort()).toEqual([
+      "callback_url",
+      "code_challenge",
+      "code_challenge_method",
+      "state",
+    ]);
+    const callback = new URL(authorize.searchParams.get("callback_url")!);
+    expect(callback.hostname).toBe("localhost");
+    // 接收器只绑定 127.0.0.1；直接连它，避免 localhost 解析到 ::1。
+    callback.hostname = "127.0.0.1";
+    callback.searchParams.set("code", "or-code");
+    callback.searchParams.set("state", authorize.searchParams.get("state")!);
+    expect((await fetch(callback)).status).toBe(200);
+    await expect
+      .poll(async () => (await port.poll({ loginId: started.loginId })).status)
+      .toBe("complete");
+
+    expect(exchanges).toHaveLength(1);
+    expect(exchanges[0]?.url).toBe("https://openrouter.ai/api/v1/auth/keys");
+    const body = exchanges[0]?.body as Record<string, string>;
+    expect(body).toEqual({
+      code: "or-code",
+      code_verifier: expect.any(String),
+      code_challenge_method: "S256",
+    });
+    expect(createHash("sha256").update(body.code_verifier!).digest("base64url")).toBe(
+      authorize.searchParams.get("code_challenge"),
+    );
+    expect(stored["provider:openrouter:access_token"]).toBe("sk-or-v1-test");
+    expect(stored["provider:openrouter:refresh_token"]).toBeNull();
+    expect(created).toHaveLength(1);
+    expect(created[0]?.templateId).toBe("openrouter");
+    expect(created[0]?.initialConfig?.access).toMatchObject({ apiKey: "sk-or-v1-test" });
   });
 });
 

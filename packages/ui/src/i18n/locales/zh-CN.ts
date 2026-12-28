@@ -2979,6 +2979,8 @@ const zhCN: Record<string, string> = {
   "board.empty": "此工作区还没有任务。创建任务后，它会带着实时状态出现在这里。",
   "board.card.goal": "目标：{status}",
   "board.card.children": "{count} 个子会话",
+  "board.card.subagents": "子代理会话",
+  "board.card.moreSubagents": "另有 {count} 个子代理",
   "board.window.goal": "目标",
   "board.window.goalStatus": "目标状态",
   "board.window.goalTokens": "目标 token",

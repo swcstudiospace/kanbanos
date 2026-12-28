@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
-import { buildAuthorizationUrl } from "#auth/oauth/authorize";
+import { buildAuthorizationUrl, buildCallbackUrlAuthorizationUrl } from "#auth/oauth/authorize";
 import {
   pollDeviceTokenOnce,
   requestDeviceAuthorization,
@@ -23,6 +23,7 @@ import { Secret } from "#auth/secret";
 import { mintMuseCodeKey } from "#auth/provider-login-muse";
 import { attachCodexProfile } from "#auth/provider-login-codex";
 import { exchangeDevinCode } from "#auth/provider-login-devin";
+import { exchangeOpenRouterCode } from "#auth/provider-login-openrouter";
 import {
   credentialEntryResultAsync,
   type CredentialEntrySession,
@@ -365,17 +366,23 @@ export class ProviderLoginEngine {
     }
     let verificationUri: string;
     try {
-      verificationUri = buildAuthorizationUrl({
+      const request = {
         authorizationEndpoint: effectiveFlow.authorizationEndpoint,
-        clientId: effectiveFlow.clientId,
         redirectUri: session.redirectUri,
-        scopes: effectiveFlow.scopes,
         state,
         codeChallenge: pkce.challenge,
-        ...(effectiveFlow.extraAuthorizeParams === undefined
-          ? {}
-          : { extraParams: effectiveFlow.extraAuthorizeParams }),
-      });
+      };
+      verificationUri =
+        effectiveFlow.authorizationStyle === "callback-url"
+          ? buildCallbackUrlAuthorizationUrl(request)
+          : buildAuthorizationUrl({
+              ...request,
+              clientId: effectiveFlow.clientId,
+              scopes: effectiveFlow.scopes,
+              ...(effectiveFlow.extraAuthorizeParams === undefined
+                ? {}
+                : { extraParams: effectiveFlow.extraAuthorizeParams }),
+            });
     } catch (error) {
       // A malformed rule must not strand a bound loopback receiver or a registered session.
       await this.closeLoopback(session).catch(() => undefined);
@@ -669,7 +676,15 @@ export class ProviderLoginEngine {
     }
     let credential: OAuthCredential;
     try {
-      if (session.flow.tokenRequestBody === "json-code-verifier") {
+      if (session.flow.tokenResponse === "api-key") {
+        credential = await exchangeOpenRouterCode(
+          this.deps.fetch,
+          session.flow.tokenEndpoint,
+          outcome.code,
+          session.pkce.verifier,
+          this.deps.now(),
+        );
+      } else if (session.flow.tokenRequestBody === "json-code-verifier") {
         credential = await exchangeDevinCode(
           this.deps.fetch,
           session.flow.tokenEndpoint,
@@ -717,7 +732,7 @@ export class ProviderLoginEngine {
     const result = this.finish(session, {
       status: "complete",
       credential,
-      // json-code-verifier providers (Devin) have no refresh_token grant.
+      // json-code-verifier providers (Devin, OpenRouter) have no refresh_token grant.
       ...(credential.refreshToken === undefined ||
       clientId === undefined ||
       tokenRequestBody !== undefined

@@ -3228,6 +3228,8 @@ const enUS: Record<string, string> = {
     "No tasks in this workspace yet. Create a task and it appears here with its live status.",
   "board.card.goal": "Goal: {status}",
   "board.card.children": "{count} sub-sessions",
+  "board.card.subagents": "Subagent sessions",
+  "board.card.moreSubagents": "+{count} more subagents",
   "board.window.goal": "Goal",
   "board.window.goalStatus": "Goal status",
   "board.window.goalTokens": "Goal tokens",

@@ -20,6 +20,21 @@ const PROTECTED_PARAMS: ReadonlySet<string> = new Set([
   "code_challenge_method",
 ]);
 
+/** PKCE (S256) request URL for providers that take `callback_url` instead of OAuth parameters. */
+export function buildCallbackUrlAuthorizationUrl(
+  params: Pick<
+    AuthorizationUrlParams,
+    "authorizationEndpoint" | "redirectUri" | "state" | "codeChallenge"
+  >,
+): string {
+  const url = new URL(params.authorizationEndpoint);
+  url.searchParams.set("callback_url", params.redirectUri);
+  url.searchParams.set("code_challenge", params.codeChallenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  url.searchParams.set("state", params.state);
+  return url.toString();
+}
+
 /** Authorization-code + PKCE (S256) request URL. */
 export function buildAuthorizationUrl(params: AuthorizationUrlParams): string {
   const url = new URL(params.authorizationEndpoint);
