@@ -243,7 +243,7 @@ export async function runRegression(options: RegressionOptions): Promise<Regress
             providerId: provider.providerId,
             modelId: model.modelId,
             providerConfig: provider.config,
-            providerTemplateId: provider.templateId,
+            providerTemplateId: provider.templateId ?? undefined,
             providerTrustedBaseUrl: provider.trustedBaseUrl ?? undefined,
             modelConfig: model.config,
             options: { reasoningLevel: level, maxOutputTokens },
