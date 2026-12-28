@@ -1811,8 +1811,11 @@ export function createKanbanOSTaskIndexSyncer(
     // Bugfix：每次快照同步（包括只是打开旧任务）都会走到这里，旧任务首条提示词里的链接会被
     // 补关联（含旧版本清空时删掉字段的手动链接），随后的拖动就写了这些 Issue。
     // 不能按“首次出现在 sessions-index”判断开工：CLI 只播种最近 200 个会话，打开更早的任务
-    // 看起来像新增；而开工时已在首帧里的会话又永远不算新增。因此按首条提示词的创建时间判断。
-    if (meta.linkedIssues !== undefined) return null;
+    // 看起来像新增；而开工时已在首帧里的会话又永远不算新增。因此按创建时间判断。
+    // 只看首条提示词时间不够：重试/编辑旧任务的首条消息会以当前时间重发，旧任务又被关联。
+    if (meta.linkedIssues !== undefined || snapshot.session.createdAt < syncerStartedAt) {
+      return null;
+    }
     const first = snapshot.messages.find(
       (message) =>
         message.info.role === "user" && !isKanbanOSModelOnlySyntheticUserMessage(message),
