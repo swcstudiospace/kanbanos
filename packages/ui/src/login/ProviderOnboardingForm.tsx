@@ -259,7 +259,6 @@ export function ProviderOnboardingForm({
   };
 
   const connectCustom = async (skipValidation: boolean) => {
-    if (busy) return;
     clearFeedback();
     const invalidId = findCustomProviderError(custom);
     if (invalidId) {
@@ -311,7 +310,6 @@ export function ProviderOnboardingForm({
   };
 
   const connect = async (skipValidation = false) => {
-    if (busy) return;
     if (selectedTemplateId === CUSTOM_STEP_ID) {
       await connectCustom(skipValidation);
       return;
@@ -456,7 +454,6 @@ export function ProviderOnboardingForm({
         noValidate
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy) return;
           void connect();
         }}
       >

@@ -80,7 +80,6 @@ export function LoginApiKeyForm({ onCancel, onSaved, onSkipped }: LoginApiKeyFor
   const showApiKeyLink = shouldShowLoginApiKeyLink(apiKeyValue, apiKeyUrl ?? undefined);
 
   const saveApiKeyProvider = async (skipValidation = false) => {
-    if (saving || skipping) return;
     const apiKey = apiKeyValue.trim();
     if (!apiKey) {
       setError(intl.formatMessage({ id: "login.apiKey.emptyError" }));

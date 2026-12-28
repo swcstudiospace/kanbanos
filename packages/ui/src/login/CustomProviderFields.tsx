@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { isLoopbackLocalBaseUrl, type ProviderApiType } from "@kanbanos/provider";
+import type { ProviderApiType } from "@kanbanos/provider";
 import { Input } from "@/components/ui/input.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { focusOnMount } from "@/login/ProviderCredentialAlert.js";
@@ -33,14 +33,6 @@ export function findCustomProviderError(values: CustomProviderValues): string | 
     const url = new URL(values.baseUrl.trim());
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       return "login.custom.invalidBaseUrlError";
-    }
-    // 非回环 http 会明文发送 apiKey（含校验请求）：远程端点必须 https。
-    const isLoopback =
-      url.hostname === "localhost" ||
-      url.hostname.endsWith(".localhost") ||
-      isLoopbackLocalBaseUrl(url.toString());
-    if (url.protocol === "http:" && !isLoopback) {
-      return "login.custom.insecureBaseUrlError";
     }
   } catch {
     return "login.custom.invalidBaseUrlError";

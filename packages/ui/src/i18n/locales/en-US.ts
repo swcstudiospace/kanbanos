@@ -2087,8 +2087,6 @@ const enUS: Record<string, string> = {
   "login.custom.field.modelId": "Model ID",
   "login.custom.emptyNameError": "Enter a provider name.",
   "login.custom.invalidBaseUrlError": "Enter a full http(s) base URL.",
-  "login.custom.insecureBaseUrlError":
-    "Remote endpoints must use https so your API key is not sent in plaintext.",
   "login.custom.emptyModelError": "Enter a model ID.",
   "login.local.baseUrlLabel": "Endpoint URL for {provider}",
   "login.local.baseUrlPlaceholder": "http://localhost:11434/v1",
@@ -2197,7 +2195,6 @@ const enUS: Record<string, string> = {
   "login.apiKey.invalid.network":
     "The provider could not be reached, so the credential was not verified.",
   "login.apiKey.invalid.unsupported": "This credential cannot be verified automatically.",
-  "login.apiKey.invalid.unknown": "The credential could not be verified.",
   "login.apiKey.offlineHint": "You appear to be offline. Reconnect and retry, or save anyway.",
   "login.apiKey.saveAnyway": "Save anyway",
   "login.apiKey.validating": "Checking the credential…",
