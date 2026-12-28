@@ -1914,7 +1914,7 @@ const zhCN: Record<string, string> = {
   "login.local.apiKeyLoopbackError":
     "API Key 只能发送到 loopback 端点（localhost 或 loopback IP）。请清空 Key 或改用 loopback 端点。",
   "login.providers.title": "需要登录的供应商",
-  "login.providers.unsupported": "暂不可用",
+  "login.providers.unsupported": "暂不支持",
   "login.providers.starting": "正在开始登录…",
   "login.providers.accountLabel": "Snowflake 账号",
   "login.providers.accountPlaceholder": "orgname-accountname",

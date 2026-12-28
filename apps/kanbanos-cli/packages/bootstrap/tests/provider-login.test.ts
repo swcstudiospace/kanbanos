@@ -723,6 +723,19 @@ describe("provider login template coverage (generated rules vs built-in template
     expect(offered.length).toBeGreaterThan(0);
     expect(templateless).toEqual([]);
   });
+
+  it("shows GitLab Duo Agent as not supported and refuses to start its sign-in", async () => {
+    const port = createProviderLoginPort({
+      rules: generatedRules,
+      onCredential: async () => undefined,
+    });
+    const reason = "Duo Workflow protocol is not implemented";
+    const entry = (await port.catalog()).providers.find((item) => item.id === "gitlab-duo-agent");
+    expect(entry).toMatchObject({ supported: false, reason });
+    await expect(
+      port.begin({ providerId: "gitlab-duo-agent", authKind: "oauth-code" }),
+    ).rejects.toThrow(reason);
+  });
 });
 
 describe("provider/validate probe", () => {

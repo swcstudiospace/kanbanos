@@ -789,7 +789,9 @@ export function createProviderLoginPort(
             const mapping = declarativeProviderLoginFlow(entry);
             // 修复依据：没有 templateIds 的规则登录成功后 materialize 找不到模板，用户登录完却没有任何
             // Provider；目录必须如实标为不可用。
-            return mapping.ok && entry.templateIds !== undefined
+            return mapping.ok &&
+              entry.templateIds !== undefined &&
+              entry.unsupportedReason === undefined
               ? {
                   id: entry.id,
                   name: entry.name,
@@ -818,9 +820,11 @@ export function createProviderLoginPort(
                   name: entry.name,
                   authKind: entry.authKind,
                   supported: false,
-                  reason: mapping.ok
-                    ? `Provider ${entry.id} has no built-in template; signing in would not add a provider`
-                    : unsupportedLoginMessage(entry.id, mapping),
+                  reason:
+                    entry.unsupportedReason ??
+                    (mapping.ok
+                      ? `Provider ${entry.id} has no built-in template; signing in would not add a provider`
+                      : unsupportedLoginMessage(entry.id, mapping)),
                 };
           }),
       };
@@ -838,6 +842,10 @@ export function createProviderLoginPort(
           -32602,
           `Provider ${params.providerId} does not use auth kind ${params.authKind}`,
         );
+      }
+      // 根因：声明式规则本身能走通登录，但裁定不支持的供应商没有模板，直接调用会登录成功却没有任何 Provider。
+      if (entry.unsupportedReason !== undefined) {
+        throw new ProtocolRequestError(-32023, entry.unsupportedReason);
       }
       const mapping = declarativeProviderLoginFlow(entry);
       if (!mapping.ok) {

@@ -2101,7 +2101,7 @@ const enUS: Record<string, string> = {
   "login.local.apiKeyLoopbackError":
     "An API key can only be sent to a loopback endpoint (localhost or a loopback IP). Clear the key or use a loopback endpoint.",
   "login.providers.title": "Sign-in providers",
-  "login.providers.unsupported": "Not available yet",
+  "login.providers.unsupported": "Not supported",
   "login.providers.starting": "Starting sign-in…",
   "login.providers.accountLabel": "Snowflake account",
   "login.providers.accountPlaceholder": "orgname-accountname",

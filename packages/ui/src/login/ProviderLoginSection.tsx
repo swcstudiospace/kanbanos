@@ -106,11 +106,15 @@ export function ProviderLoginButtons({
         type="button"
         data-testid={`provider-login-item-${entry.id}`}
         disabled={!entry.supported}
-        title={entry.supported ? undefined : entry.reason}
         onClick={() => onSelect(entry.id)}
         className="flex min-h-11 w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none"
       >
-        <span className="min-w-0 flex-1 truncate text-ui-base text-foreground">{entry.name}</span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-ui-base text-foreground">{entry.name}</span>
+          {entry.supported || entry.reason === undefined ? null : (
+            <span className="break-words text-ui-xs text-foreground-subtlest">{entry.reason}</span>
+          )}
+        </span>
         {entry.supported ? null : (
           <span className="shrink-0 text-ui-xs text-foreground-subtlest">
             {intl.formatMessage({ id: "login.providers.unsupported" })}
