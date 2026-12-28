@@ -906,8 +906,9 @@ function mapFinishReason(stopReason: string | undefined): string {
       // Fail closed like Kiro: toolUse frames are refused above, so a
       // tool_use stop with no emitted tool calls is a truncated/malformed
       // tool-use turn -- never present it as a successful "stop" completion.
-      // Callers only reach here when tools are not disabled
-      // (tool_choice:"none" suppression deliberately maps to "stop").
+      // Callers only reach here when tools are not disabled: with
+      // tool_choice:"none" or the sentinel tool, finishReasonFor maps
+      // tool_use (and only tool_use) to "stop".
       throw new Error("Amazon Bedrock stopReason tool_use: no tool calls are emitted; refusing to present it as a successful completion");
     case "malformed_tool_use":
       // Explicit ordering: callers pre-check this under tool_choice "none"
@@ -928,6 +929,12 @@ function mapFinishReason(stopReason: string | undefined): string {
       // text/tool calls; map unknown reasons to a terminal "stop".
       return "stop";
   }
+}
+
+function finishReasonFor(stopReason: string | undefined, toolsDisabled: boolean): string {
+  // 根因：禁用工具时曾把所有 stopReason 覆盖为 "stop"，带工具历史的无工具请求因此丢掉
+  // max_tokens / guardrail / content_filter；只有 tool_use（模型误调占位工具）需要覆盖。
+  return toolsDisabled && stopReason === "tool_use" ? "stop" : mapFinishReason(stopReason);
 }
 
 function hasToolUseMarker(record: Record<string, unknown>): boolean {
@@ -1058,12 +1065,22 @@ function verifyBedrockCallerIdentity(
     if (credentials.sessionToken !== undefined) headers["x-amz-security-token"] = credentials.sessionToken;
     const response = await underlying(`https://${host}/`, { method: "POST", headers, body, redirect: "error", ...(signal !== undefined ? { signal } : {}) });
     if (!response.ok) {
-      try { await response.body?.cancel(); } catch { /* drain best-effort */ }
-      if (response.status === 401 || response.status === 403) return false;
+      let status = response.status;
+      if (status === 400) {
+        // 根因：AWS 以 HTTP 400 + Throttling 错误码返回 STS 限流，曾被当成供应商拒绝而不重试；按 429 归类。
+        const errorText = await readBoundedStsCallerIdentityText(response).catch((cause: unknown) => {
+          if (signal?.aborted) throw cause;
+          return "";
+        });
+        if (/<Code>Throttling[A-Za-z]*<\/Code>/.test(errorText)) status = 429;
+      } else {
+        try { await response.body?.cancel(); } catch { /* drain best-effort */ }
+      }
+      if (status === 401 || status === 403) return false;
       // 根因：限流或 STS 故障曾被报成“凭据不一致”；带状态抛出，交给重试与错误分类。
       throw Object.assign(
         new Error(`Amazon Bedrock STS GetCallerIdentity failed with HTTP ${response.status}; refusing to sign the request`),
-        { status: response.status, statusCode: response.status },
+        { status, statusCode: status },
       );
     }
     const text = await readBoundedStsCallerIdentityText(response);
@@ -1421,7 +1438,7 @@ export function createBedrockConverseFetch(
             }
             if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
             if (stopReason === "malformed_tool_use") throw new Error("Amazon Bedrock stopReason malformed_tool_use: tool block is invalid; refusing to emit it as a tool call");
-            const finishReason = toolsDisabled ? "stop" : mapFinishReason(stopReason);
+            const finishReason = finishReasonFor(stopReason, toolsDisabled);
             controller.enqueue(encoder.encode(openAiChunk(model, { role: "assistant", content: "" }, null)));
             for (const text of pendingText) controller.enqueue(encoder.encode(openAiChunk(model, { content: text }, null)));
             controller.enqueue(encoder.encode(openAiChunk(model, {}, finishReason, usage)));
@@ -1470,7 +1487,7 @@ export function createBedrockConverseFetch(
     }
     if (!seenMessageStop) throw new Error("Truncated Amazon Bedrock event stream: missing messageStop");
     if (stopReason === "malformed_tool_use") throw new Error("Amazon Bedrock stopReason malformed_tool_use: tool block is invalid; refusing to emit it as a tool call");
-    const finishReason = toolsDisabled ? "stop" : mapFinishReason(stopReason);
+    const finishReason = finishReasonFor(stopReason, toolsDisabled);
     const message: Record<string, unknown> = { role: "assistant", content: text };
     return Response.json({
       id: "chatcmpl-bedrock",

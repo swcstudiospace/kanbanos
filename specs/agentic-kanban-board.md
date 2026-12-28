@@ -20,7 +20,7 @@ Status: specification, 2026-12-19 (milestone v2.0 phase 7). Owner rulings: colum
 Linked issues are stored on the task (ids/URLs only). Two writers besides the Task window:
 
 - **App control `SetSessionLinkedIssues`.** Lets connectors (e.g. `ultrathink-kickoff`) replace a session's links. Each entry is validated like manual input; one invalid entry rejects the whole call and nothing is written.
-- **First prompt.** At task admission, full `linear.app` issue URLs and `notion.so` / `app.notion.com` page URLs in the first user prompt are linked, at most 50 (the app control limit). Bare identifiers (`SPE-1`, `UTF-8`) never link. Only tasks the Host saw being admitted are linked: opening or re-syncing an older task links nothing. It only applies to a task whose links were never set: manual links, including a manual clear, are never overwritten.
+- **First prompt.** At task admission, full `linear.app` issue URLs and `notion.so` / `app.notion.com` page URLs in the first user prompt are linked, at most 50 (the app control limit). Bare identifiers (`SPE-1`, `UTF-8`) never link. Only a task whose session and first prompt were both created after the Host's task-index syncer started is linked (age, not first sighting in the sessions index): opening, re-syncing, retrying or editing an older task links nothing, and a session already in the first index snapshot is still linked. It only applies to a task whose links were never set: manual links, including a manual clear, are never overwritten.
 
 A Notion side-peek URL (`?p=<pageId>`) links the peeked page; a database view URL (`?v=`) without `p` links nothing.
 

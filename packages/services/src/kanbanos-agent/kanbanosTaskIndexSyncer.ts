@@ -721,9 +721,6 @@ export function createKanbanOSTaskIndexSyncer(
       return;
     }
     if (becameVisibleTask) {
-      // 在任何异步步骤之前登记，并发到达的快照同步也能认出开工任务。
-      if (!isTerminalPhase(next.phase))
-        pendingKickoffLinks.add(kickoffKey(state.target, next.sessionId));
       // 摘要已足以创建真实行；等待完整正文回源会再次依赖 TurnStarted，且误发 status
       // 无法表达行集合新增。先提交同一 facts 镜像，再广播既有 task_created。
       void mirrorSummary(target, next)
@@ -1129,7 +1126,6 @@ export function createKanbanOSTaskIndexSyncer(
       }
       // 只有 CLI 明确删除事件才写删除事实；snapshot 缺席不能据此删除任务。
       state.summaries.delete(delta.sessionId);
-      pendingKickoffLinks.delete(kickoffKey(state.target, delta.sessionId));
       const target = sessionTargetFrom(state.target, delta.sessionId);
       void taskFacts
         .removed({
@@ -1739,10 +1735,8 @@ export function createKanbanOSTaskIndexSyncer(
     }
   }
 
-  // 本 Host 亲眼见到开工、且首条用户提示词尚未处理的任务。
-  const pendingKickoffLinks = new Set<string>();
-  const kickoffKey = (target: KanbanOSAgentWorkspaceTarget, taskId: string) =>
-    JSON.stringify([resolveWorkspaceKey(target), taskId]);
+  // 首条提示词创建于此时刻之后，才算本 Host 运行期间开工的任务。
+  const syncerStartedAt = Date.now();
 
   async function syncSnapshotAndBroadcast(
     snapshot: KanbanOSSessionStateSnapshot,
@@ -1815,32 +1809,29 @@ export function createKanbanOSTaskIndexSyncer(
     meta: KanbanOSTaskMeta,
   ): Promise<KanbanOSTaskMeta | null> {
     // Bugfix：每次快照同步（包括只是打开旧任务）都会走到这里，旧任务首条提示词里的链接会被
-    // 补关联（含旧版本清空时删掉字段的手动链接），随后的拖动就写了这些 Issue。只处理开工任务。
-    const key = kickoffKey(meta, meta.taskId);
-    if (!pendingKickoffLinks.has(key)) return null;
+    // 补关联（含旧版本清空时删掉字段的手动链接），随后的拖动就写了这些 Issue。
+    // 不能按“首次出现在 sessions-index”判断开工：CLI 只播种最近 200 个会话，打开更早的任务
+    // 看起来像新增；而开工时已在首帧里的会话又永远不算新增。因此按创建时间判断。
+    // 只看首条提示词时间不够：重试/编辑旧任务的首条消息会以当前时间重发，旧任务又被关联。
+    if (meta.linkedIssues !== undefined || snapshot.session.createdAt < syncerStartedAt) {
+      return null;
+    }
     const first = snapshot.messages.find(
       (message) =>
         message.info.role === "user" && !isKanbanOSModelOnlySyntheticUserMessage(message),
     );
-    // 首条提示词还没进快照：保留标记，等后续同步。
-    if (!first) return null;
-    const linkedIssues =
-      meta.linkedIssues === undefined
-        ? kickoffIssueLinks(
-            first.parts.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
-          )
-        : [];
-    const linked =
-      linkedIssues.length === 0
-        ? null
-        : await taskIndexRepo.linkKickoffIssues({
-            workspacePath: meta.workspacePath,
-            workspaceIdentity: meta.workspaceIdentity,
-            taskId: meta.taskId,
-            linkedIssues,
-          });
-    pendingKickoffLinks.delete(key);
-    return linked;
+    // 首条提示词还没进快照时等后续同步。
+    if (!first || first.info.time.created < syncerStartedAt) return null;
+    const linkedIssues = kickoffIssueLinks(
+      first.parts.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
+    );
+    if (linkedIssues.length === 0) return null;
+    return taskIndexRepo.linkKickoffIssues({
+      workspacePath: meta.workspacePath,
+      workspaceIdentity: meta.workspaceIdentity,
+      taskId: meta.taskId,
+      linkedIssues,
+    });
   }
 
   async function syncTaskModel(

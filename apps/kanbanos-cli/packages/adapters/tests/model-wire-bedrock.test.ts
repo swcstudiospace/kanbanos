@@ -192,6 +192,47 @@ function bindBedrock(execution: AiSdkModelExecution) {
 }
 
 describe("bedrock-converse-stream wire mapping", () => {
+  it("sentinel tool keeps max_tokens/guardrail stop reasons and overrides only tool_use (stream and non-stream)", async () => {
+    const messages = [
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "", tool_calls: [{ id: "t1", type: "function", function: { name: "f", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "t1", content: "done" },
+    ];
+    const url = "https://bedrock-runtime.eu-west-1.amazonaws.com/chat/completions";
+    for (const [stopReason, finishReason] of [
+      ["max_tokens", "length"],
+      ["guardrail_intervened", "content_filter"],
+      ["content_filtered", "content_filter"],
+      ["tool_use", "stop"],
+    ] as const) {
+      const frames = [
+        encodeBedrockFrame("contentBlockDelta", { contentBlockIndex: 0, delta: { text: "partial" } }),
+        encodeBedrockFrame("messageStop", { stopReason }),
+      ];
+      const bytes = new Uint8Array(frames.reduce((s, f) => s + f.length, 0));
+      let o = 0;
+      for (const f of frames) { bytes.set(f, o); o += f.length; }
+      const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(bytes.slice())), { apiKey: TEST_CREDENTIALS });
+      const completion = (await (await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages }) })).json()) as { choices: Array<{ finish_reason: string }> };
+      expect(completion.choices[0]?.finish_reason).toBe(finishReason);
+      const streamed = await (await shim(url, { method: "POST", body: JSON.stringify({ model: "m", messages, stream: true }) })).text();
+      expect(streamed).toContain(`"finish_reason":"${finishReason}"`);
+    }
+  });
+  it("STS HTTP 400 with a Throttling code surfaces as 429; other 400s stay 400", async () => {
+    const underlying = vi.fn<typeof fetch>();
+    for (const [code, status] of [["Throttling", 429], ["ValidationError", 400]] as const) {
+      const stsFetch = vi.fn<typeof fetch>(async () => new Response(
+        `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>${code}</Code><Message>Rate exceeded</Message></Error></ErrorResponse>`,
+        { status: 400, headers: { "content-type": "text/xml" } },
+      ));
+      const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS, stsFetch });
+      await expect(
+        shim("https://bedrock-runtime.eu-west-1.amazonaws.com/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }) }),
+      ).rejects.toMatchObject({ status, statusCode: status });
+    }
+    expect(underlying).not.toHaveBeenCalled();
+  });
   it("rejects a CRC-valid frame with an unknown header value type instead of misparsing", async () => {
     const frame = encodeBedrockFrameWithUnknownHeaderType("messageStart", { role: "assistant" });
     const shim = createBedrockConverseFetch(vi.fn<typeof fetch>(async () => new Response(frame)), { apiKey: TEST_CREDENTIALS });
