@@ -17,6 +17,7 @@ import {
   resolveProviderTemplateName,
 } from "./config/index.js";
 import { resolveOwnedOrder } from "./owned-order.js";
+import { LOCAL_TEMPLATE_ID } from "./resolver.js";
 import type { ModelSelection } from "@kanbanos/shared/model-selection";
 import type { ProviderConfigSnapshot, ProviderSource } from "./sources.js";
 
@@ -92,8 +93,6 @@ function writableProviderOverlay(
   // 已删除的自定义/模板实例没有继承 Provider 身份，迟到操作不能把它复活。
   throw new Error(`Provider 不存在: ${providerId}`);
 }
-
-const LOCAL_TEMPLATE_ID = "local";
 
 function parseIpv4Groups(hostname: string): readonly number[] | null {
   let candidate = hostname;

@@ -206,6 +206,28 @@ describe("AI SDK tool result media projection", () => {
     ]);
   });
 
+  it.each(["ollama-chat", "kiro-api", "bedrock-converse-stream"])(
+    "sends %s tool images as a follow-up user media message, not base64 text",
+    (apiFormat) => {
+      const messages = toAiSdkMessages(
+        [
+          {
+            role: "tool",
+            content: [{ type: "image", mediaType: "image/png", dataUrl: "data:image/png;base64,aW1hZ2U=" }],
+            toolCallId: "call_image",
+            toolName: "Read",
+          },
+        ],
+        { apiFormat, providerKind: "openai-compatible" },
+      );
+
+      expect(messages).toMatchObject([
+        { role: "tool", content: [{ output: { type: "text", value: "[Attached image/png]" } }] },
+        { role: "user", content: [{ type: "text" }, { type: "image", image: "aW1hZ2U=", mediaType: "image/png" }] },
+      ]);
+    },
+  );
+
   it("keeps PDF page results structured for Anthropic and Responses, and textifies only Chat", () => {
     const content = [
       { type: "text" as const, text: "PDF pages extracted: 2 page(s) from /tmp/report.pdf (2KB)" },

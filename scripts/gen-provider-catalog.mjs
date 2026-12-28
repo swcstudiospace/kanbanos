@@ -48,6 +48,14 @@ const UPSTREAM = Object.freeze({
 });
 const DEFAULT_OMP_DIR = ".reference/oh-my-pi";
 const TEMPLATE_PREFIX = "omp-";
+/** 引导页本地端点子表单按这个固定 id 找模板（UI 与 ProviderConfigService 同名常量），不能带 omp- 前缀。 */
+const LOCAL_TEMPLATE_ID = "local";
+/** 占位的 loopback 端点（Ollama 默认端口）；用户在子表单里填自己的端点。 */
+const LOCAL_PLACEHOLDER_BASE_URL = "http://127.0.0.1:11434/v1";
+/** Built-in 里由本脚本拥有（每次整体替换）的模板。 */
+function isGeneratorOwned(templateId) {
+  return templateId.startsWith(TEMPLATE_PREFIX) || templateId === LOCAL_TEMPLATE_ID;
+}
 /** Model-id substrings that mark non-chat modalities in the upstream catalog. */
 const NON_CHAT_ID_MARKERS = Object.freeze([
   "embedding",
@@ -94,6 +102,7 @@ const MERGE_TARGETS = Object.freeze([
   "config/provider/kanbanos-builtin.json",
   "config/provider/kanbanos-builtin.test.json",
 ]);
+/** Previously committed on-disk catalog used as the emission-order oracle (see reorderStably). */
 
 /** oh-my-pi wire API -> KanbanOS ProviderApiType. Everything else is not executable by KanbanOS today. */
 const API_TYPE_BY_OMP_API = new Map([
@@ -103,6 +112,14 @@ const API_TYPE_BY_OMP_API = new Map([
   ["google-generative-ai", "google-generative-ai"],
   ["gitlab-duo-agent", "gitlab-duo-agent"],
   ["openai-codex-responses", "openai-codex-responses"],
+  // SPE-53329 U2e-1: Azure Responses 与 Ollama 兼容面已在适配器接线（specs/provider-onboarding.md）。
+  ["azure-openai-responses", "azure-openai-responses"],
+  ["ollama-chat", "ollama-chat"],
+  // SPE-53329 slice 2: Vertex（ADC bearer）与 Kiro（bearer + event-stream 翻译）已在适配器接线。
+  ["google-vertex", "google-vertex"],
+  ["kiro-api", "kiro-api"],
+  // SPE-53329 slice 3: Bedrock ConverseStream（SigV4）已在适配器接线；凭据录入为 IAM access key（见下）。
+  ["bedrock-converse-stream", "bedrock-converse-stream"],
 ]);
 const API_TYPE_META = Object.freeze({
   "openai-chat-completions": { suffix: "chat", label: "Chat Completions" },
@@ -111,7 +128,20 @@ const API_TYPE_META = Object.freeze({
   "google-generative-ai": { suffix: "gemini", label: "Gemini API" },
   "gitlab-duo-agent": { suffix: "agent", label: "GitLab Duo Agent" },
   "openai-codex-responses": { suffix: "codex", label: "OpenAI Codex Responses" },
+  "azure-openai-responses": { suffix: "azure", label: "Azure OpenAI Responses" },
+  "ollama-chat": { suffix: "ollama", label: "Ollama Chat" },
+  "google-vertex": { suffix: "vertex", label: "Google Vertex AI" },
+  "kiro-api": { suffix: "kiro", label: "Kiro" },
+  "bedrock-converse-stream": { suffix: "bedrock", label: "Bedrock Converse" },
 });
+/** Azure catalog 行不带可用的公开 endpoint（resource 名是运营者环境配置，见 omp resolveAzureConfig）；
+ * 模板用占位 host，用户在个人配置里把 your-resource 换成自己的 Azure resource 名后才可校验/调用。 */
+const AZURE_PLACEHOLDER_BASE_URL = "https://your-resource.openai.azure.com/openai/v1";
+/** Vertex catalog endpoint 带 {location} 模板（GOOGLE_VERTEX_BASE_URL），normalizeBaseUrl 后为 null；
+ * 模板用全球端点占位，project/location 由用户登录时录入凭据（或本机 env）给出；x-kanbanos-vertex-* headers 不被当作目的地。 */
+const VERTEX_PLACEHOLDER_BASE_URL = "https://aiplatform.googleapis.com";
+/** Kiro runtime endpoint 按 region 分 host（runtime.{region}.kiro.dev）；无 region 的模板用 us-east-1 占位，凭据里的 region 决定实际 host。 */
+const KIRO_PLACEHOLDER_BASE_URL = "https://runtime.us-east-1.kiro.dev";
 
 /**
  * oh-my-pi provider id -> KanbanOS templates that already serve it. Ids missing from the current
@@ -161,14 +191,33 @@ const TIER_D_PROVIDER_IDS = new Set([
   "google-ai-ultra",
   "devin-cli",
   "devin-windsurf",
-  "kiro",
   "antigravity-cli",
   "factory-droid",
   "qwen-portal",
   "apple",
 ]);
 
+/** Owner rulings: these providers stay out of the catalog. Their login rules are still generated. */
+const DECIDED_OUT = new Map([
+  ["antigravity-cli", "first-party client"],
+  ["google-ai-ultra", "first-party client"],
+  ["cursor", "protobuf agent wire"],
+  ["devin", "protobuf agent wire"],
+  ["github-copilot", "models need custom headers"],
+  ["cloudflare-workers-ai", "workers-ai chat models are not wired"],
+  ["web", "search-only provider, no chat models"],
+]);
+
+/** 凭据录入（表单直填，无 OAuth 跳转）的登录：按 env hook 或 provider id 识别。 */
+const CREDENTIAL_ENTRY_ENV_HOOKS = new Set([
+  "aws-bedrock",
+  "aws-bedrock-mantle",
+  "google-vertex-adc",
+]);
+const CREDENTIAL_ENTRY_PROVIDER_IDS = new Set(["azure", "kiro"]);
+
 const REASON_TITLES = Object.freeze({
+  "decided-out": "Decided out by owner ruling",
   "first-party-client":
     "Agent bridge or first-party client impersonation (Tier D, excluded by policy)",
   "oauth-login": "OAuth authorization-code login (Tier C, needs a new access type)",
@@ -200,6 +249,7 @@ Options:
   --omp-dir <path>   oh-my-pi checkout (default: ${DEFAULT_OMP_DIR})
   --require-source   With --check: fail when the oh-my-pi checkout is missing
   --require-complete With --check: also fail while any login-required provider is not yet imported
+                     or any enabled template model does not resolve to a complete model config
   -h, --help         Show this help
 `;
 
@@ -688,9 +738,11 @@ function loginRuleHooks(login) {
  */
 function declarativeLoginKind(auth) {
   const login = isRecord(auth?.login) ? auth.login : undefined;
-  // Bedrock Mantle: 无 login 规则,凭据录入(token+region)由原生 credential-entry 流执行,记 device-code。
-  if (!login && isRecord(auth?.env) && auth.env.hook === "aws-bedrock-mantle") {
-    return "device-code";
+  if (
+    CREDENTIAL_ENTRY_PROVIDER_IDS.has(auth?.id) ||
+    (!login && isRecord(auth?.env) && CREDENTIAL_ENTRY_ENV_HOOKS.has(auth.env.hook))
+  ) {
+    return "credential-entry";
   }
   if (!login) return undefined;
   // 原生 custom login(如 kilo 设备授权流)按 device-code 记 loginKind：用户码 + 验证 URL + 轮询。
@@ -785,6 +837,43 @@ function sanitizeTemplateId(raw) {
   return raw.toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
 }
 
+/** `local` 上游只有语音 seed 模型，引导页需要的是一个用户自填端点与模型的空模板。 */
+function localProvider(name) {
+  const apiType = "openai-chat-completions";
+  const baseUrl = LOCAL_PLACEHOLDER_BASE_URL;
+  return {
+    summary: {
+      providerId: LOCAL_TEMPLATE_ID,
+      name,
+      status: "generated",
+      envVars: [],
+      templates: [{ templateId: LOCAL_TEMPLATE_ID, name, apiType, baseUrl, modelCount: 0 }],
+      rowSkips: "",
+    },
+    templateRules: [
+      {
+        templateId: LOCAL_TEMPLATE_ID,
+        templateNameMap: { "zh-CN": "本地模型服务", "en-US": "Local model server" },
+        config: {
+          access: { type: "api-key" },
+          api: { type: apiType, baseUrl },
+          builtinModelIds: [],
+        },
+      },
+    ],
+    templateModelRules: [],
+  };
+}
+
+/** Kiro 的模型清单按账号动态下发，上游不打包；只导入规则里声明的 defaultModel（`auto`）。 */
+function kiroSeedModels(providerRule) {
+  const id = providerRule?.defaultModel;
+  if (typeof id !== "string" || id === "") return [];
+  return [
+    { id, api: "kiro-api", kind: "chat", baseUrl: KIRO_PLACEHOLDER_BASE_URL, input: ["text"] },
+  ];
+}
+
 function analyzeProvider({
   providerId,
   auth,
@@ -812,7 +901,11 @@ function analyzeProvider({
       templateModelRules: [],
     };
   }
-  if (models.length === 0) return skipped("no-models");
+  if (DECIDED_OUT.has(providerId)) return skipped("decided-out", DECIDED_OUT.get(providerId));
+  if (providerId === LOCAL_TEMPLATE_ID) return localProvider(name);
+  const roster =
+    providerId === "kiro" && models.length === 0 ? kiroSeedModels(providerRule) : models;
+  if (roster.length === 0) return skipped("no-models");
   const blocker = classifyAuthBlocker(providerId, auth, providerRule);
   if (blocker) return skipped(blocker.reason, blocker.detail);
   const declarativeKind = declarativeLoginKind(auth);
@@ -821,7 +914,7 @@ function analyzeProvider({
   const groups = new Map();
   const duplicateOf = new Set();
   const nativeAuthApis = Array.isArray(auth.nativeAuthApis) ? auth.nativeAuthApis : [];
-  for (const model of models) {
+  for (const model of roster) {
     if (model.kind !== undefined && model.kind !== "chat") {
       skips.nonChat += 1;
       continue;
@@ -866,11 +959,30 @@ function analyzeProvider({
       continue;
     }
     // bedrock-mantle 例外：凭据录入的 bearer token 走通用 openai-responses 客户端即可（oh-my-pi 同样有 bearer 分支）。
-    if (nativeAuthApis.includes(api) && providerId !== "bedrock-mantle") {
+    // amazon-bedrock 例外：凭据录入的 IAM access key 走 SigV4 ConverseStream fetch shim（见 bedrock-converse-fetch）。
+    if (
+      nativeAuthApis.includes(api) &&
+      providerId !== "bedrock-mantle" &&
+      providerId !== "amazon-bedrock"
+    ) {
       skips.nativeAuth += 1;
       continue;
     }
-    const baseUrl = normalizeBaseUrl(model.baseUrl);
+    let baseUrl = normalizeBaseUrl(model.baseUrl);
+    // ollama-chat 的 catalog endpoint 是裸 origin（如 https://ollama.com）；KanbanOS 的
+    // openai-compatible wire 在 baseUrl 后拼 /chat/completions，模板 baseUrl 必须带 /v1。
+    if (baseUrl !== null && apiType === "ollama-chat" && new URL(baseUrl).pathname === "/") {
+      baseUrl = `${baseUrl}/v1`;
+    }
+    if (baseUrl === null && apiType === "azure-openai-responses") {
+      baseUrl = AZURE_PLACEHOLDER_BASE_URL;
+    }
+    if (baseUrl === null && apiType === "google-vertex") {
+      baseUrl = VERTEX_PLACEHOLDER_BASE_URL;
+    }
+    if (baseUrl === null && apiType === "kiro-api") {
+      baseUrl = KIRO_PLACEHOLDER_BASE_URL;
+    }
     if (baseUrl === null) {
       skips.badEndpoint += 1;
       continue;
@@ -989,7 +1101,7 @@ function collectExistingTemplates(base) {
   const existingTemplateIds = new Set();
   const existingEndpoints = new Map();
   for (const rule of base.config.providerConfigRules.templateRules) {
-    if (rule.templateId.startsWith(TEMPLATE_PREFIX)) continue;
+    if (isGeneratorOwned(rule.templateId)) continue;
     existingTemplateIds.add(rule.templateId);
     const api = rule.config?.api;
     if (isRecord(api) && typeof api.type === "string" && typeof api.baseUrl === "string") {
@@ -1004,7 +1116,103 @@ function collectExistingTemplates(base) {
   return { existingTemplateIds, existingEndpoints };
 }
 
-function generate(source, baseRelease) {
+/**
+ * Stable emission order for the generated arrays: entries already present in the previously
+ * committed catalog keep their relative order, so a newly imported provider appends its
+ * entries instead of shifting every following block (inserting omp-amazon-bedrock's model
+ * rules alphabetically turned a pure append into a whole-file substitution diff). Entries
+ * the oracle does not know keep the generator's deterministic order and go last.
+ */
+function reorderStably(entries, previousKeys, keyOf) {
+  if (previousKeys.length === 0) return entries;
+  const rankByKey = new Map();
+  for (const [index, key] of previousKeys.entries()) {
+    if (!rankByKey.has(key)) rankByKey.set(key, index);
+  }
+  const newRank = previousKeys.length;
+  return entries
+    .map((entry, index) => ({ entry, index, rank: rankByKey.get(keyOf(entry)) ?? newRank }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ entry }) => entry);
+}
+
+function fragmentOrderOf(fragment) {
+  const templateRuleKeys = [];
+  const templateModelRuleKeys = [];
+  if (!isRecord(fragment)) return { templateRuleKeys, templateModelRuleKeys };
+  for (const rule of Array.isArray(fragment.templateRules) ? fragment.templateRules : []) {
+    if (isRecord(rule) && typeof rule.templateId === "string") {
+      templateRuleKeys.push(rule.templateId);
+    }
+  }
+  for (const rule of Array.isArray(fragment.templateModelRules)
+    ? fragment.templateModelRules
+    : []) {
+    if (isRecord(rule) && typeof rule.templateId === "string" && typeof rule.modelId === "string") {
+      templateModelRuleKeys.push(`${rule.templateId}/${rule.modelId}`);
+    }
+  }
+  return { templateRuleKeys, templateModelRuleKeys };
+}
+
+/**
+ * Emission order oracle derived from the source-of-truth Built-in release
+ * (baseRelease, loaded by loadTargets) rather than whatever generated
+ * fragment happens to be on disk: a fresh/shallow checkout without the
+ * fragment would otherwise fall back to generator order and make
+ * --check non-reproducible depending on checkout state.
+ */
+function loadPreviousFragmentOrder(baseRelease) {
+  const config = isRecord(baseRelease) && isRecord(baseRelease.config) ? baseRelease.config : {};
+  const providerConfigRules = isRecord(config.providerConfigRules)
+    ? config.providerConfigRules
+    : {};
+  const modelConfigRules = isRecord(config.modelConfigRules) ? config.modelConfigRules : {};
+  // Canonical location in the full Built-in release is
+  // config.modelConfigRules.templateModelRules (builtinModelConfigRulesSchema,
+  // and the location mergeRelease writes). Fall back to
+  // config.providerConfigRules.templateModelRules when the canonical list is
+  // absent/empty so the previous model-rule order is never silently empty
+  // (which would make reorderStably fall back to generator order and --check
+  // depend on generator ordering rather than the committed catalog).
+  // F-40: rules present in BOTH locations with differing order is an
+  // ambiguous oracle — fail instead of silently switching source, so
+  // --check stays reproducible across the layout migration.
+  const canonicalRules = Array.isArray(modelConfigRules.templateModelRules)
+    ? modelConfigRules.templateModelRules
+    : [];
+  const legacyRules = Array.isArray(providerConfigRules.templateModelRules)
+    ? providerConfigRules.templateModelRules
+    : [];
+  if (
+    canonicalRules.length > 0 &&
+    legacyRules.length > 0 &&
+    !isDeepStrictEqual(
+      fragmentOrderOf({ templateModelRules: canonicalRules }),
+      fragmentOrderOf({ templateModelRules: legacyRules }),
+    )
+  ) {
+    throw new Error(
+      "templateModelRules present in both modelConfigRules and providerConfigRules with differing order; refusing ambiguous previous-order oracle",
+    );
+  }
+  // F-34: legacy-only layout is ambiguous (canonical list empty/absent while
+  // providerConfigRules carries the rules) — fail instead of silently
+  // switching the oracle source, so --check never depends on which location
+  // happened to be populated.
+  if (legacyRules.length > 0 && canonicalRules.length === 0) {
+    throw new Error(
+      "templateModelRules present only in providerConfigRules (canonical modelConfigRules.templateModelRules absent/empty); refusing ambiguous previous-order oracle",
+    );
+  }
+  const templateModelRules = canonicalRules;
+  return fragmentOrderOf({
+    templateRules: providerConfigRules.templateRules,
+    templateModelRules,
+  });
+}
+
+function generate(source, baseRelease, previousOrder = null) {
   const catalog = openCatalog(source.models);
   const authById = new Map(source.rules.auth.providers.map((auth) => [auth.id, auth]));
   const providerRules = isRecord(source.rules.providers) ? source.rules.providers : {};
@@ -1045,6 +1253,33 @@ function generate(source, baseRelease) {
     templateModelRules.push(...analysis.templateModelRules);
   }
 
+  const orderedTemplateRules = reorderStably(
+    templateRules,
+    previousOrder?.templateRuleKeys ?? [],
+    (rule) => rule.templateId,
+  );
+  // Group model rules by their template's rank in orderedTemplateRules (not
+  // an independent previous-order rank): a newly added template's model rules
+  // stay contiguous with / adjacent to its template rule's block instead of
+  // being appended at the end of a separately reordered array.
+  const templateRankById = new Map(
+    orderedTemplateRules.map((rule, index) => [rule.templateId, index]),
+  );
+  const previousModelRankByKey = new Map(
+    (previousOrder?.templateModelRuleKeys ?? []).map((key, index) => [key, index]),
+  );
+  const modelRankOf = (rule) =>
+    previousModelRankByKey.get(`${rule.templateId}/${rule.modelId}`) ?? Number.MAX_SAFE_INTEGER;
+  const orderedTemplateModelRules = templateModelRules
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => {
+      const byTemplate =
+        (templateRankById.get(a.entry.templateId) ?? Number.MAX_SAFE_INTEGER) -
+        (templateRankById.get(b.entry.templateId) ?? Number.MAX_SAFE_INTEGER);
+      if (byTemplate !== 0) return byTemplate;
+      return modelRankOf(a.entry) - modelRankOf(b.entry) || a.index - b.index;
+    })
+    .map(({ entry }) => entry);
   const fragment = toPlainJson({
     $comment:
       "Generated by scripts/gen-provider-catalog.mjs from oh-my-pi (MIT). Do not edit by hand; see THIRD_PARTY/oh-my-pi/NOTICE.md.",
@@ -1058,8 +1293,8 @@ function generate(source, baseRelease) {
       modelsJsonSha256: source.digests.models,
       rulesJsonSha256: source.digests.rules,
     },
-    templateRules,
-    templateModelRules,
+    templateRules: orderedTemplateRules,
+    templateModelRules: orderedTemplateModelRules,
   });
   const coverage = buildCoverage(source, results, authById);
   // providerId -> 覆盖它的 Built-in 模板 id(已生成模板或已有模板),随登录规则发布给 Personal Provider 物化。
@@ -1107,6 +1342,7 @@ const EXCLUDED_REASONS = new Set([
   "no-eligible-models",
   "no-credential-source",
   "no-auth-policy",
+  "decided-out",
 ]);
 
 /** Auth kind the onboarding sub-form needs. Mirrors the order in classifyAuthBlocker. */
@@ -1171,15 +1407,22 @@ function buildCoverage(source, results, authById) {
 }
 
 /**
- * Declarative login rules for every live provider the coverage ledger marks login-required: the oh-my-pi
+ * Declarative login rules for every provider the coverage ledger marks login-required, decided-out or with a
+ * loginKind: the oh-my-pi
  * auth rule's `login` block (endpoints, client id, scopes, response field names, hook names) plus the
  * credential-source hook and the keyless flag. KanbanOS reads this generated file instead of the
  * reference checkout; the login engine turns these rules into provider/login* flows.
  */
 function buildLoginRules(source, coverage, authById, templateIdsByProviderId = new Map()) {
   const providers = coverage.providers
-    // login-required 的规则等待实现；已生成模板的声明式登录供应商（loginKind）的规则仍供登录引擎使用。
-    .filter((entry) => entry.disposition === "login-required" || entry.loginKind !== undefined)
+    // login-required 的规则等待实现；已生成模板的声明式登录供应商（loginKind）的规则仍供登录引擎使用；
+    // decided-out 只是不进目录，登录规则保留。
+    .filter(
+      (entry) =>
+        entry.disposition === "login-required" ||
+        entry.loginKind !== undefined ||
+        entry.reason === "decided-out",
+    )
     .map((entry) => {
       const auth = authById.get(entry.id);
       const login = isRecord(auth?.login) ? auth.login : null;
@@ -1248,7 +1491,8 @@ function coverageProblems(coverage, requireComplete) {
     if (
       entry.loginKind !== undefined &&
       entry.loginKind !== "device-code" &&
-      entry.loginKind !== "oauth-code"
+      entry.loginKind !== "oauth-code" &&
+      entry.loginKind !== "credential-entry"
     ) {
       problems.push(
         `${OUTPUT_PATHS.coverage}: ${entry.id} has unknown loginKind ${String(entry.loginKind)}`,
@@ -1318,11 +1562,11 @@ function renderReport(source, results, fragment, loginRules) {
     }
     lines.push("");
   }
-  lines.push("## Login-required providers", "");
+  lines.push("## Login rules", "");
   if (loginRules.providers.length === 0) lines.push("None.", "");
   else {
     lines.push(
-      "Live providers whose login KanbanOS does not implement yet. Their declarative login rules are in `config/provider/omp-provider-login.generated.json`.",
+      "Providers with generated login rules (`config/provider/omp-provider-login.generated.json`): sign-in flows and decided-out providers.",
       "",
     );
     for (const entry of loginRules.providers) {
@@ -1370,7 +1614,7 @@ function renderNotice(source) {
     "",
     "## Not included",
     "",
-    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine reuse the upstream OAuth client id exactly as oh-my-pi does (devin authorizes without a client_id); all other first-party client identifiers are excluded (Tier D above). Copilot, Cursor and Devin logins are supported, but their model wires remain blocked (copilot wire-id aliases and custom headers; cursor-agent and devin-agent are protobuf and not generatable). Cloudflare AI Gateway login is supported end to end: its templates keep literal <account>/<gateway> path tokens that are substituted from the login credential at materialization. Cloudflare Workers AI login (credential entry) is supported; its workers-ai-systemone model wire remains blocked. Bedrock Mantle login (bearer token + region credential entry) is supported end to end: its templates keep a literal {region} host token substituted from the login credential at materialization.",
+    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine reuse the upstream OAuth client id exactly as oh-my-pi does (devin authorizes without a client_id); all other first-party client identifiers are excluded (Tier D above). Copilot, Cursor and Devin are decided out: their login rules are generated but no sign-in is offered (copilot needs custom headers; cursor-agent and devin-agent are protobuf wires). Cloudflare AI Gateway login is supported end to end: its templates keep literal <account>/<gateway> path tokens that are substituted from the login credential at materialization. Cloudflare Workers AI is decided out (its workers-ai-systemone model wire is not implemented). Bedrock Mantle login (bearer token + region credential entry) is supported end to end: its templates keep a literal {region} host token substituted from the login credential at materialization.",
     "",
     "## License text",
     "",
@@ -1389,10 +1633,10 @@ function mergeRelease(base, fragment) {
   const providerRules = base.config.providerConfigRules;
   const modelRules = base.config.modelConfigRules;
   const keptTemplates = providerRules.templateRules.filter(
-    (rule) => !rule.templateId.startsWith(TEMPLATE_PREFIX),
+    (rule) => !isGeneratorOwned(rule.templateId),
   );
   const keptModelRules = modelRules.templateModelRules.filter(
-    (rule) => !rule.templateId.startsWith(TEMPLATE_PREFIX),
+    (rule) => !isGeneratorOwned(rule.templateId),
   );
   const keptIds = new Set(keptTemplates.map((rule) => rule.templateId));
   for (const rule of fragment.templateRules) {
@@ -1438,6 +1682,60 @@ async function validateRelease(release, label) {
   } catch (error) {
     throw new Error(`Merged Built-in release failed validation: ${label}`, { cause: error });
   }
+}
+
+/** 有意不发布模型的 API 类型：缺 option map 使模型保持不完整。一旦它的模型变完整，检查会报错要求移出此表。 */
+const DELIBERATELY_UNPUBLISHED_API_TYPES = new Map([
+  // GitLab Duo Agent 走 Duo Workflow 协议，KanbanOS 尚未实现。
+  ["gitlab-duo-agent", "Duo Workflow protocol is not implemented"],
+]);
+
+/**
+ * 模板模型缺任一必填项（例如某个 API 类型没有 maxOutputTokens.map 规则）时，登录后该供应商没有可用模型。
+ * 用产品自身的 decoder / resolver 逐个验证，避免另写一套完整性口径。
+ */
+async function templateModelProblems(release, label) {
+  const { tsImport } = await import("tsx/esm/api");
+  const load = (path) =>
+    tsImport(pathToFileURL(resolve(repositoryRoot, path)).href, import.meta.url);
+  const [{ decodeKanbanOSBuiltinRelease }, { createRegistryModelConfig }] = await Promise.all([
+    load("packages/provider-node/src/kanbanos-builtin-release.ts"),
+    load("packages/provider/src/resolver.ts"),
+  ]);
+  const { providerTemplates, modelConfigRules } = decodeKanbanOSBuiltinRelease(release).config;
+  const problems = [];
+  for (const [templateId, { config }] of providerTemplates.entries()) {
+    const failed = new Map();
+    for (const modelId of config.builtinModelIds ?? []) {
+      const model = modelConfigRules.resolve({
+        providerId: templateId,
+        templateId,
+        modelId,
+        apiType: config.api?.type,
+        baseUrl: config.api?.baseUrl,
+      });
+      if (model.enabled !== true) continue;
+      const result = createRegistryModelConfig(model);
+      const unpublished = DELIBERATELY_UNPUBLISHED_API_TYPES.get(config.api?.type);
+      if (unpublished !== undefined) {
+        if (result.ok) {
+          problems.push(
+            `${label}: ${templateId}: ${modelId} is publishable although ${config.api.type} is listed as unpublished (${unpublished})`,
+          );
+        }
+        continue;
+      }
+      if (result.ok) continue;
+      const reason = result.issues.map((issue) => issue.path.join(".")).join(", ");
+      failed.set(reason, [...(failed.get(reason) ?? []), modelId]);
+    }
+    for (const [reason, modelIds] of failed) {
+      problems.push(
+        `${label}: ${templateId}: ${modelIds.length} model(s) incomplete (${reason}), e.g. ${modelIds[0]}`,
+      );
+    }
+  }
+  return problems;
 }
 
 async function loadTargets() {
@@ -1495,7 +1793,8 @@ async function runWrite(options) {
     );
   }
   // Coverage is decided against the production file; the test twin receives the same fragment.
-  const generated = generate(source, targets[0].json);
+  const previousOrder = loadPreviousFragmentOrder(targets[0].json);
+  const generated = generate(source, targets[0].json, previousOrder);
 
   // Validate every merged release before writing anything.
   const merges = [];
@@ -1570,7 +1869,8 @@ async function runCheck(options) {
     );
   }
   const problems = [];
-  const generated = source ? generate(source, targets[0].json) : null;
+  const previousOrder = source ? loadPreviousFragmentOrder(targets[0].json) : null;
+  const generated = source ? generate(source, targets[0].json, previousOrder) : null;
 
   const committedFragmentText = await readTextIfExists(
     resolve(repositoryRoot, OUTPUT_PATHS.fragment),
@@ -1624,6 +1924,12 @@ async function runCheck(options) {
       if (!isDeepStrictEqual(candidate, target.json)) {
         problems.push(`${target.relativePath} does not contain the current omp-* catalog entries`);
       }
+    }
+  }
+
+  if (options.requireComplete) {
+    for (const target of targets) {
+      problems.push(...(await templateModelProblems(target.json, target.relativePath)));
     }
   }
 

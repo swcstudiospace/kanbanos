@@ -115,6 +115,7 @@ describe("新目录通过真实 SDK 发出的请求", () => {
         });
         try {
           const model = new AiSdkModelAdapter({ env: {}, retry: { maxAttempts: 1 } }).createModel({
+            providerTrustedBaseUrl: baseUrl,
             providerId: createModelProviderId("fixture"),
             modelId: createModelId(modelId),
             providerConfig: providerConfig.config,

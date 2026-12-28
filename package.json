@@ -64,6 +64,7 @@
     "gen:provider-catalog": "node scripts/gen-provider-catalog.mjs",
     "fetch:provider-reference": "node scripts/fetch-provider-reference.mjs",
     "check:provider-catalog": "node scripts/gen-provider-catalog.mjs --check --require-source",
+    "check:provider-catalog:complete": "node scripts/gen-provider-catalog.mjs --check --require-complete",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
     "knip": "knip",
