@@ -49,9 +49,9 @@ No Proxy 对以上代理来源都生效，支持 `*`、精确 host、host:port�
   [`provider-endpoint-routing.md`](./provider-endpoint-routing.md) 解析最终 URL，再执行 Proxy/No Proxy
   匹配；配置接口自身使用独立 `HttpClientPort`，不得进入 routing 形成递归。
 - 无代理配置或命中显式 No Proxy 时继续使用原生 `fetch`。
-- loopback 目标（`localhost`、`*.localhost`、127.0.0.0/8、未指定地址 `0.0.0.0`/`::`、`::1`）默认直连，不受代理配置影响，无需写进 No Proxy；模型与 MCP HTTP transport 同样适用。调试场景（本机 mitmproxy）可通过显式 `proxyLoopback: true` 网络选项把 loopback 经代理发送，该选项同样适用于模型与 MCP transport。
+- loopback 目标（`localhost`、`*.localhost`、127.0.0.0/8、`::1`）总是直连，不受任何代理配置影响，无需写进 No Proxy；模型与 MCP HTTP transport 同样适用。
 - 本地模型供应商（配置的 `baseURL` 是 loopback、私网字面量 IP 或 localhost 名称）的 origin 一律直连，包括私网 LAN 地址：代理到不了本机，且会拿到提示词和密钥。
-- 带 DNS 钉住的请求经代理时只连到出口校验过的地址（优先 IPv4，该地址失败时依次尝试其余校验地址）；TLS 的 SNI 与证书名称仍使用原 host，由代理 Agent 层强制注入 `servername`，不能只靠请求级选项。`pac+*` 代理、以及非 SOCKS 代理上的明文 `http:` 请求无法兑现钉住，失败关闭。
+- 带 DNS 钉住的请求经代理时只连到出口校验过的地址（优先 IPv4）。`pac+*` 代理、以及非 SOCKS 代理上的明文 `http:` 请求无法兑现钉住，失败关闭。
 - 启用代理时通过 adapter 层统一 fetch 转发，保留响应流，避免破坏 streaming。
 - 当命中了自定义 CA 配置时，adapter 必须确保直连 HTTPS、HTTPS proxy 和 HTTP CONNECT 路径都使用同一份额外信任链；自定义 CA 追加到默认根证书之后，不替换它们。
 - 供应商请求逐跳的 30s 期限只约束建连到响应头；业务错误检测读取响应正文发生在期限之外。

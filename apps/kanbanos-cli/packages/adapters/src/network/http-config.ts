@@ -1,5 +1,5 @@
-import { readFileSync, statSync } from "node:fs";
-import * as tls from "node:tls";
+import { readFileSync } from "node:fs";
+import { rootCertificates } from "node:tls";
 import {
   KANBANOS_AGENT_CA_CERT_ENV_KEY,
   KANBANOS_HTTP_PROXY_ENV_KEY,
@@ -139,45 +139,9 @@ export function loadTlsCaCertificates(options: NetworkTlsOptions): Buffer | unde
  * 直接传给 TLS 连接的 `ca`：自定义 CA 追加到默认根证书之后。
  * 根因：`ca` 会整体替换默认信任链，只传自定义 CA 时公网签发的供应商证书全部校验失败。
  */
-const tlsCaBundleCache = new Map<string, (string | Buffer)[]>();
-
 export function loadTlsCaBundle(options: NetworkTlsOptions): (string | Buffer)[] | undefined {
-  const caCertFile = resolveTlsCaCertFile(options);
-  if (!caCertFile) {
-    return undefined;
-  }
-  // F-7: pinned-dispatcher creation runs per request; cache the bundle
-  // (keyed by file stat so a replaced CA file is re-read) instead of
-  // copying every root certificate on each call.
-  let cacheKey = caCertFile;
-  try {
-    const stat = statSync(caCertFile);
-    cacheKey = `${caCertFile}:${stat.mtimeMs}:${stat.size}`;
-  } catch {
-    // loadTlsCaCertificates below surfaces the read error.
-  }
-  const cached = tlsCaBundleCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
-  const custom = readFileSync(caCertFile);
-  // F-7: some Node builds leave `rootCertificates` empty (system-ca
-  // builds); fall back to the system store when available, and to
-  // Node's default trust (`undefined`) rather than a custom-only
-  // bundle that would reject every public certificate.
-  const systemRoots = (
-    tls as unknown as {
-      getCACertificates?: (type: "default") => (string | Buffer)[];
-    }
-  ).getCACertificates?.("default");
-  const roots =
-    tls.rootCertificates.length > 0 ? tls.rootCertificates : (systemRoots ?? []);
-  if (roots.length === 0) {
-    return undefined;
-  }
-  const bundle = [...roots, custom];
-  tlsCaBundleCache.set(cacheKey, bundle);
-  return bundle;
+  const custom = loadTlsCaCertificates(options);
+  return custom ? [...rootCertificates, custom] : undefined;
 }
 
 function readExplicitNoProxyValue(options: NetworkProxyOptions): string | undefined {

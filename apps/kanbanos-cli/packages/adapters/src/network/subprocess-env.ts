@@ -10,8 +10,6 @@ export interface NetworkEgressEnvPolicy {
   caCertFile?: string;
   httpProxy?: string;
   noProxy?: string;
-  /** F-8: explicit opt-in to proxy loopback targets (local mitmproxy). */
-  proxyLoopback?: boolean;
 }
 
 interface NetworkEgressEnvOptions {

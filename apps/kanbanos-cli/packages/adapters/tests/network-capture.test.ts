@@ -30,15 +30,15 @@ it("CLI 原有 proxy/noProxy 路由与响应不变，目标只记一条，MCP �
     }),
   );
   const httpProxy = await listen(proxy);
-  // loopback 默认直连；F-8 显式 opt-in 后可经代理。MCP 经代理用占位域名由测试代理转回本地上游。
+  // loopback 总是直连，经代理的请求用占位域名，由测试代理转回本地上游。
   const proxied = target.replace("127.0.0.1", "upstream.example");
   const original = globalThis.fetch;
   const batches: NetworkCaptureBatch[] = [];
   const capture = createNodeNetworkCapture("cli", (batch) => batches.push(batch));
   capture.setCaptureId("cli-proxy");
   try {
-    const proxyFetch = createNetworkProxyFetch({ env: {}, httpProxy, proxyLoopback: true });
-    expect(await (await proxyFetch(`${target}/proxy?key=secret`)).text()).toBe("unchanged");
+    const proxyFetch = createNetworkProxyFetch({ env: {}, httpProxy });
+    expect(await (await proxyFetch(`${proxied}/proxy?key=secret`)).text()).toBe("unchanged");
     expect(forwarded).toBe(1);
     const bypass = createNetworkProxyFetch({ env: {}, httpProxy, noProxy: "127.0.0.1" });
     expect(await (await bypass(`${target}/bypass`)).text()).toBe("unchanged");
@@ -51,7 +51,7 @@ it("CLI 原有 proxy/noProxy 路由与响应不变，目标只记一条，MCP �
     await vi.waitFor(() => expect(batches.flatMap((batch) => batch.records)).toHaveLength(2));
     const records = batches.flatMap((batch) => batch.records);
     expect(records.map((record) => record.url)).toEqual([
-      `${target}/proxy?key=%5Bredacted%5D`,
+      `${proxied}/proxy?key=%5Bredacted%5D`,
       `${target}/bypass`,
     ]);
     expect(globalThis.fetch).toBe(original);
