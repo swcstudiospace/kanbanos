@@ -12,7 +12,7 @@ export interface ExecResult {
 export type Exec = (
   command: string,
   args: readonly string[],
-  options: { readonly timeoutMs: number; readonly signal?: AbortSignal; readonly cwd?: string },
+  options: { readonly timeoutMs: number; readonly signal?: AbortSignal; readonly cwd?: string; readonly env?: NodeJS.ProcessEnv },
 ) => Promise<ExecResult>;
 
 /** Runs a command without a shell. Never rejects: a missing binary or timeout resolves with `code: null`. */
@@ -21,7 +21,7 @@ export const defaultExec: Exec = (command, args, options) =>
     execFile(
       command,
       [...args],
-      { timeout: options.timeoutMs, signal: options.signal, cwd: options.cwd, encoding: "utf8", windowsHide: true },
+      { timeout: options.timeoutMs, signal: options.signal, cwd: options.cwd, env: options.env, encoding: "utf8", windowsHide: true },
       (error, stdout, stderr) => {
         if (error === null) {
           resolve({ code: 0, stdout, stderr });

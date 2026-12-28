@@ -307,7 +307,11 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
       workingDirectory,
     });
     // 用户目录已在 loader 前完成原地迁移；不能给项目/插件旧身份加内存兼容旁路。
-    const subagentProfiles = [...kanbanosSubagentProfiles, ...pluginSubagentProfiles];
+    const subagentProfiles = [
+      ...(options.connectorSubagentProfiles ?? []),
+      ...kanbanosSubagentProfiles,
+      ...pluginSubagentProfiles,
+    ];
     const ownsSessionStore = options.sessionStore === undefined;
     const sessionStore =
       options.sessionStore ?? (await openStartupSessionStore(configResult, startupTimer));
@@ -1033,6 +1037,7 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
               return {
                 activeAgents: normalizeAgentProfiles(
                   [
+                    ...(options.connectorSubagentProfiles ?? []),
                     ...(options.runtimeConfig?.subagents?.profiles ?? []),
                     ...parsed.profiles,
                     ...pluginProfiles,
@@ -1065,6 +1070,7 @@ export async function createKanbanOSApp(options: KanbanOSAppOptions): Promise<Ka
       sessionStore,
       sessionMailboxPort,
       ...(options.internalHooks ? { internalHooks: options.internalHooks } : {}),
+      ...(options.hostTools?.length ? { hostTools: options.hostTools } : {}),
       logger,
       executionPort,
       workspaceHookAdmission: workspaceHookRuntimeSecurity?.admission,

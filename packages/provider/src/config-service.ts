@@ -17,6 +17,7 @@ import {
   resolveProviderTemplateName,
 } from "./config/index.js";
 import { resolveOwnedOrder } from "./owned-order.js";
+import { LOCAL_TEMPLATE_ID } from "./resolver.js";
 import type { ModelSelection } from "@kanbanos/shared/model-selection";
 import type { ProviderConfigSnapshot, ProviderSource } from "./sources.js";
 
@@ -92,8 +93,6 @@ function writableProviderOverlay(
   // 已删除的自定义/模板实例没有继承 Provider 身份，迟到操作不能把它复活。
   throw new Error(`Provider 不存在: ${providerId}`);
 }
-
-const LOCAL_TEMPLATE_ID = "local";
 
 function parseIpv4Groups(hostname: string): readonly number[] | null {
   let candidate = hostname;
@@ -644,6 +643,8 @@ export interface ProviderFetchOptions {
    * used instead of global fetch.
    */
   readonly pinnedFetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /** 无 dispatcher（字面量 IP 等无需钉 DNS）时的出口；缺省为 global fetch。 */
+  readonly fetchImpl?: (url: string, init: RequestInit) => Promise<Response>;
 }
 
 /**
@@ -752,7 +753,8 @@ async function dispatchFetch(
     if (options.pinnedFetch) return options.pinnedFetch(url, init);
     throw new Error(`供应商请求 dispatcher 无法兑现 DNS 钉住: ${urlLabelForError(url)}`);
   }
-  return fetch(url, init);
+  // 缺省 global fetch 必须以 `fetch(...)` 形式调用；`(a ?? fetch)(...)` 在部分运行时会抛 Illegal invocation。
+  return options.fetchImpl ? options.fetchImpl(url, init) : fetch(url, init);
 }
 
 function isIpLiteralHost(hostnameRaw: string): boolean {

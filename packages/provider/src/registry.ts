@@ -166,6 +166,7 @@ function freezeView(revision: number, providers: readonly Provider[]): ProviderR
       providerName: provider.providerName,
       templateId: provider.templateId,
       config: provider.config,
+      trustedBaseUrl: provider.trustedBaseUrl,
       models: Object.freeze(
         provider.models.map((model) =>
           Object.freeze({ modelId: model.modelId, config: model.config }),

@@ -6,20 +6,22 @@
  * a crashed child a bounded number of times, and drains in-flight dispatches on toggle-off.
  *
  * The bearer is generated per launch (32 bytes from the OS CSPRNG), lives only in this module's
- * memory, is passed to the child solely via the `KANBANOS_SWARM_BEARER_TOKEN` environment variable,
+ * memory, is passed to the child solely through an inherited pipe FD (`KANBANOS_SWARM_BEARER_FD`),
  * and is attached by the supervisor itself as an `Authorization` header on its own loopback calls.
- * It is never in argv, never logged, never persisted, and never part of any health projection: the
- * supervisor record (child handle + bearer) is internal and `swarm/health` is a projection of it.
+ * It is never in env or argv, never logged, never persisted, and never part of any health projection:
+ * the supervisor record (child handle + bearer) is internal and swarm health is a projection of it.
  * This package's only runtime dependency is the leaf `@kanbanos/shared/substrate-mcp-entry`
  * predicate module (imports nothing; shared never imports connectors, so no cycle); the host
  * validates the health shape against the shared wire schema before it reaches the renderer.
  */
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Agent, request as httpRequest } from "node:http";
-import { createServer, type Socket } from "node:net";
+import type { AddressInfo, Server, Socket } from "node:net";
+import type { Writable } from "node:stream";
 
+import { acquireSupervisorLock, holdListener, PHOENIX_DEFAULT_LOCK_PATH } from "./phoenix-host.js";
 import type { SwarmQuarantinedEntry, SwarmRoster } from "./swarm-roster.js";
 import type { ToolkitToolState } from "./toolkit-state.js";
 
@@ -39,8 +41,12 @@ export const PHOENIX_DRAIN_TIMEOUT_MS = 15_000;
 export const PHOENIX_TERMINATE_GRACE_MS = 1_000;
 /** Environment variable carrying the chosen port to the Phoenix child. */
 export const PHOENIX_PORT_ENV_VAR = "KANBANOS_SWARM_PORT";
-/** Environment variable carrying the per-launch bearer to the Phoenix child. Contract name. */
-export const PHOENIX_BEARER_ENV_VAR = "KANBANOS_SWARM_BEARER_TOKEN";
+/** Environment variable naming the inherited pipe FD the child reads the per-launch bearer from. */
+export const PHOENIX_BEARER_FD_ENV_VAR = "KANBANOS_SWARM_BEARER_FD";
+/** Environment variable naming the inherited listening-socket FD (POSIX only) the child must adopt. */
+export const PHOENIX_SOCKET_FD_ENV_VAR = "KANBANOS_SWARM_SOCKET_FD";
+const PHOENIX_BEARER_FD = 3;
+const PHOENIX_SOCKET_FD = 4;
 /** F-1: responder-binding headers — the responder must prove knowledge of the per-launch bearer (HMAC of a fresh nonce) and report the spawned child's pid before any bearer is sent, and again on the authenticated response over the same pinned socket. Port responses alone (401/200 to any bearer) never establish readiness: a squatter winning the port in the pre-flight/spawn gap cannot forge the proof and never harvests the bearer. */
 export const PHOENIX_CHALLENGE_HEADER = "x-kanbanos-phoenix-challenge";
 export const PHOENIX_PROOF_HEADER = "x-kanbanos-phoenix-proof";
@@ -93,11 +99,20 @@ export class BearerHandle {
 export type PhoenixSupervisorPhase = "absent" | "starting" | "listening" | "draining" | "stopped" | "failed";
 
 /** Internal failure codes; surfaced to the host only as reason codes, never with token material. */
-export type PhoenixFailureReason = "not-bundled" | "bearer_rejected" | "runtime-exit" | "ready-timeout";
+export type PhoenixFailureReason =
+  | "not-bundled"
+  | "bearer_rejected"
+  | "runtime-exit"
+  | "ready-timeout"
+  | "already-running"
+  | "preflight-failed";
+
+/** Why a `stopped` supervisor stopped. */
+export type PhoenixStopReason = "drained" | "drain-timeout" | "cancelled";
 
 /**
  * Supervisor record (internal, never serialized whole): the `child` OS handle and the `bearer`
- * are held only here in Main. `swarm/health` is a projection of this record (see `healthWire`).
+ * are held only here in Main. swarm health is a projection of this record (see `healthWire`).
  */
 export interface PhoenixSupervisorRecord {
   readonly phase: PhoenixSupervisorPhase;
@@ -127,11 +142,15 @@ export interface SwarmRosterWireEntry {
   readonly skills: readonly string[];
 }
 
-/** `swarm/health` wire shape (strict in @kanbanos/shared `kanbanosSwarmHealthSchema`). */
+/** Swarm health wire shape (strict in @kanbanos/shared `kanbanosSwarmHealthSchema`). */
 export interface SwarmHealthWire {
-  readonly status: "down" | "starting" | "ok" | "port-collision" | "draining";
-  /** Present iff Phoenix is listening. */
+  readonly status: "down" | "starting" | "ok" | "port-collision" | "draining" | "stopped";
+  /** Only on `down`/`stopped`; absent on a `down` that precedes the first start. */
+  readonly reason?: Exclude<PhoenixFailureReason, "ready-timeout"> | PhoenixStopReason;
+  /** Present while a port is assigned: `starting` (once bound), `ok`, `port-collision`, `draining`. */
   readonly port?: number;
+  /** Supervision episode counter; consumers drop messages older than the last applied one. */
+  readonly generation: number;
   readonly roster: readonly SwarmRosterWireEntry[];
   readonly quarantined: readonly SwarmQuarantinedEntry[];
 }
@@ -163,7 +182,7 @@ export class PhoenixDispatchError extends Error {
 export interface PhoenixSupervisorOptions {
   /** Phoenix binary (or, in tests, the stub command). Absence surfaces as `ENOENT` at launch. */
   readonly binaryPath: string;
-  /** Binary arguments. Must never contain the bearer; the bearer travels by env only. */
+  /** Binary arguments. Must never contain the bearer; the bearer travels by the pipe FD only. */
   readonly binaryArgs?: readonly string[];
   /** Preferred loopback port; defaults to `PHOENIX_PREFERRED_PORT`. */
   readonly preferredPort?: number;
@@ -172,10 +191,10 @@ export interface PhoenixSupervisorOptions {
   readonly maxLaunchAttempts?: number;
   readonly drainTimeoutMs?: number;
   readonly terminateGraceMs?: number;
-  /** Base environment for the child; the port/bearer variables are set on top of it. */
+  /** Base environment for the child; the port/FD variables are set on top of it. */
   readonly baseEnv?: NodeJS.ProcessEnv;
-  /** Ephemeral fallback port source; injectable seam for pre-flight failure tests. */
-  readonly ephemeralPort?: () => Promise<number>;
+  /** Singleton supervision lock file; defaults to the per-user `~/.kanbanos` path. */
+  readonly lockPath?: string;
 }
 
 type LaunchOutcome =
@@ -183,7 +202,6 @@ type LaunchOutcome =
   | { readonly kind: "exited" }
   | { readonly kind: "bearer_rejected" }
   | { readonly kind: "absent" }
-  | { readonly kind: "squatted" }
   | { readonly kind: "timeout" };
 
 function sleep(ms: number): Promise<void> {
@@ -254,7 +272,7 @@ function assertBinaryArgsClean(args: readonly string[], bearerToken?: string, sc
           [...bearer].reverse().join(""),
         ];
   const reject = (): never => {
-    throw new Error("phoenix binaryArgs must not contain bearer/header material; the bearer travels by env only");
+    throw new Error("phoenix binaryArgs must not contain bearer/header material; the bearer travels by pipe FD only");
   };
   // No short sliding windows: a 12-char window of an encoded form matches
   // benign long hex/base64 ids/hashes by chance and blocks launch. Full
@@ -402,30 +420,41 @@ function scrubbedBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return env;
 }
 
-/** True when binding `127.0.0.1:<port>` fails (in practice `EADDRINUSE`). The probe socket is released at once. */
-function portInUse(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const probe = createServer();
-    probe.once("error", () => resolve(true));
-    probe.listen(port, PHOENIX_LOOPBACK_HOST, () => {
-      probe.close(() => resolve(false));
-    });
-  });
+/** 进程状态与启动时间；读不到返回 null。非 Linux 走子进程且必须异步，Electron Main 的事件循环不能被 PowerShell 卡住。 */
+async function readProcessStat(pid: number): Promise<{ state: string; startTime: string } | null> {
+  try {
+    if (process.platform === "linux") {
+      const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const close = raw.lastIndexOf(")");
+      if (close < 0) return null;
+      const rest = raw.slice(close + 2).split(" ");
+      return { state: rest[0] ?? "", startTime: rest[19] ?? "" };
+    }
+    if (process.platform === "win32") {
+      const text = await readCommandOutput(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString("o") }`],
+        2_000,
+      );
+      if (text === null || text === "") return null;
+      return { state: "R", startTime: text.split(/\r?\n/)[0]?.trim() ?? "" };
+    }
+    const text = await readCommandOutput("ps", ["-o", "stat=,lstart=", "-p", String(pid)], 500);
+    const state = text?.split(/\s+/)[0] ?? "";
+    if (text === null || state === "") return null;
+    // F-5: keep the raw lstart string — Date.parse+floor collapsed distinct
+    // spellings to the same second and widened same-second pid-reuse collisions.
+    return { state, startTime: text.slice(state.length).trim().replace(/\s+/g, " ") };
+  } catch {
+    return null;
+  }
 }
 
-/** An OS-assigned free loopback port: bind `127.0.0.1:0`, read the port, release. */
-function ephemeralPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once("error", reject);
-    probe.listen(0, PHOENIX_LOOPBACK_HOST, () => {
-      const address = probe.address();
-      if (typeof address !== "object" || address === null) {
-        probe.close(() => reject(new Error("ephemeral port probe returned no address")));
-        return;
-      }
-      const port = address.port;
-      probe.close(() => resolve(port));
+/** 非零退出、超时或启动失败返回 null。 */
+function readCommandOutput(command: string, args: string[], timeoutMs: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: "utf8", timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
+      resolve(error === null ? stdout.trim() : null);
     });
   });
 }
@@ -440,7 +469,9 @@ export class PhoenixSupervisor {
   readonly #drainTimeoutMs: number;
   readonly #terminateGraceMs: number;
   readonly #baseEnv: NodeJS.ProcessEnv;
-  readonly #ephemeralPort: () => Promise<number>;
+  readonly #lockPath: string;
+  #releaseLock: (() => void) | null = null;
+  #stopReason: PhoenixStopReason = "cancelled";
 
   #phase: PhoenixSupervisorPhase = "absent";
   #child: ChildProcess | null = null;
@@ -456,6 +487,8 @@ export class PhoenixSupervisor {
   #startPromise: Promise<void> | null = null;
   #drainPromise: Promise<void> | null = null; // F-47: lets start() await an in-progress drain instead of losing the request
   #stopRequested = false;
+  /** 每次 drain()/stop() 递增；排队中的 start() 据此判断自己是否已被之后的关闭撤销。 */
+  #offEpoch = 0;
   #probeAbortController: AbortController | null = null; // F-1: aborted on child exit / stop so a hanging readiness probe settles promptly instead of at the ready deadline
   /** F-1: bumped by start/drain/stop; a crash-relaunch captured under an older generation must not spawn after drain/stop settled. */
   #lifecycleGeneration = 0;
@@ -473,7 +506,7 @@ export class PhoenixSupervisor {
     const copiedArgs: string[] = [];
     for (let i = 0; i < (options.binaryArgs?.length ?? 0); i += 1) {
       const a: unknown = options.binaryArgs![i];
-      if (typeof a !== "string") throw new Error("phoenix binaryArgs must be strings; the bearer travels by env only");
+      if (typeof a !== "string") throw new Error("phoenix binaryArgs must be strings; the bearer travels by pipe FD only");
       copiedArgs.push(a);
     }
     this.#binaryArgs = Object.freeze(copiedArgs);
@@ -488,7 +521,7 @@ export class PhoenixSupervisor {
     this.#drainTimeoutMs = options.drainTimeoutMs ?? PHOENIX_DRAIN_TIMEOUT_MS;
     this.#terminateGraceMs = options.terminateGraceMs ?? PHOENIX_TERMINATE_GRACE_MS;
     this.#baseEnv = scrubbedBaseEnv(options.baseEnv ?? process.env);
-    this.#ephemeralPort = options.ephemeralPort ?? ephemeralPort;
+    this.#lockPath = options.lockPath ?? PHOENIX_DEFAULT_LOCK_PATH;
   }
 
   get phase(): PhoenixSupervisorPhase {
@@ -518,29 +551,27 @@ export class PhoenixSupervisor {
     };
   }
 
-  /** `swarm/health` projection of the record plus the roster (exposed in every Phoenix state). */
+  /** Swarm health projection of the record plus the roster (exposed in every Phoenix state). */
   healthWire(roster: SwarmRoster): SwarmHealthWire {
     const wireRoster = projectSwarmRoster(roster);
     const quarantined = roster.quarantined.map((entry) => ({ id: entry.id, reason: entry.reason }));
+    const base = { generation: this.#lifecycleGeneration, roster: wireRoster, quarantined };
+    const port = this.#port === null ? {} : { port: this.#port };
     switch (this.#phase) {
       case "starting":
-        return { status: "starting", roster: wireRoster, quarantined };
+        return { status: "starting", ...(this.#chosenPort === null ? {} : { port: this.#chosenPort }), ...base };
       case "listening":
-        return {
-          status: this.#portSource === "fallback" ? "port-collision" : "ok",
-          ...(this.#port === null ? {} : { port: this.#port }),
-          roster: wireRoster,
-          quarantined,
-        };
+        return { status: this.#portSource === "fallback" ? "port-collision" : "ok", ...port, ...base };
       case "draining":
-        return {
-          status: "draining",
-          ...(this.#port === null ? {} : { port: this.#port }),
-          roster: wireRoster,
-          quarantined,
-        };
-      default:
-        return { status: "down", roster: wireRoster, quarantined };
+        return { status: "draining", ...port, ...base };
+      case "stopped":
+        return { status: "stopped", reason: this.#stopReason, ...base };
+      case "absent":
+      case "failed": {
+        // `ready-timeout` 只是内部细分；线上统一为"重启次数耗尽"。
+        const reason = this.#failureReason === "ready-timeout" ? "runtime-exit" : this.#failureReason;
+        return { status: "down", ...(reason === null ? {} : { reason }), ...base };
+      }
     }
   }
 
@@ -597,6 +628,7 @@ export class PhoenixSupervisor {
    */
   async start(): Promise<PhoenixSupervisorStatus> {
     if (this.#phase === "listening") return this.status();
+    const offEpoch = this.#offEpoch;
     // F-47: a start requested during drain must not return the draining
     // status and be lost — wait for the drain to settle, then re-enter so
     // this same request launches once the supervisor reaches `stopped`.
@@ -604,13 +636,13 @@ export class PhoenixSupervisor {
       const pending = this.#drainPromise;
       if (pending !== null) await pending;
       else await new Promise<void>((resolve) => setImmediate(resolve));
-      return this.start();
+      // 修复：开→关→开→关 落在同一次 drain 内时，第二次 drain() 只返回共享 promise，
+      // 排队的 start() 随后照常启动，留下已关闭却仍在运行的 Phoenix（规格 § Drain、验收 26）。
+      return this.#offEpoch === offEpoch ? this.start() : this.status();
     }
     if (this.#startPromise !== null) {
+      // 等待期间发生的 drain()/stop() 晚于本次请求，不得在其后再启动。
       await this.#startPromise;
-      // Read the phase through the getter here: the await above may have let a drain
-      // begin, so the compiler's narrowed type for #phase no longer reflects reality.
-      if (this.#drainPromise !== null || this.phase === "draining") return this.start();
       return this.status();
     }
     // F-5: an authenticated 401 is terminal with no retry this boot — a second
@@ -627,6 +659,8 @@ export class PhoenixSupervisor {
     this.#failureRetryable = false;
     this.#launchAttempts = 0;
     this.#port = null;
+    this.#chosenPort = null;
+    this.#portSource = null;
     const startPromise = this.#preFlightAndLaunch().then(
       () => undefined,
       () => undefined,
@@ -651,6 +685,7 @@ export class PhoenixSupervisor {
     // F-47: expose the in-flight drain so a concurrent start() can await
     // settlement (and then launch) instead of returning `draining` at once.
     // Concurrent drains share this promise (both settle together).
+    this.#offEpoch += 1;
     if (this.#drainPromise !== null) return this.#drainPromise;
     const promise = this.#drainInner();
     this.#drainPromise = promise;
@@ -667,18 +702,19 @@ export class PhoenixSupervisor {
       this.#stopRequested = true;
       this.#probeAbortController?.abort(); // F-1: cancel any in-flight readiness probe so drain settles promptly
       this.#bearer.revoke();
-      // F-4: toggle-off must clear a terminal failure so toggle-on (start)
-      // can retry; otherwise a failed phase refuses non-retryable starts forever.
-      if (this.#phase === "failed") {
-        this.#phase = "stopped";
-        this.#failureReason = null;
-        this.#failureRetryable = false;
-      }
+      // 规格 § Drain：从 `down` 关闭不改写健康状态（保留原 reason），但必须放开下次
+      // start() 的重试，否则终态失败在开关一轮后仍被拒绝。
+      if (this.#phase === "failed") this.#failureRetryable = true;
       return;
     }
     this.#stopRequested = true;
     this.#probeAbortController?.abort(); // F-1: cancel any in-flight readiness probe so drain settles promptly
     this.#lifecycleGeneration += 1; // F-1: invalidate any crash-relaunch captured before drain
+    const wasListening = this.#phase === "listening";
+    // Only a not-yet-serving (starting) episode is cancelled; a listening
+    // episode keeps its reason until settlement below (drained/drain-timeout),
+    // so a repeated drain can never overwrite a terminal reason with cancelled.
+    if (!wasListening) this.#stopReason = "cancelled";
     this.#phase = "draining";
     if (this.#inFlight > 0) {
       const timeout = sleepCancellable(this.#drainTimeoutMs);
@@ -691,6 +727,8 @@ export class PhoenixSupervisor {
       timeout.cancel();
       this.#inFlightDrained.delete(resolveDrained); // F-25: remove only this drain's resolver (timeout path)
     }
+    // 只有真正在服务过的 episode 才能声称 drained；超时仍有在途调用则如实报 drain-timeout。
+    if (wasListening) this.#stopReason = this.#inFlight === 0 ? "drained" : "drain-timeout";
     // F-4: await (and only clear) each run's own promise; a crash relaunch that
     // replaced #startPromise must settle before we terminate child state.
     while (this.#startPromise !== null) {
@@ -708,6 +746,12 @@ export class PhoenixSupervisor {
 
   /** Immediate stop (app quit after drain, cleanup): terminate only the tracked child, revoke the bearer. */
   async stop(): Promise<void> {
+    this.#offEpoch += 1;
+    if (this.#phase === "listening" || this.#phase === "draining") {
+      this.#stopReason = this.#inFlight === 0 ? "drained" : "drain-timeout";
+    } else if (this.#phase !== "stopped") {
+      this.#stopReason = "cancelled";
+    }
     this.#stopRequested = true;
     this.#probeAbortController?.abort(); // F-1: cancel any in-flight readiness probe so stop settles promptly
     this.#lifecycleGeneration += 1; // F-1: invalidate any crash-relaunch captured before stop
@@ -723,26 +767,48 @@ export class PhoenixSupervisor {
     this.#port = null;
     this.#chosenPort = null;
     if (this.#phase !== "absent") this.#phase = "stopped";
+    this.#releaseLock?.();
+    this.#releaseLock = null;
   }
 
   async #preFlightAndLaunch(): Promise<void> {
     this.#phase = "starting";
+    // 第 0 步：单例锁先于任何端口绑定；锁持有到 stop()，拿不到就绝不启动第二个 Phoenix。
     try {
-      // Pre-flight: bind the preferred port ourselves. Occupied means fallback — never probe,
-      // kill, or adopt whatever owns 4041; the occupant is untouched.
-      let port = this.#preferredPort;
-      let source: "preferred" | "fallback" = "preferred";
-      if (await portInUse(this.#preferredPort)) {
-        port = await this.#ephemeralPort();
-        source = "fallback";
-      }
-      this.#chosenPort = port;
-      this.#portSource = source;
-      await this.#launchLoop(port, source);
+      this.#releaseLock ??= acquireSupervisorLock(this.#lockPath);
     } catch {
-      // Unexpected pre-flight/launch errors (e.g. ephemeralPort) must settle, never stick at starting.
-      this.#settleFailedUnexpectedly();
+      this.#settlePreflight("preflight-failed");
+      return;
     }
+    if (this.#releaseLock === null) {
+      this.#settlePreflight("already-running");
+      return;
+    }
+    await this.#launchLoop();
+  }
+
+  /** Terminal outcome reached before any spawn; a later start() may retry. */
+  #settlePreflight(reason: "already-running" | "preflight-failed"): void {
+    this.#chosenPort = null;
+    this.#failureReason = reason;
+    this.#failureRetryable = true;
+    this.#phase = this.#stopRequested ? "stopped" : "failed";
+  }
+
+  /**
+   * Bind-and-hold for one launch: the port in use this episode (preferred at first), else a sticky
+   * ephemeral fallback. Never probes, kills or adopts whatever owns an occupied port.
+   */
+  async #holdLaunchPort(): Promise<Server | null> {
+    const wanted = this.#chosenPort ?? this.#preferredPort;
+    const held = await holdListener(PHOENIX_LOOPBACK_HOST, wanted).catch(() =>
+      holdListener(PHOENIX_LOOPBACK_HOST, 0).catch(() => null),
+    );
+    if (held === null) return null;
+    this.#chosenPort = (held.address() as AddressInfo).port;
+    this.#portSource =
+      this.#chosenPort === this.#preferredPort && this.#portSource !== "fallback" ? "preferred" : "fallback";
+    return held;
   }
 
   /** Settles a still-`starting` supervisor after an unexpected launch error. */
@@ -755,11 +821,11 @@ export class PhoenixSupervisor {
     this.#phase = this.#stopRequested ? "stopped" : "failed";
   }
 
-  async #launchLoop(initialPort: number, initialSource: "preferred" | "fallback"): Promise<void> {
+  async #launchLoop(): Promise<void> {
     try {
-      await this.#launchLoopInner(initialPort, initialSource);
+      await this.#launchLoopInner();
     } catch {
-      // F-15: settle at loop level (e.g. ephemeralPort failure after a crash) so
+      // F-15: settle at loop level (e.g. a synchronous spawn failure) so
       // startPromise callers never hang/reject and bearer/child state stays consistent.
       try {
         await this.#terminateChild();
@@ -776,21 +842,32 @@ export class PhoenixSupervisor {
     }
   }
 
-  async #launchLoopInner(initialPort: number, initialSource: "preferred" | "fallback"): Promise<void> {
-    let port = initialPort;
-    let source = initialSource;
-    let squatRetries = 0;
+  async #launchLoopInner(): Promise<void> {
     while (this.#launchAttempts < this.#maxLaunchAttempts) {
       if (this.#stopRequested) {
         this.#phase = "stopped";
         return;
       }
       this.#phase = "starting";
-      this.#portSource = source;
-      this.#chosenPort = port;
+      const held = await this.#holdLaunchPort();
+      if (held === null) {
+        this.#settlePreflight("preflight-failed");
+        return;
+      }
+      if (this.#stopRequested) {
+        held.close();
+        this.#phase = "stopped";
+        return;
+      }
+      const port = this.#chosenPort!;
       const bearer = BearerHandle.generate();
       this.#bearer = bearer;
-      const outcome = await this.#launchOnce(port, bearer);
+      let outcome: LaunchOutcome;
+      try {
+        outcome = await this.#launchOnce(held, port, bearer);
+      } finally {
+        if (held.listening) held.close();
+      }
       if (outcome.kind === "ready" && this.#stopRequested) {
         await this.#terminateChild();
         this.#child = null;
@@ -827,23 +904,6 @@ export class PhoenixSupervisor {
         this.#phase = "stopped";
         return;
       }
-      if ((outcome.kind === "exited" || outcome.kind === "timeout" || outcome.kind === "squatted") && source === "preferred" && port === this.#preferredPort) {
-        // Race window: pre-flight passed but 4041 was taken before Phoenix bound it. One
-        // collision consumes one fallback launch against the same cap; fallback is then sticky.
-        if (await portInUse(this.#preferredPort)) {
-          port = await this.#ephemeralPort();
-          source = "fallback";
-          this.#portSource = source;
-          this.#chosenPort = port;
-        }
-      } else if ((outcome.kind === "exited" || outcome.kind === "timeout" || outcome.kind === "squatted") && source === "fallback") {
-        // F-3: the pre-flight ephemeral port may be squatted in the gap before the child binds it; re-pick a fresh ephemeral port instead of rebinding the squatted one every attempt.
-        if (await portInUse(port)) {
-          port = await this.#ephemeralPort();
-          this.#portSource = source;
-          this.#chosenPort = port;
-        }
-      }
       if (this.#launchAttempts >= this.#maxLaunchAttempts) {
         this.#failureReason =
           outcome.kind === "timeout" ? "ready-timeout" : "runtime-exit";
@@ -853,29 +913,44 @@ export class PhoenixSupervisor {
         this.#phase = "failed";
         return;
       }
-      // Crash (not collision): relaunch on the same port with a fresh bearer while attempts remain.
+      // Relaunch with a fresh bearer; the next hold re-uses this port or falls back if it was taken.
     }
     this.#failureReason = "runtime-exit";
     this.#phase = "failed";
   }
 
-  async #launchOnce(port: number, bearer: BearerHandle): Promise<LaunchOutcome> {
+  async #launchOnce(held: Server, port: number, bearer: BearerHandle): Promise<LaunchOutcome> {
     const header = bearer.authorizationHeader();
     assertBinaryArgsClean(this.#binaryArgs, header?.slice("Bearer ".length));
     // binaryPath: screen only for actual bearer material/fragments (screenMarkers=false) — marker substrings in dir/file names (…/token-server, …/auth-helper) are legitimate.
     assertBinaryArgsClean([this.#binaryPath], header?.slice("Bearer ".length), false); // F-6: path screened only for an actual bearer value, never marker substrings in legitimate paths
     const generation = this.#lifecycleGeneration;
+    // 端口交接：POSIX 上把持有中的监听 FD 直接传给子进程，端口从未空出，没有 TOCTOU。
+    // Windows 无法继承监听句柄，只能释放后由子进程重新绑定；残余窗口靠就绪探针的
+    // HMAC proof + pid 兜底（抢占者拿不到 bearer，也永远不会被判为 ready）。
+    // Node 不公开监听句柄的 FD（stdio 也不接受 net.Server 本身），只能读内部 `_handle.fd`。
+    const internals = held as unknown as { readonly _handle: { readonly fd: number } };
+    const socketFd = process.platform === "win32" ? null : internals._handle.fd;
+    if (socketFd === null) held.close();
+    // bearer 只走继承的管道 FD：环境变量对同用户的其他进程可读，且会被孙进程继承。
     const child = spawn(this.#binaryPath, [...this.#binaryArgs], {
       env: {
         ...this.#baseEnv,
         [PHOENIX_PORT_ENV_VAR]: String(port),
-        [PHOENIX_BEARER_ENV_VAR]: header === null ? "" : header.slice("Bearer ".length),
+        [PHOENIX_BEARER_FD_ENV_VAR]: String(PHOENIX_BEARER_FD),
+        ...(socketFd === null ? {} : { [PHOENIX_SOCKET_FD_ENV_VAR]: String(PHOENIX_SOCKET_FD) }),
       },
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "ignore", "pipe", ...(socketFd === null ? [] : [socketFd])],
       windowsHide: true,
     });
+    // 必须在 spawn 返回的同一同步段关闭本进程副本：事件循环一转，Main 就会抢走连接。
+    if (held.listening) held.close();
     this.#child = child;
     this.#launchAttempts += 1;
+    const bearerPipe = child.stdio?.[PHOENIX_BEARER_FD] as Writable | null | undefined;
+    // 子进程先退出会触发 EPIPE；退出本身由下面的 exit 路径分类。
+    bearerPipe?.on("error", () => undefined);
+    if (header !== null) bearerPipe?.end(`${header.slice("Bearer ".length)}\n`, () => bearerPipe.destroy());
 
     let spawnCode: string | undefined;
     let exited = false;
@@ -910,7 +985,7 @@ export class PhoenixSupervisor {
         this.#port = null;
         this.#bearer.revoke();
         this.#phase = "starting";
-        const relaunchPromise = this.#launchLoop(port, this.#portSource ?? "preferred").then(
+        const relaunchPromise = this.#launchLoop().then(
           () => undefined,
           () => this.#settleFailedUnexpectedly(),
         );
@@ -1015,58 +1090,20 @@ export class PhoenixSupervisor {
     const agent = new Agent({ keepAlive: true, maxSockets: 1 });
     // F-5: pin spawned-child identity ONCE for the whole readiness sequence
     // (not recaptured per poll iteration, which reset pid-reuse pinning), and
-    // liveness re-reads /proc synchronously (no spawn); on other platforms
-    // pidAlive re-runs ps/powershell on every check to re-verify start time
-    // and zombie state (F-4) — kill(pid,0) alone passes zombies/reused pids.
-    // Fail closed until the non-Linux pin is captured.
-    let procCache: { pid: number; at: number; val: { state: string; startTime: string } | null } | null = null;
-    const procStatUncached = (pid: number): { state: string; startTime: string } | null => { // F-6: 250ms TTL — sync ps/powershell per check stalls the readiness loop past its deadline; the fresh-dial send still gates on proof+pid headers + direct-child handle liveness
-      // F-4: never serve the 250ms cache — a pid reused within the window after the genuine child exits would return the dead child's cached startTime and pass pidAlive's equality check for the reuser. Every pin capture / liveness check computes fresh; the cache is write-only bookkeeping.
-      const compute = (): { state: string; startTime: string } | null => {
-      try {
-        if (process.platform === "linux") {
-          const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
-          const close = raw.lastIndexOf(")");
-          if (close < 0) return null;
-          const rest = raw.slice(close + 2).split(" ");
-          return { state: rest[0] ?? "", startTime: rest[19] ?? "" };
-        }
-        if (process.platform === "win32") {
-          const out = spawnSync(
-            "powershell.exe",
-            ["-NoProfile", "-NonInteractive", "-Command", `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString("o") }`],
-            { encoding: "utf8", timeout: 2_000, windowsHide: true },
-          );
-          const text = typeof out.stdout === "string" ? out.stdout.trim() : "";
-          if (out.status !== 0 || text === "") return null;
-          return { state: "R", startTime: text.split(/\r?\n/)[0]?.trim() ?? "" };
-        }
-        const stat = spawnSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 500 });
-        const text = typeof stat.stdout === "string" ? stat.stdout.trim() : "";
-        const state = text.split(/\s+/)[0] ?? "";
-        if (stat.status !== 0 || state === "") return null;
-        const rawStart = text.slice(state.length).trim().replace(/\s+/g, " ");
-        // F-5: keep the raw lstart string — Date.parse+floor collapsed
-        // distinct spellings to the same second and widened same-second
-        // pid-reuse collisions.
-        return { state, startTime: rawStart };
-      } catch { return null; }
-      };
-      const val = compute();
-      procCache = { pid, at: Date.now(), val };
-      return val;
-    };
+    // liveness re-reads OS process state on every check (F-4) — kill(pid,0)
+    // alone passes zombies/reused pids. Fail closed until the pin is captured.
     const pinnedChildPid = expectedChild.pid;
-    let childStartTime = pinnedChildPid !== undefined ? procStatUncached(pinnedChildPid)?.startTime : undefined;
-    if (childStartTime === "") childStartTime = undefined;
+    let childStartTime = pinnedChildPid !== undefined ? (await readProcessStat(pinnedChildPid))?.startTime : undefined;
+    // 读取是异步的：期间子进程若已退出被回收，读到的可能是复用该 pid 的进程，丢弃。
+    if (childStartTime === "" || !childStillOurs()) childStartTime = undefined;
     // F-6: no cached-true on non-Linux — kill(pid,0) succeeds for zombies and
     // just-reused pids, so every check re-verifies start time + zombie state.
-    const pidAlive = (): boolean => {
+    const pidAlive = async (): Promise<boolean> => {
       const pid = expectedChild.pid;
       if (pid === undefined) return false;
       try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EPERM") return false; }
       if (process.platform === "linux") {
-        const now = procStatUncached(pid);
+        const now = await readProcessStat(pid);
         if (now === null || now.state.startsWith("Z")) return false;
         if (childStartTime) return now.startTime !== "" && now.startTime === childStartTime;
         return false; // no spawn-time pin: never lazily pin the current pid holder (may be a reuser)
@@ -1079,11 +1116,13 @@ export class PhoenixSupervisor {
       // F-4: every check re-verifies on non-Linux too — kill(pid,0) alone
       // passes zombies and just-exited/reused pids whose exit event has
       // not been processed, reopening the fresh-dial bearer-harvest race.
-      const now = procStatUncached(pid);
+      const now = await readProcessStat(pid);
       if (now === null) return false; // F-3: fail closed — a transient ps/powershell failure must not pass the fresh-dial liveness gate on the child handle alone (zombie/reused pid could harvest the bearer)
       return !now.state.startsWith("Z") && now.startTime !== "" && now.startTime === childStartTime;
     };
-    const childSendable = (): boolean => childStillOurs() && pidAlive();
+    // The handle check runs again after the await: the child can exit while the OS is queried.
+    const childSendable = async (): Promise<boolean> =>
+      childStillOurs() && (await pidAlive()) && childStillOurs();
     try {
     while (Date.now() < deadline) {
       if (isExited() || this.#stopRequested) return { kind: "exited" };
@@ -1112,17 +1151,17 @@ export class PhoenixSupervisor {
         // with an unauthenticated challenge on a fresh socket (proof+pid
         // require bearer knowledge a squatter does not have), pin the bearer
         // to that socket when it is reusable, and gate every send on
-        // synchronous OS liveness (kill(pid,0)), not cached exit state.
+        // fresh OS liveness, not cached exit state.
         // F-23: kill(pid,0) succeeds on zombies and reused pids — on Linux
         // also require /proc state != Z (zombie child not yet reaped by us)
         // and the same start-time captured for this spawned child, so a
         // squatter binding the port after the genuine child died (or pid
         // reuse) can never pass childSendable() on the fresh-dial path.
-        // F-4: synchronous OS liveness on every platform — /proc on Linux,
-        // `ps` on other POSIX, `tasklist` on Windows. kill(pid,0)+cached exit
+        // F-4: OS liveness on every platform — /proc on Linux,
+        // `ps` on other POSIX, PowerShell on Windows. kill(pid,0)+cached exit
         // flags alone pass zombies/just-exited children whose exit event
         // libuv has not processed, reopening the fresh-dial harvest race.
-        // F-5: procStatUncached/childStartTime/pidAlive/childSendable are pinned once above, outside the poll loop.
+        // F-5: childStartTime/pidAlive/childSendable are pinned once above, outside the poll loop.
         const unauthenticated = await this.#probeOnce(port, null, budget(), { [PHOENIX_CHALLENGE_HEADER]: nonce }, agent, undefined, undefined, probeAbort.signal); // F-1: cancelled on child exit/stop
         const reusePinned = unauthenticated.socket !== undefined && !unauthenticated.socket.destroyed && !this.#forbidsReuse(unauthenticated.headers);
         if (unauthenticated.status === 401 && header !== null && token !== null && this.#isBoundResponder(unauthenticated.headers, nonce, token, expectedChild)) {
@@ -1138,13 +1177,13 @@ export class PhoenixSupervisor {
             if (
               freshUnauthenticated.status === 401 &&
               this.#isBoundResponder(freshUnauthenticated.headers, freshNonce, token, expectedChild) &&
-              childSendable()
+              (await childSendable())
             ) {
               const freshReusable = freshUnauthenticated.socket !== undefined && !freshUnauthenticated.socket.destroyed && !this.#forbidsReuse(freshUnauthenticated.headers);
               // F-6/F-7: send on the pinned fresh socket when reusable; when
               // the fresh response forbids reuse (Connection: close after
               // every response), send the authenticated probe on a fresh
-              // dial gated by the fresh proof+pid above and synchronous
+              // dial gated by the fresh proof+pid above and
               // childSendable() at send time (beforeSend) — skipping it
               // would never become ready against a close-mode Phoenix.
               // F-6: close-mode Phoenix (Connection: close on every response)
@@ -1211,7 +1250,7 @@ export class PhoenixSupervisor {
     extraHeaders: Record<string, string> = {},
     agent?: Agent,
     expectedSocket?: Socket,
-    beforeSend?: () => boolean,
+    beforeSend?: () => Promise<boolean>,
     signal?: AbortSignal, // F-1: abort on child exit / stop so a hanging squatter cannot hold the probe to the ready deadline
   ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; socket: Socket | undefined }> {
     return new Promise((resolve, reject) => {
@@ -1271,7 +1310,7 @@ export class PhoenixSupervisor {
       // F-4: end the request only once the assigned socket is proven identical
       // to the pinned one, so no Authorization header leaves this process on a
       // swapped socket.
-      const send = () => {
+      const send = async () => {
         if (socket === undefined) socket = request.socket as Socket | undefined; // F-4: re-read pre-assigned socket if 'socket' event already fired
         if (sent || settled) return;
         // F-68: re-validate at send time — a timeout/destroy racing socket
@@ -1302,14 +1341,19 @@ export class PhoenixSupervisor {
         }
         // F-7: on a fresh dial (unauthenticated response forbade reuse) the
         // socket cannot be pinned to the proven one; recheck child liveness
-        // synchronously at send time so the bearer is never written once the
-        // spawned child has exited.
-        if (beforeSend !== undefined && !beforeSend()) {
-          fail(new Error("phoenix readiness probe socket changed"));
-          request.destroy();
-          return;
+        // at send time so the bearer is never written once the spawned child
+        // has exited.
+        if (beforeSend !== undefined) {
+          const alive = await beforeSend().catch(() => false);
+          // 检查期间请求可能已超时/取消，连接也可能已断开。
+          if (settled || request.destroyed) return;
+          if (!alive || socket.destroyed) {
+            fail(new Error("phoenix readiness probe socket changed"));
+            request.destroy();
+            return;
+          }
         }
-        // F-2: bearer enters the request only here — synchronously after the
+        // F-2: bearer enters the request only here — after the
         // pinned-socket identity check, on the socket that returned the proof.
         for (const [k, v] of Object.entries(extraHeaders)) request.setHeader(k, v);
         if (authorization !== null) request.setHeader("authorization", authorization);
@@ -1327,11 +1371,11 @@ export class PhoenixSupervisor {
         if (socket.connecting) {
           if (!connectWaitArmed) {
             connectWaitArmed = true;
-            socket.once("connect", () => send());
+            socket.once("connect", () => void send().catch(fail));
           }
           return;
         }
-        send();
+        void send().catch(fail);
       };
       request.on("socket", (assigned: Socket) => {
         socket = assigned;

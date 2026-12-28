@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  KNOWN_AWS_REGIONS,
   classifyProviderLoginRule,
   collectLoginRuleHooks,
   declarativeProviderLoginFlow,
@@ -30,10 +31,17 @@ describe("provider login rules (generated)", () => {
         ),
         "utf8",
       ),
-    ) as { providers: { id: string; disposition: string; loginKind?: string }[] };
-    // 规则文件覆盖 login-required 的供应商，以及已有模板/被排除但带声明式 loginKind 的供应商。
+    ) as {
+      providers: { id: string; disposition: string; loginKind?: string; reason?: string }[];
+    };
+    // 规则文件覆盖 login-required、decided-out 的供应商，以及带声明式 loginKind 的供应商。
     const loginRequired = coverage.providers
-      .filter((entry) => entry.disposition === "login-required" || entry.loginKind !== undefined)
+      .filter(
+        (entry) =>
+          entry.disposition === "login-required" ||
+          entry.loginKind !== undefined ||
+          entry.reason === "decided-out",
+      )
       .map((entry) => entry.id);
     expect(rulesFile.providers.map((entry) => entry.id)).toEqual([...loginRequired].sort());
     expect(new Set(rulesFile.providers.map((entry) => entry.id)).size).toBe(
@@ -66,10 +74,18 @@ describe("provider login rules (generated)", () => {
     expect(classify("bedrock-mantle")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("gitlab-duo")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("antigravity-cli")).toEqual({ flow: "hook", hooks: ["antigravity-cli"] });
-    expect(classify("amazon-bedrock")).toEqual({ flow: "hook", hooks: ["aws-bedrock"] });
-    expect(classify("local")).toEqual({ flow: "keyless", hooks: [] });
+    // amazon-bedrock 移出 hook（aws-bedrock 凭据录入登录原生执行），同 bedrock-mantle 口径。
+    expect(classify("amazon-bedrock")).toEqual({ flow: "declarative", hooks: [] });
+    // azure 经原生 credential-entry 登录产出 {apiKey, tenantHost} 登录绑定凭据。
+    expect(classify("azure")).toEqual({ flow: "declarative", hooks: [] });
+    expect(classify("kiro")).toEqual({ flow: "declarative", hooks: [] });
     expect(classify("web")).toEqual({ flow: "keyless", hooks: [] });
     // bedrock-mantle 移出 keyless（凭据录入登录），见上方 declarative 断言。
+  });
+
+  it("KNOWN_AWS_REGIONS contains mx-central-1 but not the non-region mex-central-1", () => {
+    expect(KNOWN_AWS_REGIONS.has("mx-central-1")).toBe(true);
+    expect(KNOWN_AWS_REGIONS.has("mex-central-1")).toBe(false);
   });
 
   it("collectLoginRuleHooks ignores empty strings and non-object endpoint blocks", () => {
@@ -198,6 +214,20 @@ describe("declarativeProviderLoginFlow", () => {
     });
   });
 
+  it("maps the amazon-bedrock env-hook rule to the credential-entry flow", () => {
+    expect(declarativeProviderLoginFlow(entry("amazon-bedrock"))).toEqual({
+      ok: true,
+      flow: { kind: "credential-entry", providerId: "amazon-bedrock" },
+    });
+  });
+
+  it("maps the azure rule to the credential-entry flow", () => {
+    expect(declarativeProviderLoginFlow(entry("azure"))).toEqual({
+      ok: true,
+      flow: { kind: "credential-entry", providerId: "azure" },
+    });
+  });
+
   it("maps the cloudflare-workers-ai native custom rule to the credential-entry flow", () => {
     expect(declarativeProviderLoginFlow(entry("cloudflare-workers-ai"))).toEqual({
       ok: true,
@@ -266,7 +296,7 @@ describe("declarativeProviderLoginFlow", () => {
       hooks: ["antigravity-cli"],
       missing: [],
     });
-    expect(declarativeProviderLoginFlow(entry("local"))).toEqual({
+    expect(declarativeProviderLoginFlow(entry("web"))).toEqual({
       ok: false,
       reason: "keyless",
       hooks: [],

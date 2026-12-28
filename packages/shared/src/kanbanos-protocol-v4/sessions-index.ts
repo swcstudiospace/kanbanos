@@ -50,6 +50,10 @@ export const sessionSummarySchema = z.object({
   // optional 兼容旧 sessions-index frame / stored summary。
   pendingInteractionSummary: pendingInteractionSummarySchema.optional(),
   goalStatus: goalStateSchema.shape.status.optional(),
+  // 看板卡片的 plan 进度：只下发计数（步骤正文留在会话快照里）；没有 plan 时缺席。
+  planProgress: z
+    .object({ done: z.number().int().nonnegative(), total: z.number().int().positive() })
+    .optional(),
   // 启动当前执行的输入的 clientId（= activeWorks 中 primaryTurn 的 clientId），执行结束后缺席。
   // CLI 只透传原值；Host 手机推送据此跳过 ZBot 派发的执行（mobile-event-push.md §3.3）。
   // optional 兼容旧 frame / 旧 CLI，缺失按非 ZBot 处理。

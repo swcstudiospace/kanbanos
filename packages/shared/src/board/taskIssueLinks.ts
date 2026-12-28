@@ -7,6 +7,9 @@ const LINEAR_IDENTIFIER = /^[A-Za-z][A-Za-z0-9]{0,9}-\d+$/;
 const NOTION_ID_CHARS = /^[0-9a-fA-F]{32}$/;
 const NOTION_UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
+/** 单个任务的关联上限，与 app control `SetSessionLinkedIssues` 的 `.max(50)` 一致。 */
+export const MAX_TASK_LINKED_ISSUES = 50;
+
 /** 去重（source+id），保留首次出现的顺序；空列表即清空。 */
 export function normalizeLinkedIssues(
   issues: readonly KanbanOSTaskLinkedIssue[],
@@ -34,7 +37,8 @@ function notionIdFromUuid(raw: string): string | undefined {
 /**
  * 解析用户在任务窗口输入的 Issue 链接。
  * Linear：issue identifier（如 SPE-52307）或 https://linear.app/<workspace>/issue/<IDENT>/… 链接。
- * Notion：32 位 page id、UUID，或 notion.so / notion.site 页面链接里的 page id。
+ * Notion：32 位 page id、UUID，或 notion.so / notion.site / app.notion.com 页面链接里的 page id；
+ * 侧边预览链接以 `?p=<pageId>` 为准，不带 p 的数据库视图链接（`?v=`）不是页面。
  * 无法解析或属于别的系统时返回 null。
  */
 export function parseLinkedIssueInput(
@@ -74,12 +78,22 @@ export function parseLinkedIssueInput(
     const host = parsedUrl.hostname.toLowerCase();
     if (
       host !== "notion.so" &&
+      host !== "app.notion.com" &&
       !host.endsWith(".notion.so") &&
       host !== "notion.site" &&
       !host.endsWith(".notion.site")
     ) {
       return null;
     }
+    // Bugfix：侧边预览链接的路径段是数据库 id，页面 id 在 `p` 参数里；只读路径会关联到数据库，
+    // 之后每次移动都在 GET /pages 上失败，连同任务的 Linear Issue 也移不动。
+    const peek = parsedUrl.searchParams.get("p");
+    if (peek !== null) {
+      const id = notionIdFromUuid(peek);
+      if (!id) return null;
+      return { source: "notion", id, url: `${parsedUrl.origin}/${id.replaceAll("-", "")}` };
+    }
+    if (parsedUrl.searchParams.has("v")) return null;
     const segments = parsedUrl.pathname.split("/").filter(Boolean);
     const last = segments[segments.length - 1] ?? "";
     const match = last.match(/[0-9a-fA-F]{32}/);
@@ -218,9 +232,11 @@ function notionTitle(properties: Record<string, unknown>): string {
   return "";
 }
 
+const NOTION_STATE_KEYS = ["Status", "State", "status", "state"] as const;
+
 /** Notion 状态：名为 Status 或 State 的 status/select 属性。 */
 function notionState(properties: Record<string, unknown>): string {
-  for (const key of ["Status", "State", "status", "state"]) {
+  for (const key of NOTION_STATE_KEYS) {
     const property = properties[key];
     if (!isRecord(property)) continue;
     if (isRecord(property.status) && typeof property.status.name === "string")
@@ -477,4 +493,86 @@ export function groupTaskIssuesByState(issues: readonly TaskIssue[]): TaskIssueS
     groups.set(issue.state, siblings);
   }
   return [...groups.entries()].map(([state, grouped]) => ({ state, issues: grouped }));
+}
+
+/**
+ * 看板列 → Notion 状态/选项名候选（按顺序取第一个存在的）。Notion 默认状态是
+ * "Not started / In progress / Done"，所以 backlog 兼认 "Not started"。
+ * Linear 的自定义映射不作用于 Notion。
+ */
+export const NOTION_COLUMN_STATE: Readonly<
+  Record<Exclude<BoardColumnId, "unclassified">, readonly string[]>
+> = {
+  failed: ["Canceled", "Cancelled"],
+  blocked: ["Blocked"],
+  running: ["In Progress"],
+  done: ["Done"],
+  backlog: ["Backlog", "Not started"],
+};
+
+export type NotionMovePlan =
+  | {
+      readonly ok: true;
+      readonly pageIds: readonly string[];
+      readonly targetStates: readonly string[];
+    }
+  | { readonly ok: false; readonly reason: "no-notion-link" | "column-not-mappable" };
+
+/** 看板列移动 → Notion 目标状态名。没有 Notion 关联或列不可映射时判为非法移动，什么都不写。 */
+export function planNotionColumnMove(
+  column: BoardColumnId,
+  linkedIssues: readonly KanbanOSTaskLinkedIssue[] = [],
+): NotionMovePlan {
+  const pageIds = linkedIssues
+    .filter((issue) => issue.source === "notion")
+    .map((issue) => issue.id);
+  if (pageIds.length === 0) return { ok: false, reason: "no-notion-link" };
+  if (column === "unclassified") return { ok: false, reason: "column-not-mappable" };
+  return { ok: true, pageIds, targetStates: NOTION_COLUMN_STATE[column] };
+}
+
+export interface NotionStateProperty {
+  readonly key: string;
+  readonly type: "status" | "select";
+  /** 可选项定义在父数据库的 schema 上，页面响应里只有当前值。 */
+  readonly databaseId: string;
+}
+
+/** 在 GET /pages/{id} 响应里找可写的 Status/State 属性；页面不在数据库里或没有该属性返回 null。 */
+export function findNotionStateProperty(page: unknown): NotionStateProperty | null {
+  if (!isRecord(page) || !isRecord(page.properties) || !isRecord(page.parent)) return null;
+  const databaseId = page.parent.database_id;
+  if (typeof databaseId !== "string" || databaseId === "") return null;
+  for (const key of NOTION_STATE_KEYS) {
+    const property = page.properties[key];
+    if (!isRecord(property)) continue;
+    if (property.type === "status" || property.type === "select")
+      return { key, type: property.type, databaseId };
+  }
+  return null;
+}
+
+/**
+ * 在 GET /databases/{id} 的 schema 里找目标选项的原名（匹配规则同 Linear）。找不到返回 null：
+ * select 属性写入未知名字时 Notion 会静默新建选项，所以必须先校验。
+ */
+export function pickNotionStateName(
+  database: unknown,
+  property: NotionStateProperty,
+  targetStates: readonly string[],
+): string | null {
+  const properties = isRecord(database) && isRecord(database.properties) ? database.properties : {};
+  const schema = properties[property.key];
+  const config = isRecord(schema) ? schema[property.type] : undefined;
+  const options = isRecord(config) && Array.isArray(config.options) ? config.options : [];
+  const states: LinearWorkflowState[] = [];
+  for (const option of options) {
+    if (isRecord(option) && typeof option.name === "string")
+      states.push({ id: option.name, name: option.name });
+  }
+  for (const target of targetStates) {
+    const name = pickLinearStateId(states, target);
+    if (name !== null) return name;
+  }
+  return null;
 }

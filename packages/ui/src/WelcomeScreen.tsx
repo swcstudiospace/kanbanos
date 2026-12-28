@@ -457,7 +457,8 @@ export function LoginPanel({ active, onComplete }: LoginPanelProps) {
     setLoginMode("providers");
   }, []);
 
-  // 引导记录的 provider 步骤状态：跳过记 skipped，保存成功记 completed（ProviderOnboardingForm 内已记）。
+  // 引导记录的 provider 步骤状态：跳过记 skipped；保存/登录成功由 ProviderOnboardingForm 记 completed 或 partial。
+  // pending / 对账由 Root 的 useOnboardingProvidersReconcile 负责。
   // 只写步骤状态，不写供应商 id 或凭据；写失败不影响登录流程。
   const onboardingRecord = useOnboardingRecordService();
   const recordProvidersStatus = useCallback(
@@ -641,6 +642,11 @@ export function LoginPanel({ active, onComplete }: LoginPanelProps) {
             onSaved={() => {
               resetApiKeyForm();
               return onComplete("apiKey");
+            }}
+            onSkipped={() => {
+              recordProvidersStatus("skipped");
+              resetApiKeyForm();
+              return onComplete("skip");
             }}
           />
         ) : null}

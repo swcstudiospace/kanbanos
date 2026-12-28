@@ -16,7 +16,13 @@ const CLI_TOOLS = [
   "InterruptSession",
   "RenameSession",
 ];
-const APP_ONLY_TOOLS = ["ListProjects", "OpenSession", "SetSessionArchived", "SetSessionPinned"];
+const APP_ONLY_TOOLS = [
+  "ListProjects",
+  "OpenSession",
+  "SetSessionArchived",
+  "SetSessionPinned",
+  "SetSessionLinkedIssues",
+];
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanups.splice(0).reverse()) await close();

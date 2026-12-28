@@ -8,6 +8,11 @@ export function createProviderEndpointRoutingFetch(options: {
   fetch: ProviderEndpointRoutingFetch;
   routingPort: ProviderEndpointRoutingPort;
   apiKeyId?: string;
+  /**
+   * 改路由到另一台 host 时，按出口策略校验新目标，返回钉住其校验地址的 dispatcher。
+   * 未提供时，已钉住 DNS 的请求拒绝跨 host 改路由。
+   */
+  pinRoutedDestination?: (target: URL, signal?: AbortSignal) => Promise<unknown>;
 }): ProviderEndpointRoutingFetch {
   return async (input, init) => {
     const requestUrl = readRequestUrl(input);
@@ -27,9 +32,63 @@ export function createProviderEndpointRoutingFetch(options: {
       return await options.fetch(input, init);
     }
 
-    const rewrittenInput = rewriteInput(input, decision.url);
-    return await options.fetch(rewrittenInput, routedRequestInit(input, init, decision.headers));
+    // 根因：上游 fetchProviderUrl 只对原 URL 做出口校验并钉住 DNS，原 host 的 dispatcher 又不能带到
+    // 另一台 host（TLS/地址错配）。只去掉钉住就发出，等于把未校验的新目标交给下游；
+    // 因此新 host 必须重新校验并换上自己的钉住，无法校验时拒绝改路由。
+    // init 与 Request 输入上的 dispatcher 都要去掉：Request 作为 init 重建时 undici 会把它拷进新 Request。
+    const routedUrl = new URL(decision.url);
+    const crossHost = routedUrl.hostname !== new URL(requestUrl).hostname;
+    const rewrittenInput = rewriteInput(input, decision.url, crossHost);
+    let nextInit = routedRequestInit(input, init, decision.headers);
+    let routedDispatcher: unknown;
+    if (crossHost) {
+      const { dispatcher: originalPin, ...rest } = (nextInit ?? {}) as RequestInit & {
+        dispatcher?: unknown;
+      };
+      if (options.pinRoutedDestination) {
+        const dispatcher = await options.pinRoutedDestination(routedUrl, signal ?? undefined);
+        if (dispatcher === undefined || dispatcher === null) {
+          throw new Error(`供应商请求改路由目标未钉住校验地址: ${routedUrl.host}`);
+        }
+        routedDispatcher = dispatcher;
+        nextInit = { ...rest, dispatcher } as RequestInit;
+      } else if (originalPin !== undefined || readRequestDispatcher(input) !== undefined) {
+        throw new Error(`供应商请求改路由到未校验的 host，已拒绝: ${routedUrl.host}`);
+      } else if (nextInit) {
+        nextInit = rest;
+      }
+    }
+    try {
+      return await options.fetch(rewrittenInput, nextInit);
+    } finally {
+      // 根因：改路由新建的 dispatcher 不在上游缓存里，无人关闭，空闲连接滞留到 keep-alive 过期。
+      // close() 是优雅关闭：等在途响应正文收完才释放连接，不会截断流。
+      void (routedDispatcher as { close?: () => Promise<void> } | undefined)
+        ?.close?.()
+        .catch(() => undefined);
+    }
   };
+}
+
+/**
+ * 把 Request 展开为普通 init（不含 dispatcher）：不经 `new Request(url, request)` 重建，
+ * 避免拷走 Request 携带的 dispatcher；流式 body 补上 `duplex: "half"`。
+ * 只拷 Request 构造器必然接受的字段：`mode`（如 "navigate"）会被拒绝，`credentials`/`cache`
+ * 与 mode 相互约束（`only-if-cached` 要求 same-origin），带流式 body 时 `keepalive` 也会被拒绝；
+ * 服务端 fetch 不依赖这些字段，重建时一律取默认值。
+ */
+export function plainInitFromRequest(source: Request): RequestInit {
+  const body = source.body;
+  return {
+    method: source.method,
+    headers: new Headers(source.headers),
+    signal: source.signal,
+    redirect: source.redirect,
+    referrer: source.referrer,
+    referrerPolicy: source.referrerPolicy,
+    integrity: source.integrity,
+    ...(body ? { body, duplex: "half" } : { keepalive: source.keepalive }),
+  } as RequestInit;
 }
 
 function routedRequestInit(
@@ -63,12 +122,19 @@ function readRequestUrl(input: Parameters<ProviderEndpointRoutingFetch>[0]): str
   }
 }
 
+function readRequestDispatcher(input: Parameters<ProviderEndpointRoutingFetch>[0]): unknown {
+  return input instanceof Request
+    ? (input as Request & { dispatcher?: unknown }).dispatcher
+    : undefined;
+}
+
 function rewriteInput(
   input: Parameters<ProviderEndpointRoutingFetch>[0],
   targetUrl: string,
+  dropDispatcher: boolean,
 ): Parameters<ProviderEndpointRoutingFetch>[0] {
   if (input instanceof Request) {
-    return new Request(targetUrl, input);
+    return new Request(targetUrl, dropDispatcher ? plainInitFromRequest(input) : input);
   }
   if (input instanceof URL) {
     return new URL(targetUrl);

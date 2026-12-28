@@ -121,6 +121,7 @@ import { setSendFunnelArmsReporter } from "@/lib/sendFunnelArmsTelemetry.js";
 import { RootStartupLoading } from "@/root/RootStartupLoading.js";
 import { resolveProviderAvailabilityState } from "@/lib/modelProviderAvailability.js";
 import { useProviderAvailabilityLoginEntryGuard } from "@/root/useProviderAvailabilityLoginEntryGuard.js";
+import { useOnboardingProvidersReconcile } from "@/root/useOnboardingProvidersReconcile.js";
 import { ensureProviderFamilyDomainMigration } from "@/lib/providerFamilyDomainMigration.js";
 import { useSettings } from "@/hooks/useSettingService.js";
 import { CLOSE_ACTIVE_CONTEXT_REQUEST_EVENT } from "@/lib/closeActiveContext.js";
@@ -636,6 +637,14 @@ function RootInner({
         });
       },
     });
+  useOnboardingProvidersReconcile({
+    enabled:
+      providerAvailabilityLoginEntryGuardEnabled &&
+      !isResolvingStartupAuthState &&
+      !providerStartupSyncPending &&
+      rootProviderAvailability.hydrated,
+    hasUsableProvider: rootProviderAvailability.hasUsableProvider,
+  });
   const isResolvingProviderStartupState = shouldResolveProviderStartupState({
     isWebRemoteControlRoot,
     providerStartupSyncPending,

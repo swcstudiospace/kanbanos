@@ -390,6 +390,6 @@ describe("resolveConnectorsRoot", () => {
       pathExists: cwdOnlyLock,
     });
     expect(result.root).toBeUndefined();
-    expect(result.reason).toContain("CLI module");
+    expect(result.reason).toContain("module directory");
   });
 });

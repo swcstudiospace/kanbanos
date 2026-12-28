@@ -1,9 +1,17 @@
 // 五个内置工具的状态快照与开关（specs/five-tools-boot-runtime.md）。
 // 工具 id 就是内置 connector id，状态唯一来源是 ConnectorBootHandle 的快照；这里只做映射与严格校验，
 // 不持有状态、不持久化（持久化归 Host 偏好，Host 启动时用 toolkit/toggle 重放）。
-import { isProvablyLiveSubstrateMcpEntry, SubstrateUnknownSessionError, toolkitEntriesFromSnapshot } from "@kanbanos/connectors";
+import {
+  isProvablyLiveSubstrateMcpEntry,
+  SubstrateUnknownSessionError,
+  toolkitEntriesFromSnapshot,
+  type ConnectorId,
+  type ConnectorSnapshot,
+  type ToolkitToolEntry,
+} from "@kanbanos/connectors";
 import { entryUrls, isSubstrateBearerEntry, urlTargets7410, urlTargetsLoopback7410 } from "@kanbanos/shared/substrate-mcp-entry";
 import {
+  kanbanosProtocolEmptyResultSchema,
   kanbanosProtocolErrorCodes,
   kanbanosSteeringPauseParamsSchema,
   kanbanosSteeringPauseResultSchema,
@@ -36,9 +44,31 @@ export async function getToolkitSnapshot(
   const now = new Date();
   const snapshot = await context.toolkit?.snapshot();
   return kanbanosToolkitSnapshotSchema.parse({
-    tools: toolkitEntriesFromSnapshot(snapshot, now),
+    tools: toolkitEntries(context, snapshot, now),
     generatedAt: now.toISOString(),
   });
+}
+
+/**
+ * 根因：connector 探测只看检出与运行时，Substrate 没有任何凭据时快照仍报 `ready`，
+ * 用户看不出会话根本接不上。可用但无凭据 → `unavailable(credentials-missing)`。
+ */
+function toolkitEntries(
+  context: KanbanOSProtocolAgentServerContext,
+  snapshot: ConnectorSnapshot | undefined,
+  now: Date,
+): Record<ConnectorId, ToolkitToolEntry> {
+  const entries = toolkitEntriesFromSnapshot(snapshot, now);
+  if (entries.substrate.status.state !== "ready" || context.substrate?.hasCredential?.() !== false) {
+    return entries;
+  }
+  return {
+    ...entries,
+    substrate: {
+      ...entries.substrate,
+      status: { state: "unavailable", reason: "credentials-missing" },
+    },
+  };
 }
 
 /**
@@ -286,7 +316,7 @@ export async function toggleToolkitTool(
 ): Promise<KanbanOSToolkitToggleResult> {
   const params = parseParams(kanbanosToolkitToggleParamsSchema, rawParams);
   const snapshot = await context.toolkit?.toggle(params.tool, params.enabled, params.source);
-  const entry = toolkitEntriesFromSnapshot(snapshot, new Date())[params.tool];
+  const entry = toolkitEntries(context, snapshot, new Date())[params.tool];
   context.logger?.info("Toolkit tool toggled", {
     enabled: params.enabled,
     event: "kanbanos_protocol.toolkit.toggle",
@@ -335,6 +365,8 @@ export async function toggleToolkitTool(
         // observed via onLate so a late-completing reload that reconnects
         // the substrate entry triggers re-verification/eviction instead of
         // leaving the token-bearing entry live unobserved.
+        // op 不再接受额外的 `| undefined`：旧签名下 race 结果为 `T | undefined`，与返回类型 Promise<T> 不符；需要 undefined 的调用方（如 close?.()）由 T 自身承载。
+        // boundedApp 是本函数内的局部闭包，全部调用点都在下方，T 由 op 推断（close?.() 推断为含 undefined 的类型），不影响外部契约。
         const boundedApp = async <T>(op: () => Promise<T> | T, ms: number, label: string, onLate?: (value: T) => void): Promise<T> => {
           let timer: ReturnType<typeof setTimeout> | undefined;
           let timedOut = false;

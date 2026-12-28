@@ -1,44 +1,45 @@
 import type { IKanbanOSAgentService } from "@kanbanos/services";
 import type { KanbanOSProviderValidateResult } from "@kanbanos/shared";
 
-export interface ValidateProviderApiKeyResult {
-  readonly ok: boolean;
-  /** 拒绝保存时显示的 i18n id 与参数；ok 时为 undefined。 */
-  readonly messageId?: string;
-  readonly values?: Record<string, string>;
-}
+/**
+ * - ok：允许保存；
+ * - rejected：凭据本身有问题（缺字段/被拒绝），只能修改后重试；
+ * - unverified：没能完成校验（传输失败、断网、不支持探测），由用户选择重试或仍然保存。
+ */
+export type ProviderCredentialCheck =
+  | { readonly status: "ok" }
+  | {
+      readonly status: "rejected" | "unverified";
+      readonly messageId: string;
+      readonly values?: Record<string, string>;
+    };
 
 /**
- * 保存 API Key 之前经 provider/validate 校验（规格 specs/provider-onboarding.md）。
- * - configured：允许保存；
- * - partial / invalid：拒绝保存并给出原因；
- * - 校验端口不可用（CLI 未挂载登录端口等）时放行，由保存失败兜底，不让登录被校验服务阻断。
- * API Key 只出现在请求的 fields 中，不进入日志或错误信息。
+ * 保存凭据/开始凭据录入登录之前经 provider/validate 校验（规格 specs/provider-onboarding.md）。
+ * 凭据只出现在请求的 fields 中，不进入日志或错误信息。
  */
-export async function validateProviderApiKey(
+export async function validateProviderCredential(
   agentService: Pick<IKanbanOSAgentService, "validateProviderCredentials">,
-  input: { readonly providerId: string; readonly apiKey: string },
-): Promise<ValidateProviderApiKeyResult> {
+  input: { readonly providerId: string; readonly fields: Record<string, string> },
+): Promise<ProviderCredentialCheck> {
   let result: KanbanOSProviderValidateResult;
   try {
-    result = await agentService.validateProviderCredentials({
-      providerId: input.providerId,
-      fields: { apiKey: input.apiKey },
-    });
+    result = await agentService.validateProviderCredentials(input);
   } catch {
-    return { ok: true };
+    // 根因修复：以前这里吞掉传输异常并当作校验通过，断网用户会在不知情时保存未校验的凭据。
+    return { status: "unverified", messageId: "login.apiKey.invalid.network" };
   }
-  if (result.status === "configured") return { ok: true };
+  if (result.status === "configured") return { status: "ok" };
   if (result.status === "partial") {
     return {
-      ok: false,
+      status: "rejected",
       messageId: "login.apiKey.validationPartial",
       values: { fields: result.missingFields.join(", ") },
     };
   }
+  // 根因修复：以前把原始枚举值拼进文案，且把 network 当成“被拒绝”。
   return {
-    ok: false,
-    messageId: "login.apiKey.validationInvalid",
-    values: { reason: result.reason },
+    status: result.reason === "rejected" ? "rejected" : "unverified",
+    messageId: `login.apiKey.invalid.${result.reason}`,
   };
 }

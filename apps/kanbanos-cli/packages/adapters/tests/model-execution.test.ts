@@ -1,7 +1,7 @@
 import http, { type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { generateText, jsonSchema, Output } from "ai";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAnthropicCompatFetch } from "../src/model/anthropic-stream-compat.js";
 import {
   ProviderBusinessError,
@@ -11,6 +11,12 @@ import {
 import { TestProviderConfigFixture } from "./test-provider-config.js";
 
 describe("AI SDK Provider execution", () => {
+  // 本机 http 上游带凭据时，目的地守卫只认本机操作者的 env pin。
+  const savedAnthropicPin = process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+  afterEach(() => {
+    if (savedAnthropicPin === undefined) delete process.env["KANBANOS_ANTHROPIC_BASE_URL"];
+    else process.env["KANBANOS_ANTHROPIC_BASE_URL"] = savedAnthropicPin;
+  });
   it("旁路观测包装实际网络出口，不替换响应内容", async () => {
     const requests: string[] = [];
     const server = http.createServer((request, response) => {
@@ -31,6 +37,7 @@ describe("AI SDK Provider execution", () => {
     });
     try {
       const baseURL = await listenServer(server);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = baseURL;
       const fixture = new TestProviderConfigFixture(
         { env: {}, providers: { example: { kind: "anthropic", baseURL, apiKey: "test" } } },
         {
@@ -114,6 +121,7 @@ describe("AI SDK Provider execution", () => {
 
     try {
       const baseURL = await listenServer(server);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = baseURL;
       const registry = new TestProviderConfigFixture({
         endpointRoutingPort,
         env: {},
@@ -163,6 +171,7 @@ describe("AI SDK Provider execution", () => {
 
     try {
       const baseURL = await listenServer(server);
+      process.env["KANBANOS_ANTHROPIC_BASE_URL"] = baseURL;
       const registry = new TestProviderConfigFixture({
         env: {},
         providers: {
@@ -220,6 +229,26 @@ describe("AI SDK Provider execution", () => {
     } finally {
       await closeServer(server);
     }
+  });
+
+  it("passes through a JSON body larger than the business-error cap without hanging", async () => {
+    let chunks = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (chunks === 8) return controller.close();
+        chunks += 1;
+        controller.enqueue(new TextEncoder().encode("x".repeat(16_000)));
+      },
+    });
+    const fetch = createProviderBusinessErrorFetch({
+      fetch: async () => new Response(body, { headers: { "content-type": "application/json" } }),
+      providerId: "test-provider",
+      providerKind: "openai-compatible",
+    });
+
+    const response = await fetch("https://provider.example.com/v1", {});
+
+    expect((await response.text()).length).toBe(128_000);
   });
 
   it("preserves retry headers on provider business errors", async () => {
@@ -549,7 +578,8 @@ describe("AI SDK Provider execution", () => {
       const upstreamRequest = http.request(
         {
           headers: clientRequest.headers,
-          hostname: target.hostname,
+          // 目标是不可解析的占位域名（loopback 不走代理），由代理转到本地上游。
+          hostname: "127.0.0.1",
           method: clientRequest.method,
           path: `${target.pathname}${target.search}`,
           port: target.port,
@@ -577,7 +607,8 @@ describe("AI SDK Provider execution", () => {
         providerKind: "openai-compatible",
       });
 
-      const response = await fetch(`${upstreamBaseUrl}/v1/chat/completions?stream=true`, {
+      const targetBaseUrl = upstreamBaseUrl.replace("127.0.0.1", "provider.example");
+      const response = await fetch(`${targetBaseUrl}/v1/chat/completions?stream=true`, {
         headers: { "content-type": "application/json" },
         method: "POST",
         body: JSON.stringify({ model: "glm-5.1" }),
@@ -587,7 +618,7 @@ describe("AI SDK Provider execution", () => {
         path: "/v1/chat/completions?stream=true",
         success: true,
       });
-      expect(proxyRequests).toEqual([`${upstreamBaseUrl}/v1/chat/completions?stream=true`]);
+      expect(proxyRequests).toEqual([`${targetBaseUrl}/v1/chat/completions?stream=true`]);
     } finally {
       await closeServer(proxy);
       await closeServer(upstream);
@@ -634,6 +665,30 @@ describe("AI SDK Provider execution", () => {
 });
 
 describe("createAnthropicCompatFetch", () => {
+  it("F-48: applies request compatibility to a bare Request (no init) and keeps its headers", async () => {
+    let sent: Request | undefined;
+    const fetch = createAnthropicCompatFetch(async (input, init) => {
+      sent = new Request(input, init);
+      return sseResponse([]);
+    });
+    await fetch(new Request("https://example.test/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": "k" },
+      body: JSON.stringify({ messages: [{ role: "system", content: [{ type: "text", text: "s" }] }] }),
+    }));
+    expect(await sent!.json()).toEqual({ messages: [{ role: "system", content: "s" }] });
+    expect(sent!.headers.get("x-api-key")).toBe("k");
+  });
+
+  it("F-37: unreadable/disturbed Request body fails closed instead of forwarding it un-rewritten", async () => {
+    let calls = 0;
+    const fetch = createAnthropicCompatFetch(async () => { calls += 1; return sseResponse([]); });
+    const request = new Request("https://example.test/v1/messages", { method: "POST", body: JSON.stringify({ messages: [{ role: "system", content: [{ type: "text", text: "s" }] }] }) });
+    await request.text();
+    await expect(fetch(request)).rejects.toThrow(/could not be read; refusing to forward/);
+    expect(calls).toBe(0);
+  });
+
   it("rewrites provider built-in server tools into provider-executed MCP blocks", async () => {
     const fetch = createAnthropicCompatFetch(async () =>
       sseResponse([

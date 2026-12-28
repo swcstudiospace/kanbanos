@@ -24,8 +24,9 @@ import { mintMuseCodeKey } from "#auth/provider-login-muse";
 import { attachCodexProfile } from "#auth/provider-login-codex";
 import { exchangeDevinCode } from "#auth/provider-login-devin";
 import {
-  credentialEntryResult,
+  credentialEntryResultAsync,
   type CredentialEntrySession,
+  credentialConsoleUrl,
 } from "#auth/provider-login-credential-entry";
 import { cursorLoginUrl, cursorUuidFromBytes, pollCursorOnce } from "#auth/provider-login-cursor";
 import type { CursorPollState } from "#auth/provider-login-cursor";
@@ -230,7 +231,7 @@ export class ProviderLoginEngine {
     }
     if (flow.kind === "credential-entry") {
       const now = this.deps.now();
-      credentialEntryResult(flow, now); // begin 期同步校验字段(坏字段不建会话)
+      await credentialEntryResultAsync(flow, now); // begin 期校验字段(坏字段不建会话)
       this.sessions.set(loginId, {
         kind: "credential-entry",
         loginId,
@@ -240,7 +241,8 @@ export class ProviderLoginEngine {
       });
       return {
         loginId,
-        verificationUri: "https://dash.cloudflare.com",
+        // 修复：以前所有凭据录入登录都打开 Cloudflare 控制台。
+        verificationUri: credentialConsoleUrl(flow.providerId),
         intervalSeconds: 1,
         expiresAt: new Date(now + timeoutMs).toISOString(),
       };
@@ -409,7 +411,7 @@ export class ProviderLoginEngine {
         return expired;
       }
       if (session.kind === "credential-entry") {
-        const result = credentialEntryResult(session.flow, this.deps.now());
+        const result = await credentialEntryResultAsync(session.flow, this.deps.now());
         this.sessions.delete(session.loginId);
         return this.finish(session, {
           status: "complete",

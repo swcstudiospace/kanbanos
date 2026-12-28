@@ -60,11 +60,12 @@ const LOGIN_REFRESH_SPECS_BY_TEMPLATE: Readonly<Record<string, LoginRefreshSpec>
   "omp-gitlab-duo-agent": sharedSpec("gitlab-duo-agent", GITLAB_TOKEN_ENDPOINT),
 };
 
-export function loginRefreshSpecFor(
-  providerConfig: Pick<RegistryProviderConfig, "access" | "templateId">,
-): LoginRefreshSpec | undefined {
-  if (providerConfig.access.type !== "api-key") return undefined;
-  return LOGIN_REFRESH_SPECS_BY_TEMPLATE[providerConfig.templateId];
+/** templateId 属于 Registry Provider，不在 RegistryProviderConfig 上，需由调用方补齐。 */
+type LoginProviderRef = Pick<RegistryProviderConfig, "access"> & { readonly templateId?: string };
+
+export function loginRefreshSpecFor(provider: LoginProviderRef): LoginRefreshSpec | undefined {
+  if (provider.access.type !== "api-key" || !provider.templateId) return undefined;
+  return LOGIN_REFRESH_SPECS_BY_TEMPLATE[provider.templateId];
 }
 
 export interface LoginRefreshDeps {
@@ -267,7 +268,7 @@ let sharedStore: SharedKanbanOSCredentialStore | undefined;
 
 /** 请求前刷新入口：规格不匹配或库内无凭据回 undefined；网络/协议错误抛出（由 runner 归一为刷新错误）。 */
 export async function resolveRefreshedLoginAccessToken(
-  providerConfig: Pick<RegistryProviderConfig, "access" | "templateId">,
+  providerConfig: LoginProviderRef,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   const spec = loginRefreshSpecFor(providerConfig);

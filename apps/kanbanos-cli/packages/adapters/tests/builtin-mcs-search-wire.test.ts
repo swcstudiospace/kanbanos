@@ -103,6 +103,7 @@ describe("Published MCS and search final Anthropic wire", () => {
         },
       });
       const model = adapter.createModel({
+        providerTrustedBaseUrl: baseUrl,
         providerId: createModelProviderId(providerId),
         modelId: createModelId(modelId),
         providerConfig: providerConfig.config,

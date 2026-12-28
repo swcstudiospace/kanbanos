@@ -56,6 +56,14 @@ export function deriveSessionSummary(
     workflowRuns: snapshot.workflowRuns,
     backgroundWorks: snapshot.backgroundWorks,
   });
+  const planItems = snapshot.plan?.items ?? [];
+  const planProgress =
+    planItems.length > 0
+      ? {
+          done: planItems.filter((item) => item.status === "completed").length,
+          total: planItems.length,
+        }
+      : undefined;
   // workspaceHookReview 由 Hooks Settings 呈现，不降级成 permission/userInput 侧栏徽标。
   const pending = snapshot.pendingInteractions.find(
     (interaction) =>
@@ -115,6 +123,7 @@ export function deriveSessionSummary(
         }
       : {}),
     ...(snapshot.goal ? { goalStatus: snapshot.goal.status } : {}),
+    ...(planProgress ? { planProgress } : {}),
     ...(activeInputClientId ? { activeInputClientId } : {}),
     ...(foregroundExecutionId ? { foregroundExecutionId } : {}),
     lastActivityAt: extra.lastActivityAt,
@@ -144,6 +153,8 @@ function summariesEqual(a: SessionSummary, b: SessionSummary): boolean {
     a.pendingInteractionSummary?.permissionCount === b.pendingInteractionSummary?.permissionCount &&
     a.pendingInteractionSummary?.userInputCount === b.pendingInteractionSummary?.userInputCount &&
     a.goalStatus === b.goalStatus &&
+    a.planProgress?.done === b.planProgress?.done &&
+    a.planProgress?.total === b.planProgress?.total &&
     a.activeInputClientId === b.activeInputClientId &&
     a.foregroundExecutionId === b.foregroundExecutionId &&
     a.lastActivityAt === b.lastActivityAt &&
@@ -212,6 +223,7 @@ export class SessionsIndexProjection {
         if (summary.goalStatus === undefined && prev.goalStatus !== undefined) {
           summary.goalStatus = prev.goalStatus;
         }
+        summary.planProgress ??= prev.planProgress;
       }
     }
     if (prev && summariesEqual(prev, summary)) return [];

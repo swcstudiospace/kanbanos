@@ -90,6 +90,11 @@ export function mapSessionSummaryToTaskMeta(
       ...(summary.pendingInteractionSummary
         ? { pendingInteractions: summary.pendingInteractionSummary }
         : {}),
+      // 修根因：此前这些字段在映射时丢弃，看板拿不到失败目标/失败结果/compact 事实。
+      ...(summary.goalStatus ? { goalStatus: summary.goalStatus } : {}),
+      ...(summary.lastOutcome ? { lastOutcome: summary.lastOutcome } : {}),
+      ...(summary.hasCompactWork ? { hasCompactWork: true } : {}),
+      ...(summary.planProgress ? { planProgress: summary.planProgress } : {}),
       ...(summary.workflowActivity ? { workflowActivity: summary.workflowActivity } : {}),
       ...(summary.lastAssistantPreview
         ? { lastAssistantPreview: summary.lastAssistantPreview }

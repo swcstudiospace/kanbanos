@@ -21,13 +21,22 @@ interface ToolResultMediaProjectionOptions {
 }
 
 const CHAT_STYLE_TOOL_RESULT_PROVIDER_KINDS = new Set(["openai-compatible", "gateway"]);
+// 这三种协议在 SDK 侧走 chat completions 形状（见 model-execution 的 openai-compatible 装配）。
+const CHAT_STYLE_TOOL_RESULT_API_FORMATS = new Set([
+  "openai-chat-completions",
+  "ollama-chat",
+  "kiro-api",
+  "bedrock-converse-stream",
+]);
 const TOOL_RESULT_MEDIA_INTRO_PREFIX = "Tool result media from";
 
 export function shouldTextifyStructuredToolResults(
   options: Pick<ToolResultMediaProjectionOptions, "apiFormat" | "providerKind">,
 ): boolean {
   if (options.apiFormat !== undefined) {
-    return options.apiFormat === "openai-chat-completions";
+    // 根因：只认 openai-chat-completions 时，工具结果里的图片在其余 chat 形状协议上被序列化成
+    // base64 文本发出，模型看不到图。
+    return CHAT_STYLE_TOOL_RESULT_API_FORMATS.has(options.apiFormat);
   }
   // 根因：openai kind 使用 Responses API；按宽泛的 OpenAI-like 家族判断会把它
   // 误投影成 Chat Completions 的 tool text + synthetic user。缺少显式格式时只对

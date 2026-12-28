@@ -103,7 +103,8 @@ import {
   startConnectorBoot,
   type ConnectorBootHandle,
 } from "./connectors-boot/index.js";
-import { createCorePromptRouterHook } from "./core-prompt-router.js";
+import { createSessionHookAssembler } from "./core-prompt-router.js";
+import { createSwarmRuntime, type SwarmRuntime } from "./swarm-runtime.js";
 import { prepareKanbanOSTelemetryEnv, shutdownKanbanOSTelemetry } from "./telemetry-bootstrap.js";
 import type { KanbanOSProcessResourceSampler } from "./process-resource-sampler.js";
 
@@ -1427,6 +1428,7 @@ export async function runKanbanOSProtocolAgent(
   let skillCatalogSourceRegistry: SkillCatalogSourceRegistry | undefined;
   let mcpTelemetryTracker: McpTelemetryTracker | undefined;
   let connectorBoot: ConnectorBootHandle | undefined;
+  let swarmRuntime: SwarmRuntime | undefined;
   let realmPlugin: ReturnType<typeof createRealmPlugin> | undefined;
   // Per-session plugins provisioned for narrowed sessions in a honoured-off
   // startup (see `needsPerSessionRealmPlugin`); closed with the startup one.
@@ -1746,6 +1748,10 @@ export async function runKanbanOSProtocolAgent(
     // F-5: expose the freshness-aware gate so refreshSessionMcpTrust does not
     // trust a stale `attached` state past the re-verify deadline.
     hasVerifiedAttach: (id: string) => substrateRegistry.hasVerifiedAttach(id),
+    hasCredential: () => {
+      const token = (options.env ?? process.env)[SUBSTRATE_TOKEN_ENV_VAR];
+      return token !== undefined && token !== "";
+    },
     // F-8: expose the atomic snapshot so the production steering verifier
     // does not fail closed for every sender on the wired path.
     steeringSenderSnapshot: (fromAgentId: string, targetSessionId: string) =>
@@ -1905,6 +1911,15 @@ export async function runKanbanOSProtocolAgent(
       env: options.env,
       logger,
     });
+    // Swarm 名册进程级唯一一份；读取在后台，不阻塞协议启动。Phoenix 由 Electron Main 监管。
+    swarmRuntime = createSwarmRuntime({ boot: connectorBoot, logger });
+    const assembleSessionHooks = createSessionHookAssembler(
+      {
+        isCoreReady: () => connectorBoot?.snapshot()?.core.status.state === "ready",
+        connectorsRoot: () => connectorBoot?.connectorsRoot(),
+      },
+      [substrateSessionStartHook, substrateSteeringHook],
+    );
     // Wave 3: the Realm plugin registers synchronously at startup from its manifest; its
     // first capability discovery (held labelled MCP connection) runs in the background and
     // never blocks startup. Disable attempts through the existing connector seams are
@@ -2309,6 +2324,8 @@ export async function runKanbanOSProtocolAgent(
             // F-2: a credential supplied since a 401/missing-credential start re-triggers attach.
             if (enabled) substrateRegistry.notifyCredentialAvailable();
           }
+          // Swarm 开关决定名册子代理与 swarm_* 工具是否进入会话。
+          if (id === "swarm") swarmRuntime?.setEnabled(enabled);
           // 关闭立即体现在快照里；启用后必须等重新探测结束，调用方才能看到 ready/unavailable 而不是停在 disabled。
           if (!enabled) return connectorBoot?.snapshot();
           return (await connectorBoot?.refresh()) ?? connectorBoot?.snapshot();
@@ -2330,13 +2347,6 @@ export async function runKanbanOSProtocolAgent(
           connectorQualifiedCommandNamesByRoot: surfaces?.qualifiedNamesByRoot ?? new Map(),
           connectorWithheldCommandNamesByRoot: surfaces?.withheldNamesByRoot ?? new Map(),
           ...(realmPlugin === undefined ? {} : { realmPlugin }),
-          // Core 路由：每条提示词自动过 Core 套件路由，无需斜杠命令；Core 被关闭/不可用时路由停用。
-          internalHooks: [
-            createCorePromptRouterHook({
-              isCoreReady: () => connectorBoot?.snapshot()?.core.status.state === "ready",
-              connectorsRoot: () => connectorBoot?.connectorsRoot(),
-            }),
-          ],
         };
       },
       createKanbanOSApp: async (appOptions = {}) => {
@@ -2349,6 +2359,7 @@ export async function runKanbanOSProtocolAgent(
         // a later snapshot marks unavailable drops out of subsequent
         // sessions via the handle's health filter.
         await connectorBoot?.rootsReady;
+        await swarmRuntime?.ready;
         const surfaces = connectorBoot?.sessionSurfaces(
           new Set(RESERVED_KANBANOS_SLASH_COMMAND_NAMES),
         );
@@ -2595,13 +2606,11 @@ export async function runKanbanOSProtocolAgent(
           // 只读同进程已应用快照；不为子任务另发 Host RPC，也不在 ModelFactory 偷换模型。
           resolveEffectiveModelSelection:
             createProtocolEffectiveModelSelectionResolver(modelSelectionFacade),
-          // Substrate 内置 hook（SessionStart 登记 + turn-boundary steering 排空）：
+          // Core 路由与 Substrate 内置 hook（SessionStart 登记 + turn-boundary steering 排空）：
           // 与协议宿主注入的其它 internalHooks 并列，直接交给 runtime HookRunner。
-          internalHooks: [
-            ...(appOptions.internalHooks ?? []),
-            substrateSessionStartHook,
-            substrateSteeringHook,
-          ],
+          internalHooks: assembleSessionHooks(appOptions.internalHooks),
+          connectorSubagentProfiles: swarmRuntime?.agentProfiles() ?? [],
+          hostTools: swarmRuntime?.tools() ?? [],
           env: (() => {
             const env: Record<string, string | undefined> = {
               ...sessionEnv,

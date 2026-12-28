@@ -3,35 +3,75 @@ import {
   rewriteProviderBuiltinToolContent,
   type SseFrame,
 } from "./provider-builtin-tool-compat/contract.js";
+import { readStreamTextWithin } from "./wire-readers.js";
 
 type ProviderFetch = typeof globalThis.fetch;
 
 const SSE_FRAME_SEPARATOR_PATTERN = /\r\n\r\n|\n\n|\r\r/;
+const MAX_ANTHROPIC_REQUEST_BYTES = 16 * 1024 * 1024;
 
 export function createAnthropicCompatFetch(baseFetch: ProviderFetch): ProviderFetch {
   return async (input, init) => {
-    const response = await baseFetch(input, applyAnthropicRequestBodyCompatibility(init));
+    const response = await baseFetch(input, await applyAnthropicRequestBodyCompatibility(input, init));
     return rewriteAnthropicJsonThinkingResponse(filterAnthropicStream(response));
   };
 }
 
 export const createAnthropicStreamCompatFetch = createAnthropicCompatFetch;
 
-function applyAnthropicRequestBodyCompatibility(
+async function applyAnthropicRequestBodyCompatibility(
+  input: RequestInfo | URL,
   init: RequestInit | undefined,
-): RequestInit | undefined {
-  if (typeof init?.body !== "string") return init;
+): Promise<RequestInit | undefined> {
+  // F-43: also rewrite a Request-carried string body (init without body).
+  let bodyText: string | undefined;
+  if (typeof init?.body === "string") bodyText = init.body;
+  else if (init?.body == null && input instanceof Request && input.body !== null) {
+    // F-33: bounded read (16MiB, same cap as every other body reader) —
+    // never materialize an unbounded Request body via clone().text().
+    // F-34: this rewrite is best-effort compatibility (memory-selector /
+    // mid-conversation system shape). A body past
+    // the bounded-read cap must therefore fall back to forwarding
+    // unchanged, exactly as the pre-existing string-body path did,
+    // instead of hard-failing legitimate large histories that previously
+    // succeeded. A clone/read error is different (F-32): the body is
+    // unreadable/disturbed, so forwarding `init` unchanged would send
+    // the request un-rewritten — fail closed instead.
+    const ct = (init?.headers !== undefined ? new Headers(init.headers).get("content-type") : null) ?? input.headers.get("content-type") ?? "";
+    const ctBase = ct.toLowerCase().split(";")[0]?.trim() ?? "";
+    if (ctBase !== "" && !ctBase.includes("json") && !ctBase.startsWith("text/")) return init;
+    // Past the cap this yields undefined, so init is forwarded unchanged.
+    try { bodyText = await readStreamTextWithin(input.clone().body!, MAX_ANTHROPIC_REQUEST_BYTES); } catch (error) { throw new Error("Anthropic request body could not be read; refusing to forward it un-rewritten", { cause: error }); }
+    if (bodyText === undefined) return init;
+  }
+  if (bodyText === undefined) return init;
 
-  const body = safeParseRecord(init.body);
+  const body = safeParseRecord(bodyText);
   if (!body) return init;
   const restoredSelectorBody = restoreMemorySelectorMessageBoundaries(body);
   const restoredSystemBody = restoreMidConversationSystemStringContent(restoredSelectorBody);
   if (restoredSystemBody === body) return init;
 
-  return {
+  // Merge Request-carried headers first (init overrides), otherwise
+  // fetch(Request, init) would replace them and drop credentials.
+  // Only set headers when merging, and drop stale content-length/duplex
+  // for the rewritten body.
+  const hasRequestHeaders = input instanceof Request;
+  const next: RequestInit & { duplex?: string } = {
     ...init,
     body: JSON.stringify(restoredSystemBody),
   };
+  // 根因修复：SDK 只传 Request（无 init）时，读取 init.headers 会抛 TypeError。
+  if (hasRequestHeaders || init?.headers !== undefined) {
+    const headers = new Headers(hasRequestHeaders ? input.headers : undefined);
+    if (init?.headers !== undefined) {
+      for (const [name, value] of new Headers(init.headers)) headers.set(name, value);
+    }
+    headers.delete("content-length");
+    next.headers = headers;
+  }
+  delete (next as Record<string, unknown>)["duplex"];
+  return next;
 }
 
 function restoreMemorySelectorMessageBoundaries(

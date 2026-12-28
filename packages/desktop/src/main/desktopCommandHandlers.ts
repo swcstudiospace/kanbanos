@@ -126,13 +126,26 @@ const CRASH_RECOVERY_MESSAGES: Record<
   },
 };
 
-export function restartAppAfterCrash(logger: { info: (...args: unknown[]) => void }) {
+const CRASH_RESTART_CLEANUP_TIMEOUT_MS = 3_000;
+
+export async function restartAppAfterCrash(
+  logger: { info: (...args: unknown[]) => void },
+  beforeRestart: () => Promise<void>,
+) {
   if (crashRestartRequested) return;
   crashRestartRequested = true;
   try {
     logger.info("[crash-recovery] restarting application");
     // 崩溃后 renderer 或 Host 可能无法完成退出屏障；用户选择紧急重启时直接退出，
     // 不再走普通 quit 的确认和清理等待，否则重启按钮仍可能卡住。
+    // 例外：app.exit 不触发 before-quit，Main 自己拉起的子进程（Phoenix）不回收会成为孤儿，
+    // 占住端口让新实例撞车。只限时等这一项，超时照样重启。
+    await Promise.race([
+      beforeRestart().catch((error: unknown) => {
+        logger.info("[crash-recovery] cleanup before restart failed", error);
+      }),
+      new Promise<void>((resolve) => setTimeout(resolve, CRASH_RESTART_CLEANUP_TIMEOUT_MS)),
+    ]);
     app.relaunch();
     app.exit(0);
   } catch (error) {
@@ -145,6 +158,7 @@ export async function showRendererCrashDialog(options: {
   window: BrowserWindow;
   locale: Locale;
   isQuitting: () => boolean;
+  beforeRestart: () => Promise<void>;
   logger: { info: (...args: unknown[]) => void; error: (...args: unknown[]) => void };
 }): Promise<void> {
   const { window: win, logger } = options;
@@ -172,7 +186,7 @@ export async function showRendererCrashDialog(options: {
       win.webContents.isCrashed() &&
       !options.isQuitting()
     ) {
-      restartAppAfterCrash(logger);
+      await restartAppAfterCrash(logger, options.beforeRestart);
     }
   } catch (error) {
     logger.error("[crash-recovery] recovery dialog failed:", error);
@@ -630,6 +644,8 @@ export async function executeDesktopCommand(options: {
   onDesktopZoomChanged?: (zoomLevel: number) => Promise<void> | void;
   onKanbanOSEndpointChanged: () => Promise<void> | void;
   onRelaunchApp: () => Promise<void>;
+  /** 崩溃重启直接 app.exit，先回收 Main 自己拉起的子进程。 */
+  beforeCrashRestart: () => Promise<void>;
   beforeClearAllData: () => Promise<void>;
   settingService: {
     get(): Promise<Pick<AppSettings, "kanbanosEndpointOrigin" | "desktopZoomLevel">>;
@@ -746,7 +762,7 @@ export async function executeDesktopCommand(options: {
       await options.onRelaunchApp();
       return;
     case DesktopCommandIds.RestartAfterCrash:
-      restartAppAfterCrash(options.logger);
+      await restartAppAfterCrash(options.logger, options.beforeCrashRestart);
       return;
     case DesktopCommandIds.OpenFeedback:
       await openFeedback(options.logger, targetWindow, options.fetchHelpConfig);

@@ -208,6 +208,8 @@ export interface KanbanOSProtocolSubstratePort {
    * 缺省返回注册表中的全部会话。同步本地读，不发起网络请求。
    */
   attachStatus(sessionId?: string): readonly KanbanOSSubstrateAttachStatus[];
+  /** 是否持有任何 Substrate 凭据；toolkit 快照据此报 `credentials-missing`。 */
+  hasCredential?(): boolean;
   /**
    * `substrate/steeringPause`：未知会话抛注册表的 typed unknown-session 错误，
    * handler 将其映射为协议错误且不新建任何状态。
