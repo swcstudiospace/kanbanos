@@ -38,11 +38,7 @@ import {
   type ApiKeyProviderChoice,
 } from "@/login/LoginApiKeyForm.helpers.js";
 import { useKanbanOSStore } from "@/store/StoreProvider.js";
-import { ProviderCredentialAlert } from "@/login/ProviderCredentialAlert.js";
-import {
-  type ProviderCredentialCheck,
-  validateProviderCredential,
-} from "@/login/providerCredentialValidation.js";
+import { validateProviderCredential } from "@/login/providerCredentialValidation.js";
 
 interface LoginApiKeyFormProps {
   onCancel: () => void;
@@ -63,9 +59,6 @@ export function LoginApiKeyForm({ onCancel, onSaved, onSkipped }: LoginApiKeyFor
   const [saving, setSaving] = useState(false);
   const [skipping, setSkipping] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [check, setCheck] = useState<Exclude<ProviderCredentialCheck, { status: "ok" }> | null>(
-    null,
-  );
   const providerSettingsRead = useProviderSettingsView();
   const providerSettingsView =
     providerSettingsRead.state.status === "ready" ? providerSettingsRead.state.view : null;
@@ -79,7 +72,7 @@ export function LoginApiKeyForm({ onCancel, onSaved, onSkipped }: LoginApiKeyFor
   // 用户已经输入或回填 API Key 后，右侧获取入口会挤占密码输入区域。
   const showApiKeyLink = shouldShowLoginApiKeyLink(apiKeyValue, apiKeyUrl ?? undefined);
 
-  const saveApiKeyProvider = async (skipValidation = false) => {
+  const saveApiKeyProvider = async () => {
     const apiKey = apiKeyValue.trim();
     if (!apiKey) {
       setError(intl.formatMessage({ id: "login.apiKey.emptyError" }));
@@ -88,7 +81,6 @@ export function LoginApiKeyForm({ onCancel, onSaved, onSkipped }: LoginApiKeyFor
 
     setSaving(true);
     setError(null);
-    setCheck(null);
     try {
       const template = (await providerSettingsService.getView()).providerTemplates.find(
         (item) => item.templateId === templateId,
@@ -103,15 +95,14 @@ export function LoginApiKeyForm({ onCancel, onSaved, onSkipped }: LoginApiKeyFor
         return;
       }
 
-      if (!skipValidation) {
-        const validation = await validateProviderCredential(kanbanosAgentService, {
-          providerId: templateId,
-          fields: { apiKey },
-        });
-        if (validation.status !== "ok") {
-          setCheck(validation);
-          return;
-        }
+      const validation = await validateProviderCredential(kanbanosAgentService, {
+        providerId: templateId,
+        fields: { apiKey },
+      });
+      // 此表单没有“仍然保存”入口：无法校验时维持放行，只拦截明确的拒绝。
+      if (validation.status === "rejected") {
+        setError(intl.formatMessage({ id: validation.messageId }, validation.values ?? {}));
+        return;
       }
 
       const created = await providerSettingsService.createPersonalProvider({
@@ -234,7 +225,6 @@ export function LoginApiKeyForm({ onCancel, onSaved, onSkipped }: LoginApiKeyFor
               onChange={(event) => {
                 setApiKeyValue(event.target.value);
                 setError(null);
-                setCheck(null);
               }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && apiKeyValue.trim() && !busy) {
@@ -265,20 +255,6 @@ export function LoginApiKeyForm({ onCancel, onSaved, onSkipped }: LoginApiKeyFor
           <TriangleAlertIcon className="size-4" />
           <AlertDescription>{error}</AlertDescription>
         </Alert>
-      ) : null}
-      {check ? (
-        <ProviderCredentialAlert
-          testId={TID_LOGIN_API_KEY_ERROR}
-          message={intl.formatMessage({ id: check.messageId }, check.values ?? {})}
-          {...(check.status === "unverified"
-            ? {
-                unverified: {
-                  onRetry: () => void saveApiKeyProvider(),
-                  onSaveAnyway: () => void saveApiKeyProvider(true),
-                },
-              }
-            : {})}
-        />
       ) : null}
 
       <div className="flex flex-col items-center gap-2">

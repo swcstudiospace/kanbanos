@@ -289,16 +289,8 @@ export function ProviderOnboardingForm({
           true,
         );
       } catch (modelError) {
-        // 不留下半成品供应商，用户修正后重新提交即可；补偿删除失败时保留原始模型错误，
-        // 删除错误只记日志（含供应商 id 以便定位孤儿记录），不替换保存错误。
-        try {
-          await providerSettingsService.deletePersonalProvider(created.providerId);
-        } catch (deleteError) {
-          logger.warn("[provider-onboarding] 删除半成品供应商失败", {
-            providerId: created.providerId,
-            error: deleteError,
-          });
-        }
+        // 不留下半成品供应商，用户修正后重新提交即可。
+        await providerSettingsService.deletePersonalProvider(created.providerId);
         throw modelError;
       }
       await finishSave(created.providerId);
@@ -615,17 +607,11 @@ export function ProviderOnboardingForm({
   const listedLogins = searching
     ? filterLoginProviders(loginCatalog.providers, normalizedQuery, locale)
     : loginCatalog.providers.filter((entry) => !curatedLogins.includes(entry));
-  const customLabel = intl.formatMessage({ id: "login.otherProviders.custom" });
-  const customMatches =
-    searching &&
-    (customLabel.toLocaleLowerCase(locale).includes(normalizedQuery) ||
-      CUSTOM_STEP_ID.includes(normalizedQuery));
   // 根因修复：以前只看 API Key 模板，登录供应商有匹配时仍显示“没有匹配”。
   const noResults =
     searching &&
     visible.length === 0 &&
     listedLogins.length === 0 &&
-    !customMatches &&
     loginCatalog.status !== "loading";
 
   const openLogin = (providerId: string) => {
@@ -732,7 +718,7 @@ export function ProviderOnboardingForm({
           {intl.formatMessage({ id: "login.otherProviders.noResults" })}
         </p>
       ) : null}
-      {listedTemplates.length > 0 || !searching || customMatches ? (
+      {listedTemplates.length > 0 || !searching ? (
         <section className="flex flex-col gap-1.5">
           {searching ? null : (
             <h3 className="text-ui-sm font-medium text-foreground-subtle">
@@ -740,7 +726,7 @@ export function ProviderOnboardingForm({
             </h3>
           )}
           <ul className="flex max-h-72 flex-col gap-1.5 overflow-y-auto" role="list">
-            {!searching || customMatches ? (
+            {searching ? null : (
               <li>
                 <button
                   type="button"
