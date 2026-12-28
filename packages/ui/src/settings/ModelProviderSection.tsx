@@ -32,7 +32,6 @@ import { useConfirmDialog } from "@/hooks/useConfirmDialog.js";
 import { useModelProviders } from "@/hooks/useModelProviders.js";
 import { resolveEntitledAccountProviderAccess } from "@/lib/accountProviderAccess.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
-import { useOnboardingRecordService } from "@/hooks/useOnboardingRecordService.js";
 import { useServices } from "@/hooks/useServices.js";
 import { useKanbanOSStore } from "@/store/StoreProvider.js";
 import { logger } from "@/logger.js";
@@ -46,6 +45,7 @@ import {
 import { ModelProviderSectionDetail } from "./model-provider-section/Detail.js";
 import { ModelProviderSectionLayout } from "./model-provider-section/SectionLayout.js";
 import { ProviderTemplatePicker } from "./model-provider-section/ProviderTemplatePicker.js";
+import { ProviderResumeBanner, useRecordProviderSetupStatus } from "./ProviderResume.js";
 import type { CodingPlanLoginOptions } from "./model-provider-section/codingPlanPricingCards.js";
 import { useModelProviderNavigation } from "./model-provider-section/useModelProviderNavigation.js";
 import { reportPresetSubscriptionSuccess } from "./model-provider-section/oauthActions.js";
@@ -256,7 +256,8 @@ export function ModelProviderSection({
   const { intl, locale } = useKanbanOSIntl();
   const confirmDialog = useConfirmDialog();
   const platform = usePlatform();
-  const onboardingRecord = useOnboardingRecordService();
+  const recordProviderSetupStatus = useRecordProviderSetupStatus();
+  const [providerRecordRevision, setProviderRecordRevision] = useState(0);
   const { modelSelectionService, oauthService } = useServices();
   const {
     modelProviders,
@@ -750,14 +751,11 @@ export function ModelProviderSection({
         );
         // 配置不可执行不是用户退出账号；保存不得顺带清空账号域，否则套餐再选也无法就绪。
         await saveProvider(config);
-        // 在设置页保存供应商即完成 provider 步骤（重入路径）；只写步骤状态，不含供应商 id 或凭据。
-        void onboardingRecord
-          ?.setProvidersStatus(platform.getDeviceId(), "completed")
-          .catch((cause: unknown) => {
-            logger.warn("[ModelProviderSection] 写入 provider 步骤状态失败", {
-              error: String(cause),
-            });
-          });
+        // 设置页保存是 provider 步骤的重入路径：按保存后的可用性记 completed / partial。
+        // 写入完成后通知续接横幅重读；不阻塞保存本身（该函数自行处理写失败）。
+        void recordProviderSetupStatus().then(() =>
+          setProviderRecordRevision((revision) => revision + 1),
+        );
         if (shouldRefreshCodingPlanEntitlementsAfterSave(previousProvider, config)) {
           refreshCodingPlanEntitlements();
         }
@@ -766,7 +764,7 @@ export function ModelProviderSection({
         throw error;
       }
     },
-    [modelProviders, onboardingRecord, platform, refreshCodingPlanEntitlements, saveProvider],
+    [modelProviders, recordProviderSetupStatus, refreshCodingPlanEntitlements, saveProvider],
   );
 
   const handleDelete = useCallback(
@@ -1038,6 +1036,8 @@ export function ModelProviderSection({
         const created = await createPersonalProvider({ ...input, locale: toZhOrEnLocale(locale) });
         setPendingCreatedProviderId(created.providerId);
         setSelectedNodeKey(createCustomProviderNodeKey(created.providerId));
+        // 新建但尚未填完（无可用模型）记 partial；先落盘再回到详情，续接提示才能读到。
+        await recordProviderSetupStatus();
         setTemplatePickerOpen(false);
       } catch (error) {
         setPendingCreatedProviderId(null);
@@ -1046,7 +1046,7 @@ export function ModelProviderSection({
         setCreatingProvider(false);
       }
     },
-    [createPersonalProvider, locale],
+    [createPersonalProvider, locale, recordProviderSetupStatus],
   );
 
   const marketingRequest = useStore(marketingNavigation, (state) => state.request);
@@ -1182,6 +1182,12 @@ export function ModelProviderSection({
           })}
         </p>
       ) : null}
+      {templatePickerOpen ? null : (
+        <ProviderResumeBanner
+          onResume={() => setTemplatePickerOpen(true)}
+          recordRevision={providerRecordRevision}
+        />
+      )}
       {templatePickerOpen ? (
         <ProviderTemplatePicker
           templates={providerTemplates}

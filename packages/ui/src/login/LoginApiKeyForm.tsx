@@ -38,7 +38,7 @@ import {
   type ApiKeyProviderChoice,
 } from "@/login/LoginApiKeyForm.helpers.js";
 import { useKanbanOSStore } from "@/store/StoreProvider.js";
-import { validateProviderApiKey } from "@/login/providerCredentialValidation.js";
+import { validateProviderCredential } from "@/login/providerCredentialValidation.js";
 
 interface LoginApiKeyFormProps {
   onCancel: () => void;
@@ -95,17 +95,13 @@ export function LoginApiKeyForm({ onCancel, onSaved, onSkipped }: LoginApiKeyFor
         return;
       }
 
-      const validation = await validateProviderApiKey(kanbanosAgentService, {
+      const validation = await validateProviderCredential(kanbanosAgentService, {
         providerId: templateId,
-        apiKey,
+        fields: { apiKey },
       });
-      if (!validation.ok) {
-        setError(
-          intl.formatMessage(
-            { id: validation.messageId ?? "login.apiKey.saveError" },
-            validation.values ?? {},
-          ),
-        );
+      // 此表单没有“仍然保存”入口：无法校验时维持放行，只拦截明确的拒绝。
+      if (validation.status === "rejected") {
+        setError(intl.formatMessage({ id: validation.messageId }, validation.values ?? {}));
         return;
       }
 
