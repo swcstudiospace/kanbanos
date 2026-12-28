@@ -2878,3 +2878,7 @@ exceptions:
       - packages/ui/src/login/CustomProviderFields.tsx
       - packages/ui/src/login/ProviderCredentialAlert.tsx
     reason: 首启 Provider 引导的自定义字段子表单与凭据校验提示，只由同目录登录表单渲染；不新增状态 owner 或协议，ui 整体仍未受管 (SPE-52300)。
+  - id: ui-board-notion-issue-move-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [packages/ui/src/board/notionIssueMove.ts]
+    reason: 看板 Notion 问题移动逻辑，与同目录 linearIssueMove.ts 对称，仅由看板移动控件调用；不新增状态 owner 或协议，ui 整体仍未受管 (SPE-52305)。

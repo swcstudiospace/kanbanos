@@ -20,7 +20,11 @@ import {
   useLinearColumnStateOverrides,
   writeLinearColumnStateOverrides,
 } from "@/board/linearColumnStatePreference.js";
-import { deriveSessionTimeline, type SessionTimelineEntry } from "@/board/sessionTimelineModel.js";
+import {
+  derivePlanProgress,
+  deriveSessionTimeline,
+  type SessionTimelineEntry,
+} from "@/board/sessionTimelineModel.js";
 import { useServices } from "@/hooks/useServices.js";
 import { getTaskListRowActivity, isTaskListRowRunning } from "@/v4/taskListRowActivity.js";
 
@@ -28,6 +32,8 @@ export interface TaskWindowProps {
   readonly task: KanbanOSTaskMeta;
   readonly column: BoardColumnId;
   readonly stale: boolean;
+  /** stale 来自连接层断连时为 true，仅影响标签文案。 */
+  readonly disconnected?: boolean;
   /** 同一任务派生出的子会话（forkedFromTaskId 指向本任务）。 */
   readonly childSessions: readonly KanbanOSTaskMeta[];
   readonly onClose: () => void;
@@ -87,6 +93,7 @@ export function TaskWindow({
   task,
   column,
   stale,
+  disconnected,
   childSessions,
   onClose,
   onOpenSession,
@@ -118,7 +125,11 @@ export function TaskWindow({
   const [timelineState, setTimelineState] = useState<
     | { readonly status: "loading" }
     | { readonly status: "error" }
-    | { readonly status: "ready"; readonly entries: readonly SessionTimelineEntry[] }
+    | {
+        readonly status: "ready";
+        readonly entries: readonly SessionTimelineEntry[];
+        readonly plan?: ReturnType<typeof derivePlanProgress>;
+      }
   >({ status: "loading" });
   const [timelineRetryTick, setTimelineRetryTick] = useState(0);
 
@@ -140,6 +151,7 @@ export function TaskWindow({
         setTimelineState({
           status: "ready",
           entries: snapshot ? deriveSessionTimeline(snapshot.messages) : [],
+          plan: derivePlanProgress(snapshot?.runtime?.plan),
         });
       } catch {
         if (!cancelled) setTimelineState({ status: "error" });
@@ -210,17 +222,25 @@ export function TaskWindow({
       minute: "2-digit",
     });
   const title = task.title || intl.formatMessage({ id: "board.card.untitled" });
+  // 实时进度优先；冷会话的 sessions-index 不带 plan，回落到快照。
+  const planProgress =
+    getTaskListRowActivity(task)?.planProgress ??
+    (timelineState.status === "ready" ? timelineState.plan : undefined);
 
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent
-        className="max-h-[calc(100vh-6rem)] max-w-xl overflow-y-auto"
+        // data-open:animate-in 的选择器优先级更高，减弱动效需要 ! 覆盖。
+        className="max-h-[calc(100vh-6rem)] max-w-xl overflow-y-auto motion-reduce:animate-none!"
+        overlayClassName="motion-reduce:animate-none!"
         data-testid="board-task-window"
       >
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription>
           {intl.formatMessage({ id: COLUMN_LABEL_ID[column] })}
-          {stale ? ` · ${intl.formatMessage({ id: "board.card.stale" })}` : ""}
+          {stale
+            ? ` · ${intl.formatMessage({ id: disconnected ? "board.card.disconnected" : "board.card.stale" })}`
+            : ""}
         </DialogDescription>
 
         <section aria-labelledby="board-task-recap">
@@ -243,6 +263,11 @@ export function TaskWindow({
             ) : null}
             {task.model ? (
               <Field label={intl.formatMessage({ id: "board.window.model" })}>{task.model}</Field>
+            ) : null}
+            {planProgress ? (
+              <Field label={intl.formatMessage({ id: "board.window.plan" })}>
+                {`${planProgress.done} / ${planProgress.total}`}
+              </Field>
             ) : null}
             {task.target ? (
               <>
@@ -415,7 +440,7 @@ export function TaskWindow({
               </div>
             )}
           </div>
-          {task.linkedIssues?.some((issue) => issue.source === "linear") ? (
+          {task.linkedIssues?.length ? (
             <div className="mt-2">
               <LinearMoveControl
                 // 按任务+workspace 定键：切换任务时草稿在挂载时即按新任务同步初始化，

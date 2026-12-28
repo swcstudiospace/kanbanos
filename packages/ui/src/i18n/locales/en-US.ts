@@ -3214,6 +3214,20 @@ const enUS: Record<string, string> = {
   "board.goal.status.complete": "Complete",
   "board.card.untitled": "Untitled task",
   "board.card.stale": "No recent activity",
+  "board.loading": "Loading tasks…",
+  "board.card.plan": "Plan: {done}/{total}",
+  "board.card.disconnected": "Disconnected",
+  "board.window.plan": "Plan",
+  "board.card.status.failed": "Failed",
+  "board.card.status.permission": "Waiting for permission",
+  "board.card.status.userInput": "Waiting for your input",
+  "board.card.status.running": "Running",
+  "board.card.status.starting": "Starting",
+  "board.card.status.background": "Background work",
+  "board.card.status.compacting": "Compacting",
+  "board.card.status.completed": "Completed",
+  "board.card.status.interrupted": "Interrupted",
+  "board.card.status.draft": "Not started",
   "board.window.recap": "Recap",
   "board.window.lastActivity": "Last activity",
   "board.window.started": "Started",
@@ -3260,27 +3274,33 @@ const enUS: Record<string, string> = {
   "board.issues.tokenSaveFailed": "The credential could not be saved.",
   "board.issues.source.linear": "Linear",
   "board.issues.source.notion": "Notion",
-  "board.move.label": "Move linked Linear issue to",
+  "board.move.label": "Move linked issues to",
   "board.move.button": "Move",
   "board.move.targetState": "Linear state: {state}",
+  "board.move.targetState.notion": "Notion status: {state}",
   "board.move.targetStateSaved":
     "Linear state: {state} (saved mapping; column default: {defaultState})",
-  "board.move.moved": "Linked Linear issue moved.",
+  "board.move.moved": "Linked issues moved.",
   "board.move.illegal.no-linear-link":
-    "This task has no linked Linear issue, so nothing was moved.",
+    "This task has no linked Linear issue or Notion page, so nothing was moved.",
   "board.move.illegal.column-not-mappable":
-    "This column has no Linear state, so nothing was moved.",
+    "This column has no tracker state, so nothing was moved.",
   "board.move.illegal.state-not-available":
     "The Linear team has no matching workflow state, so nothing was moved.",
+  "board.move.illegal.no-status-property":
+    "This Notion page has no Status or State property, so nothing was moved.",
+  "board.move.illegal.notion-state-not-available":
+    "The Notion database has no matching status option, so nothing was moved.",
   "board.move.illegal.state-conflict":
     "The Linear state mapping conflicts with another column's state, so nothing was moved.",
   "board.move.notConfigured": "Save a Linear API key first; nothing was moved.",
+  "board.move.notConfigured.notion": "Save a Notion integration token first; nothing was moved.",
   "board.move.failed": "The move failed.",
   "board.move.cancelled": "The move was cancelled; nothing was moved.",
   "board.move.refreshFailed":
-    "The Linear issue moved, but the board could not refresh. Reopen the task to see the updated state.",
+    "The linked issues moved, but the board could not refresh. Reopen the task to see the updated state.",
   "board.move.partial":
-    "Only some linked Linear issues were moved. Reopen the task to see the updated state.",
+    "Only some linked issues were moved. Reopen the task to see the updated state.",
   "board.mapping.invalidSeed":
     "An invalid saved value for {columns} is blocking saves. Edit that column to a valid name or clear it, then save.",
   "board.move.inFlight": "A move for this task is already in progress.",

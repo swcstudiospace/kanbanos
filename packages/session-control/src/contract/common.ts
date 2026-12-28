@@ -165,6 +165,7 @@ export const actionSchema = z.enum([
   "openSession",
   "setSessionArchived",
   "setSessionPinned",
+  "setSessionLinkedIssues",
 ]);
 export type SessionControlAction = z.infer<typeof actionSchema>;
 

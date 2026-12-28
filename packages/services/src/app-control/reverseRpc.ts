@@ -85,6 +85,11 @@ async function dispatch(
         context,
         appControlProtocol.setSessionPinned.params.parse(value).input,
       );
+    case "setSessionLinkedIssues":
+      return service.control.setSessionLinkedIssues(
+        context,
+        appControlProtocol.setSessionLinkedIssues.params.parse(value).input,
+      );
   }
 }
 

@@ -31,6 +31,7 @@ import {
   type ConnectorStatus,
 } from "@kanbanos/connectors";
 import { moveLinkedLinearIssues } from "@kanbanos/ui/board/linearIssueMove";
+import { moveLinkedTaskIssues } from "@kanbanos/ui/board/notionIssueMove";
 
 // ── (a) onboarding：本地 keyless 供应商无需凭据，endpoint 字段保存 ─────────────────────
 
@@ -364,5 +365,89 @@ describe("board column move produces mapped Linear state intent", () => {
       await moveLinkedLinearIssues({ column: "done", linkedIssues: linearLink, getToken, fetchImpl }),
     ).toEqual({ status: "illegal", reason: "state-not-available" });
     expect(calls.map((c) => c.kind)).toEqual(["state-query"]);
+  });
+});
+
+function stubTrackerFetch(options: { notionOptions: readonly string[]; type?: "status" | "select" }) {
+  const type = options.type ?? "status";
+  const writes: { url: string; body: unknown }[] = [];
+  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      query?: string;
+      variables?: { stateId?: string };
+    };
+    const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
+    if (init?.method === "PATCH" || body.query?.includes("issueUpdate")) {
+      writes.push({ url, body });
+      return json({ data: { issueUpdate: { success: true } } });
+    }
+    if (url.includes("/pages/"))
+      return json({
+        parent: { type: "database_id", database_id: "db1" },
+        properties: { Status: { type, [type]: { name: "Not started" } } },
+      });
+    if (url.includes("/databases/"))
+      return json({
+        properties: {
+          Status: { type, [type]: { options: options.notionOptions.map((name) => ({ name })) } },
+        },
+      });
+    return json({
+      data: { issue: { id: "issue-1", team: { states: { nodes: [{ id: "s-done", name: "Done" }] } } } },
+    });
+  }) as typeof fetch;
+  return { writes, fetchImpl };
+}
+
+describe("board column move writes linked Notion pages", () => {
+  const notion = { source: "notion" as const, id: "p1" };
+  const linear = { source: "linear" as const, id: "SPE-1", identifier: "SPE-1" };
+  const getToken = async () => "secret_test_token";
+
+  it.each(["status", "select"] as const)("合法移动恰好一次 PATCH（%s 属性）", async (type) => {
+    const { writes, fetchImpl } = stubTrackerFetch({ notionOptions: ["Done"], type });
+    const result = await moveLinkedTaskIssues({
+      column: "done",
+      linkedIssues: [notion],
+      getToken,
+      fetchImpl,
+    });
+    expect(result).toEqual({ status: "moved" });
+    expect(writes).toEqual([
+      {
+        url: "https://api.notion.com/v1/pages/p1",
+        body: { properties: { Status: { [type]: { name: "Done" } } } },
+      },
+    ]);
+  });
+
+  it("Notion 没有目标选项时，同时关联的 Linear 也零写入", async () => {
+    const { writes, fetchImpl } = stubTrackerFetch({ notionOptions: ["Not started"] });
+    expect(
+      await moveLinkedTaskIssues({
+        column: "done",
+        linkedIssues: [linear, notion],
+        getToken,
+        fetchImpl,
+      }),
+    ).toEqual({ status: "illegal", reason: "notion-state-not-available" });
+    expect(writes).toEqual([]);
+  });
+
+  it("两类关联都合法时两边都写", async () => {
+    const { writes, fetchImpl } = stubTrackerFetch({ notionOptions: ["Done"] });
+    expect(
+      await moveLinkedTaskIssues({
+        column: "done",
+        linkedIssues: [linear, notion],
+        getToken,
+        fetchImpl,
+      }),
+    ).toEqual({ status: "moved" });
+    expect(writes.map((write) => write.url)).toEqual([
+      "https://api.linear.app/graphql",
+      "https://api.notion.com/v1/pages/p1",
+    ]);
   });
 });

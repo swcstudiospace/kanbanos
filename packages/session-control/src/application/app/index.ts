@@ -11,6 +11,7 @@ import {
   appSendToSessionInputSchema,
   appSetSessionArchivedInputSchema,
   appSetSessionPinnedInputSchema,
+  appSetSessionLinkedIssuesInputSchema,
   listProjectsResultSchema,
   type AppSearchScope,
   type AppSessionControl,
@@ -242,6 +243,14 @@ export function createAppSessionControl(ports: AppSessionControlDependencies): A
       return parseOutput(
         mutationResultSchema,
         await ports.organization.setSessionPinned(ctx, input, grant),
+      );
+    },
+    async setSessionLinkedIssues(ctx, raw) {
+      const input = await target(ctx, parseInput(appSetSessionLinkedIssuesInputSchema, raw));
+      const grant = await accessSession(ctx, "setSessionLinkedIssues", input.session);
+      return parseOutput(
+        mutationResultSchema,
+        await ports.organization.setSessionLinkedIssues(ctx, input, grant),
       );
     },
   };

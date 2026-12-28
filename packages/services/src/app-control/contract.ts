@@ -95,6 +95,7 @@ export interface AppControlServiceDependencies {
     | "listTaskList"
     | "renameTask"
     | "setTaskPinned"
+    | "setTaskLinkedIssues"
     | "archiveTask"
     | "unarchiveTask"
   >;

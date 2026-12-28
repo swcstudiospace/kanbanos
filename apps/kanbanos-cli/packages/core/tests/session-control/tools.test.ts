@@ -41,7 +41,13 @@ const SHARED = [
   "InterruptSession",
   "RenameSession",
 ];
-const APP_ONLY = ["ListProjects", "OpenSession", "SetSessionArchived", "SetSessionPinned"];
+const APP_ONLY = [
+  "ListProjects",
+  "OpenSession",
+  "SetSessionArchived",
+  "SetSessionPinned",
+  "SetSessionLinkedIssues",
+];
 /** 受动态工作流灰度门管的工具里，ListModels 之外的那十个。 */
 const DYNAMIC_WORKFLOW_ONLY = [
   "CreateWorkflow",
@@ -88,7 +94,7 @@ describe("session control production tools", () => {
       const registry = createToolRegistry();
       registerBuiltInTools(registry, { sessionControlKind: mode });
       expect(sessionControlTools.filter((tool) => registry.has(tool.metadata.name))).toHaveLength(
-        mode === "cli" ? 8 : mode === "app" ? 12 : 0,
+        mode === "cli" ? 8 : mode === "app" ? 13 : 0,
       );
       expect(registry.has("OpenSession")).toBe(mode === "app");
       if (mode) expect(registry.get("CreateSession")).toBe(entry("CreateSession", mode));

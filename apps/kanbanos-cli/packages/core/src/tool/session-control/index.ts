@@ -317,6 +317,15 @@ const appOnlyTools: ToolEntry[] = [
     input: schemas.appSetSessionPinnedInputSchema,
     output: schemas.mutationResultSchema,
   },
+  {
+    name: "SetSessionLinkedIssues",
+    method: "setSessionLinkedIssues",
+    hint: "link Linear or Notion issues to an App session",
+    description:
+      "Replace the tracker issues linked to a product session (Linear or Notion). An empty list removes all links.",
+    input: schemas.appSetSessionLinkedIssuesInputSchema,
+    output: schemas.mutationResultSchema,
+  },
 ].map((definition) => createEntry("app", definition));
 
 /** 两种运行位置注册的工具：同名，按可信装配选择变体。App 是独立 CLI 的父集。 */
