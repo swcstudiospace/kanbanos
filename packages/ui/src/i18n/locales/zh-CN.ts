@@ -1928,6 +1928,8 @@ const zhCN: Record<string, string> = {
   "login.providers.field.accessKeyId": "Access Key ID",
   "login.providers.field.secretAccessKey": "Secret Access Key",
   "login.providers.field.sessionToken": "会话令牌",
+  "login.providers.field.adcPath": "ADC 凭据文件路径",
+  "login.providers.field.tenantHost": "资源主机名",
   "login.providers.loadError": "无法加载登录类供应商。",
   "login.providers.open": "打开登录页面",
   "login.providers.userCode": "代码：{code}",

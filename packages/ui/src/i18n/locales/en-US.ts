@@ -2115,6 +2115,8 @@ const enUS: Record<string, string> = {
   "login.providers.field.accessKeyId": "Access key ID",
   "login.providers.field.secretAccessKey": "Secret access key",
   "login.providers.field.sessionToken": "Session token",
+  "login.providers.field.adcPath": "ADC credentials file path",
+  "login.providers.field.tenantHost": "Resource host",
   "login.providers.loadError": "Sign-in providers could not be loaded.",
   "login.providers.open": "Open sign-in page",
   "login.providers.userCode": "Code: {code}",

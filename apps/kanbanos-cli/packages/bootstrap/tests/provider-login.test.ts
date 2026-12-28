@@ -247,9 +247,9 @@ describe("provider login port", () => {
     const configService = {
       read: async () => ({
         kanbanosBuiltinProviderTemplates: new Map([
-          ["openrouter", { templateId: "openrouter" }],
-          ["omp-gitlab-duo-messages", { templateId: "omp-gitlab-duo-messages" }],
-          ["omp-gitlab-duo-chat", { templateId: "omp-gitlab-duo-chat" }],
+          ["openrouter", { templateId: "openrouter", config: {} }],
+          ["omp-gitlab-duo-messages", { templateId: "omp-gitlab-duo-messages", config: {} }],
+          ["omp-gitlab-duo-chat", { templateId: "omp-gitlab-duo-chat", config: {} }],
         ]),
       }),
       createPersonalProvider: async (input: { templateId?: string }) => {
@@ -292,9 +292,11 @@ describe("provider login port", () => {
             "omp-snowflake-messages",
             {
               templateId: "omp-snowflake-messages",
-              api: {
-                type: "anthropic-messages",
-                baseUrl: "https://snowflake-account.invalid/api/v2/cortex",
+              config: {
+                api: {
+                  type: "anthropic-messages",
+                  baseUrl: "https://snowflake-account.invalid/api/v2/cortex",
+                },
               },
             },
           ],
@@ -363,9 +365,11 @@ describe("provider login port", () => {
             "omp-cloudflare-ai-gateway-messages",
             {
               templateId: "omp-cloudflare-ai-gateway-messages",
-              api: {
-                type: "anthropic-messages",
-                baseUrl: "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic",
+              config: {
+                api: {
+                  type: "anthropic-messages",
+                  baseUrl: "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic",
+                },
               },
             },
           ],
@@ -399,9 +403,11 @@ describe("provider login port", () => {
             "omp-bedrock-mantle",
             {
               templateId: "omp-bedrock-mantle",
-              api: {
-                type: "openai-responses",
-                baseUrl: "https://bedrock-mantle.{region}.api.aws/openai/v1",
+              config: {
+                api: {
+                  type: "openai-responses",
+                  baseUrl: "https://bedrock-mantle.{region}.api.aws/openai/v1",
+                },
               },
             },
           ],
@@ -435,9 +441,11 @@ describe("provider login port", () => {
             "omp-azure",
             {
               templateId: "omp-azure",
-              api: {
-                type: "azure-openai-responses",
-                baseUrl: "https://your-resource.openai.azure.com/openai/v1",
+              config: {
+                api: {
+                  type: "azure-openai-responses",
+                  baseUrl: "https://your-resource.openai.azure.com/openai/v1",
+                },
               },
             },
           ],
@@ -471,7 +479,7 @@ describe("provider login port", () => {
     const configService = {
       read: async () => ({
         kanbanosBuiltinProviderTemplates: new Map([
-          ["omp-azure", { templateId: "omp-azure", api: { type: "azure-openai-responses", baseUrl: "https://your-resource.openai.azure.com/openai/v1" } }],
+          ["omp-azure", { templateId: "omp-azure", config: { api: { type: "azure-openai-responses", baseUrl: "https://your-resource.openai.azure.com/openai/v1" } } }],
         ]),
       }),
       createPersonalProvider: async (input: { templateId?: string }) => { created.push(input); return { providerId: "omp-azure-personal" }; },
@@ -504,7 +512,7 @@ describe("provider login port", () => {
     const configService = {
       read: async () => ({
         kanbanosBuiltinProviderTemplates: new Map([
-          ["omp-azure", { templateId: "omp-azure", api: { type: "azure-openai-responses", baseUrl: "https://your-resource/openai/v1" } }],
+          ["omp-azure", { templateId: "omp-azure", config: { api: { type: "azure-openai-responses", baseUrl: "https://your-resource/openai/v1" } } }],
         ]),
       }),
       createPersonalProvider: async (input: { templateId?: string }) => { created.push(input); return { providerId: "omp-azure-personal" }; },

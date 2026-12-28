@@ -28,6 +28,7 @@ import {
   credentialEntryResultAsync,
   type CredentialEntrySession,
   type ProviderCredentialEntryFlow,
+  credentialConsoleUrl,
 } from "#auth/provider-login-credential-entry";
 import { cursorLoginUrl, cursorUuidFromBytes, pollCursorOnce } from "#auth/provider-login-cursor";
 import type { CursorPollState } from "#auth/provider-login-cursor";
@@ -289,7 +290,8 @@ export class ProviderLoginEngine {
       });
       return {
         loginId,
-        verificationUri: "https://dash.cloudflare.com",
+        // 修复：以前所有凭据录入登录都打开 Cloudflare 控制台。
+        verificationUri: credentialConsoleUrl(flow.providerId),
         intervalSeconds: 1,
         expiresAt: new Date(now + timeoutMs).toISOString(),
       };

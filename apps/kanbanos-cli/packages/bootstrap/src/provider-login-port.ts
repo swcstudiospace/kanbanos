@@ -253,15 +253,18 @@ export async function materializeLoginProvider(
   const createdProviderIds: string[] = [];
   for (const templateId of templateIds) {
     const template = templates.get(templateId);
-    const templateBaseUrl = template?.api?.baseUrl;
+    // 修复：ProviderTemplate 的 api 挂在 template.config 下；读 template.api 恒为 undefined，
+    // 导致端点占位（Snowflake/region/Azure tenant）从不替换。
+    const templateApi = template?.config.api;
+    // null 表示模板未给端点，与缺席一样不做替换。
     const substitutedBaseUrl =
-      templateBaseUrl === undefined
+      templateApi?.baseUrl == null
         ? undefined
-        : substituteEndpointTokens(templateBaseUrl, input.endpoint, template?.api?.type);
+        : substituteEndpointTokens(templateApi.baseUrl, input.endpoint, templateApi.type ?? undefined);
     const apiOverride =
       substitutedBaseUrl === undefined
         ? undefined
-        : new ProviderApiConfig({ type: template!.api!.type, baseUrl: substitutedBaseUrl });
+        : new ProviderApiConfig({ type: templateApi!.type, baseUrl: substitutedBaseUrl });
     const created = await configService.createPersonalProvider({
       templateId,
       providerName: input.providerName,
@@ -476,10 +479,13 @@ export function createProviderLoginPort(
                     ? { requiredFields: ["account"] }
                     : mapping.flow.kind === "credential-entry"
                       ? {
-                          requiredFields: CREDENTIAL_ENTRY_FIELDS[entry.id] ?? [
-                            "token",
-                            "accountId",
-                            "gatewayId",
+                          // 修复：协议字段是可变 string[]，复制只读表项。
+                          requiredFields: [
+                            ...(CREDENTIAL_ENTRY_FIELDS[entry.id] ?? [
+                              "token",
+                              "accountId",
+                              "gatewayId",
+                            ]),
                           ],
                         }
                       : {}),

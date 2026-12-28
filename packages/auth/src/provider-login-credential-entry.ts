@@ -21,6 +21,20 @@ export interface ProviderCredentialEntryFlow {
   readonly timeoutMs?: number;
 }
 
+/** 凭据录入登录返回的供应商控制台地址（表单会用浏览器打开）。 */
+const CREDENTIAL_CONSOLE_URLS: Readonly<Record<string, string>> = {
+  "bedrock-mantle": "https://console.aws.amazon.com/bedrock",
+  "amazon-bedrock": "https://console.aws.amazon.com/bedrock",
+  "google-vertex": "https://console.cloud.google.com/vertex-ai",
+  azure: "https://portal.azure.com",
+  kiro: "https://app.kiro.dev",
+};
+
+export function credentialConsoleUrl(providerId: string): string {
+  // 其余凭据录入 provider 只有两个 cloudflare-*。
+  return CREDENTIAL_CONSOLE_URLS[providerId] ?? "https://dash.cloudflare.com";
+}
+
 interface CredentialEntrySpec {
   /** Required field names in form order. */
   readonly required: readonly string[];
