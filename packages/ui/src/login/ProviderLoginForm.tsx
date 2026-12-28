@@ -93,6 +93,7 @@ export function ProviderLoginForm({
   const [fieldValues, setFieldValues] = useState<Readonly<Record<string, string>>>({});
   const [begun, setBegun] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [completing, setCompleting] = useState(false);
   const [validating, setValidating] = useState(false);
   const [check, setCheck] = useState<Exclude<ProviderCredentialCheck, { status: "ok" }> | null>(
     null,
@@ -106,6 +107,7 @@ export function ProviderLoginForm({
   fieldValuesRef.current = fieldValues;
   const loginIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
+  const completingRef = useRef(false);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
 
@@ -306,9 +308,19 @@ export function ProviderLoginForm({
     setSubmitting(false);
   };
 
+  // 根因：onComplete 先刷新供应商目录（可达 20 秒），其间再点 Done/返回会让首启完成执行两次。
   const leaveComplete = () => {
-    if (holdCompletion) void onCompleteRef.current?.();
-    else onBack();
+    if (!holdCompletion) {
+      onBack();
+      return;
+    }
+    if (completingRef.current) return;
+    completingRef.current = true;
+    setCompleting(true);
+    void Promise.resolve(onCompleteRef.current?.()).finally(() => {
+      completingRef.current = false;
+      if (mountedRef.current) setCompleting(false);
+    });
   };
 
   const back = () => {
@@ -502,6 +514,7 @@ export function ProviderLoginForm({
             type="button"
             variant="default"
             className="h-10"
+            disabled={completing}
             onClick={leaveComplete}
           >
             {intl.formatMessage({ id: "login.providers.done" })}
