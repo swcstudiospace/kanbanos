@@ -1930,15 +1930,13 @@ export async function fetchLocalProviderUrl(
   ) {
     throw new Error(`本地供应商请求 origin 与配置不一致: ${parsed.origin}`);
   }
-  // F-4: always pin local fetches — derive the pin from the initial path's
-  // first segment when the caller supplied none, instead of allowing any
-  // inference prefix or skipping the check (and later redirect hops).
-  // F-6: undefined derives from the inference allowlist, not the
-  // initial path's first segment (tautological for the initial request).
+  // F-4: always pin local fetches. F-6: 调用方没给 configuredBasePath 时只认推理前缀白名单。
+  // 根因：099d78415 让 root/空 base 按首段派生 pin（为重定向跳与 "" base 服务），
+  // 未区分 undefined，导致初始请求自己给自己背书，任意本地路径都能带凭据发出。
   const localBasePathPin =
     options.configuredBasePath !== undefined
       ? resolveConfiguredBasePathPin(options.configuredBasePath, parsed.pathname)
-      : resolveConfiguredBasePathPin("", parsed.pathname);
+      : (inferencePrefixForPath(parsed.pathname) ?? "/");
   if (!isPathUnderConfiguredBasePin(parsed.pathname, localBasePathPin)) {
     throw new Error("本地供应商 baseUrl 无效");
   }
@@ -2084,12 +2082,8 @@ export async function fetchProviderUrl(
   // inference-prefix pin (or fail-closed "/") for an empty base, so the
   // initial request and every same-origin redirect hop stay under it
   // instead of replaying Authorization/body to any path on the origin.
-  // F-4: undefined must not skip pinning (legacy callers) — derive the pin
-  // from the initial path's first segment, exactly like the local path.
-  // F-6: an undefined pin must not be derived tautologically from the
-  // initial request's first segment (any same-origin path incl.
-  // /api/admin would pass with full credentials); use the inference
-  // allowlist for unconfigured/root bases exactly like configured "".
+  // F-4: undefined must not skip pinning (legacy callers) — like configured "",
+  // derive the pin from the initial path's first segment ("/api" fails closed).
   const publicBasePathPin =
     options.configuredBasePath === undefined
       ? resolveConfiguredBasePathPin("", parsed.pathname)
