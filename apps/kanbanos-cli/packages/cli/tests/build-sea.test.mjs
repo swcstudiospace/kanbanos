@@ -739,7 +739,14 @@ test("includes bundled official plugin assets", async () => {
     assert.equal(typeof assets[seaOfficialPluginManifestAssetKey], "string");
     assert.equal(iosPlugin?.marketplace, "kanbanos-plugins-official");
     assert.equal(androidPlugin?.marketplace, "kanbanos-plugins-official");
-    assert.equal(androidPlugin?.version, "0.1.2");
+    // 版本与插件清单对齐；写死版本号会在插件升版后误报。
+    const androidManifest = JSON.parse(
+      await readFile(
+        join(root, "packages/android-emulator-plugin/.kanbanos-plugin/plugin.json"),
+        "utf8",
+      ),
+    );
+    assert.equal(androidPlugin?.version, androidManifest.version);
     assert.equal(browserUsePlugin?.marketplace, "kanbanos-plugins-official");
     assert.equal(documentPlugin?.marketplace, "kanbanos-plugins-official");
     assert.equal(restorePlugin?.marketplace, "kanbanos-plugins-official");

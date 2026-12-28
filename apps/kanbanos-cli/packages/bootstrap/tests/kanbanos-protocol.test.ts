@@ -4460,6 +4460,8 @@ describe("KanbanOSProtocolAgentServer", () => {
     });
 
     expect(createdAppOptions[0]?.runtimeConfig?.bashShellSelection).toBeUndefined();
+    // session/send 先应答，首轮的 shell 初始化随后异步完成。
+    await vi.waitFor(() => expect(shellInitializations).toHaveLength(1));
     expect(shellInitializations[0]).toMatchObject({
       source: expect.not.stringMatching(/^user-config$/u),
     });

@@ -370,7 +370,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     await expect(
       fetchLocalProviderUrl(
         "http://127.0.0.1:11434/v1/chat/completions",
-        { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+        { method: "POST", headers: { Authorization: "Bearer secret" }, body: "payload" },
         { configuredBasePath: "" },
       ),
     ).rejects.toThrow();
@@ -388,7 +388,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     await expect(
       fetchLocalProviderUrl(
         "http://127.0.0.1:11434/api/chat/completions",
-        { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+        { method: "POST", headers: { Authorization: "Bearer secret" }, body: "payload" },
         { configuredBasePath: "" },
       ),
     ).rejects.toThrow();
@@ -549,7 +549,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     }) as typeof fetch;
     const response = await fetchLocalProviderUrl(
       "http://127.0.0.1:11434/v1",
-      { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+      { method: "POST", headers: { Authorization: "Bearer secret" }, body: "payload" },
       { configuredBasePath: "/v1" },
     );
     expect(response.status).toBe(200);
@@ -631,10 +631,12 @@ describe("fetchProviderUrl streaming redirect replay", () => {
         },
       );
       // Meaningful assertions (not a vacuous bodyUsed read): the pinned
-      // path ran, dispatcher closed eagerly, and the body still reads.
+      // path ran, close is deferred until the body is done (F-5), and the
+      // body still reads.
       expect(pinnedFetch).toHaveBeenCalledTimes(1);
-      expect(close).toHaveBeenCalledTimes(1);
+      expect(close).not.toHaveBeenCalled();
       await expect(response.text()).resolves.toBe("ok");
+      expect(close).toHaveBeenCalledTimes(1);
     } finally {
       Object.defineProperty(Response.prototype, "bodyUsed", descriptor);
     }
@@ -884,7 +886,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     }) as typeof fetch;
     const request = new Request("https://8.8.8.8/v1", {
       method: "POST",
-      headers: { Authorization: "Bearer [REDACTED]" },
+      headers: { Authorization: "Bearer secret" },
       body: "payload",
     });
     await expect(fetchProviderUrl(undefined, "https://8.8.8.8/v1", request)).rejects.toThrow();
@@ -930,7 +932,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       fetchProviderUrl(
         undefined,
         "https://8.8.8.8/v1/chat/completions",
-        { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+        { method: "POST", headers: { Authorization: "Bearer secret" }, body: "payload" },
         { configuredBasePath: "" },
       ),
     ).rejects.toThrow();
@@ -1042,7 +1044,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     await expect(
       fetchLocalProviderUrl(
         "http://127.0.0.1:11434/v1",
-        { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+        { method: "POST", headers: { Authorization: "Bearer secret" }, body: "payload" },
         { configuredBasePath: "/v1", configuredOrigin: "http://127.0.0.1:11434" },
       ),
     ).rejects.toThrow();
@@ -1066,7 +1068,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     await expect(
       fetchLocalProviderUrl("http://127.0.0.1:11434/v1", {
         method: "POST",
-        headers: { Authorization: "Bearer [REDACTED]" },
+        headers: { Authorization: "Bearer secret" },
         body: "payload",
       }),
     ).rejects.toThrow();
@@ -1090,10 +1092,10 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     const response = await fetchProviderUrl(
       undefined,
       "https://8.8.8.8./tenantA/v1/chat/completions",
-      { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+      { method: "POST", headers: { Authorization: "Bearer secret" }, body: "payload" },
     );
     expect(response.status).toBe(200);
-    expect(seen.auth).toEqual(["Bearer [REDACTED]", null]);
+    expect(seen.auth).toEqual(["Bearer secret", null]);
     expect(seen.bodies).toEqual(["payload", ""]);
   });
 
@@ -1123,11 +1125,11 @@ describe("fetchProviderUrl streaming redirect replay", () => {
       const response = await fetchProviderUrl(
         undefined,
         initial,
-        { method: "POST", headers: { Authorization: "Bearer [REDACTED]" }, body: "payload" },
+        { method: "POST", headers: { Authorization: "Bearer secret" }, body: "payload" },
         { configuredBasePath: "/tenant/v1" },
       );
       expect(response.status).toBe(200);
-      expect(seen.auth).toEqual(["Bearer [REDACTED]", "Bearer [REDACTED]"]);
+      expect(seen.auth).toEqual(["Bearer secret", "Bearer secret"]);
       expect(seen.bodies).toEqual(["payload", "payload"]);
     }
   });
@@ -1251,11 +1253,12 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     });
     expect(response.status).toBe(200);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    // Pass-through spool: only the consumer's reads pull from the source,
-    // and disposal cancels it — an unread tee branch would keep pulling
-    // (and buffering) long after the fetch finished.
+    // Pass-through spool: only the consumer's reads pull from the source —
+    // an unread tee branch would keep pulling (and buffering) long after the
+    // fetch finished. F-21: a successful return must not cancel the source,
+    // the upload may still be streaming after response headers arrive.
     expect(pulls).toBeLessThanOrEqual(10);
-    expect(sourceCancelled).toBe(true);
+    expect(sourceCancelled).toBe(false);
   });
 
   it("fails closed on a 307 whose streaming body exceeded the replay spool bound (F-2)", async () => {
@@ -1279,20 +1282,21 @@ describe("fetchProviderUrl streaming redirect replay", () => {
         const { done } = await reader.read();
         if (done) break;
       }
-      return new Response(null, { status: 307, headers: { location: "/v1/2" } });
+      return new Response(null, { status: 307, headers: { location: "/tenant/v1/2" } });
     }) as typeof fetch;
     await expect(
       fetchProviderUrl(
         undefined,
-        "https://8.8.8.8/v1",
+        "https://8.8.8.8/tenant/v1",
         {
           method: "POST",
           body: stream,
           duplex: "half",
         } as RequestInit & { duplex: "half" },
-        // A defined non-root pin keeps this a same-service replay (not a
-        // derived-pin credential crossing), so spool overflow must throw.
-        { configuredBasePath: "/v1" },
+        // F-11: only a multi-segment base keeps a path-changing hop a
+        // same-service replay (a bare /v1 is a credential crossing that
+        // drops the body), so spool overflow must throw here.
+        { configuredBasePath: "/tenant/v1" },
       ),
     ).rejects.toThrow("无法重放");
     expect(calls).toBe(1);
@@ -1304,7 +1308,7 @@ describe("fetchProviderUrl streaming redirect replay", () => {
     await expect(
       fetchProviderUrl(undefined, "https://8.8.8.8/v1", {
         method: "POST",
-        headers: { Authorization: "Bearer [REDACTED]" },
+        headers: { Authorization: "Bearer secret" },
         body: "payload",
       }),
     ).rejects.toThrow();

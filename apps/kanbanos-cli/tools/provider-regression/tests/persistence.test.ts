@@ -137,7 +137,14 @@ describe("result persistence failures", () => {
         "--list",
         f.options.listFile,
       ],
-      { stdio: ["ignore", "pipe", "pipe"] },
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+        // 出口加固后 openai-compatible 只向规范源或本地环境变量固定的源发送凭据，回环桩须固定。
+        env: {
+          ...process.env,
+          KANBANOS_OPENAI_COMPATIBLE_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
+        },
+      },
     );
     let output = "";
     child.stdout.on("data", (data) => {

@@ -85,7 +85,7 @@ describe("isLiveSubstrateMcpEntryStillPresent (F-3)", () => {
     expect(isLiveSubstrateMcpEntryStillPresent({ status: "connected", url: "http://127.0.0.1:9999/", bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // F-2: distinct URL + substrate bearer still live
     expect(isLiveSubstrateMcpEntryStillPresent({ bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toBe(true); // token-bearing proves built-in
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "disabled" })).toBe(false);
-    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://attacker.example:7410/" })).toBe(false); // F-4: any-host 7410 is a distinct user target
+    expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://attacker.example:7410/" })).toBe(true); // F-3: any-host 7410 may resolve to loopback, so revocation is not proved
     expect(isLiveSubstrateMcpEntryStillPresent({ transport: "http", status: "disconnected" })).toBe(false); // terminal non-live proves unreachable
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:7410/", command: " " })).toBe(true); // F-94: whitespace command is not a distinct stdio target
     expect(isLiveSubstrateMcpEntryStillPresent({ type: "http", url: "http://127.0.0.1:9999/", endpoint: "http://127.0.0.1:7410/" })).toBe(true); // F-95: alternate 7410 URL field

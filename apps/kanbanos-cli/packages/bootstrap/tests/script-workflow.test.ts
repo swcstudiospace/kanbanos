@@ -488,6 +488,7 @@ describe("script workflow runtime", () => {
           setModelIoFullRetentionEnabled() {},
         } as never,
         providerRegistry: workflowProviderRegistry(),
+        configuredDefaultModelSelection: { providerId: "provider-a", modelId: "model-a" },
         runtimeConfig: { mcp: { enabled: false }, workingDirectory: tempRoot },
         sessionStore: store,
         skipUserConfig: true,

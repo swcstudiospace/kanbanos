@@ -202,7 +202,9 @@ function cloneSnapshotWithFallback(value: unknown, seen = new Map<object, unknow
       const d = Object.getOwnPropertyDescriptor(value, k);
       if (d !== undefined && "value" in d) { try { Object.defineProperty(wrapper, k, { value: d.value }); } catch { /* keep wrapper shape */ } }
     }
-    try { Object.setPrototypeOf(wrapper, Object.getPrototypeOf(value)); } catch { /* keep subclass static chain */ } // F-3: preserve static prototype chain for class wrappers too
+    // 根因：类包装曾在这里改挂到原类的父级，super() 走的是包装自身的 [[Prototype]]，于是
+    // `new` 恢复出的类直接抛 "Super constructor ... is not a constructor"（或跳过原构造器）。
+    // 类包装保持 extends 建立的链（静态成员经原类继承）；普通函数在上面的分支已对齐原型链。
     for (const k of Reflect.ownKeys(value)) {
       // F-6: copy symbol-keyed state too (only intrinsic function slots skipped)
       if (k === "length" || k === "name" || k === "prototype" || k === "arguments" || k === "caller") continue;
@@ -1137,10 +1139,9 @@ function createConfigView(
       try { staleServers = (current.servers as Record<string, McpServerConfig | undefined>) ?? {}; } catch { serversUnreadable = true; staleServers = {}; } // F-1: a throwing `servers` getter must fail close to stripping the canonical entry, not read as an empty map that serves last-good unstripped
       // Gate strictly on the canonical predicate: it already covers a
       // URL-less bearer-bearing survivor and a URL-less explicit-remote
-      // ({type:'http'}) entry that defaults to 7410. A transport-undefined
-      // URL-less entry ({}, headers-only without a bearer) proves no remote
-      // target, so it is kept — over-stripping would silently drop user config
-      // on a transient prepare error.
+      // entry. A URL-less entry without a bearer (any transport) proves no
+      // built-in target, so it is kept — over-stripping would silently drop
+      // user config on a transient prepare error.
       // F-4: provable revocation by VALUE — supply the actual token + env
       // aliases, matching resolveEffectiveMcpConfiguration, so a stale entry
       // bearing the token (or an alias holding it) under a renamed header

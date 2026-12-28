@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { writeFile, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { runRegression } from "#public";
@@ -72,6 +72,8 @@ describe("provider regression", () => {
         f.options.listFile,
         JSON.stringify({ ...f.list, repetitions: 1, concurrency: { cases: 2 } }),
       );
+      // 出口加固后非规范源须由本地环境变量固定。
+      vi.stubEnv("KANBANOS_OPENAI_COMPATIBLE_BASE_URL", "https://opencode.ai/zen/go/v1");
       const report = await runRegression({
         ...f.options,
         transport: async (_url, init) => {
@@ -87,6 +89,7 @@ describe("provider regression", () => {
       expect(sessions).toHaveLength(2);
       expect(new Set(sessions).size).toBe(2);
     } finally {
+      vi.unstubAllEnvs();
       await rm(f.dir, { recursive: true, force: true });
     }
   });

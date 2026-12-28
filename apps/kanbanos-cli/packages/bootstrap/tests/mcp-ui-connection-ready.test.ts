@@ -19,8 +19,11 @@ describe("MCP App connection readiness", () => {
       let current: typeof source | null = null;
       const gate = Promise.withResolvers<typeof source | null>();
       const connecting = Promise.withResolvers<void>();
+      // 等待后仍无连接时，打开流程会重连一次再判定不可用。
+      const reconnect = vi.fn(async () => {});
       const record = {
         app: {
+          reconnectMcpAppConnection: reconnect,
           getMcpAppConnectionSnapshot: () => current,
           waitForMcpAppConnection: () => {
             connecting.resolve();
@@ -34,6 +37,7 @@ describe("MCP App connection readiness", () => {
       const sessionLifecycle = new SessionLifecycleController({
         exists: async (id) => sessions.has(id),
         hasRuntime: (id) => sessions.has(id),
+        validateActivation: async () => {},
         activate: async () => {},
         assertCanStop: () => {},
         release: async () => {},
@@ -61,8 +65,9 @@ describe("MCP App connection readiness", () => {
         expect(mcpUiInstances.validate(lease, params, source).lease).toEqual(lease);
         mcpUiInstances.close(lease);
       } else {
-        await expect(opening).rejects.toThrow();
+        await expect(opening).rejects.toThrow("MCP App connection is unavailable");
       }
+      expect(reconnect).toHaveBeenCalledTimes(outcome === "failed" ? 1 : 0);
     },
   );
 
@@ -89,6 +94,7 @@ describe("MCP App connection readiness", () => {
       const sessionLifecycle = new SessionLifecycleController({
         exists: async () => outcome !== "missing",
         hasRuntime: (id) => sessions.has(id),
+        validateActivation: async () => {},
         activate,
         assertCanStop: () => {},
         release: async () => {

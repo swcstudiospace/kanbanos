@@ -2209,6 +2209,7 @@ export async function runKanbanOSProtocolAgent(
     const loginProviderOrigins = createLoginProviderOriginsFromEnv(options.env ?? process.env);
     const providerLoginPort = await createProviderLoginPortFromEnv({
       env: options.env ?? process.env,
+      network: configResult.config.network,
       ...(providerConfigService === undefined
         ? {}
         : {
@@ -2239,6 +2240,7 @@ export async function runKanbanOSProtocolAgent(
     });
     const museBridgePort = createMuseBridgePortFromEnv({
       env: options.env ?? process.env,
+      network: configResult.config.network,
       ...(providerConfigService === undefined
         ? {}
         : {

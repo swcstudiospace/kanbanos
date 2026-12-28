@@ -159,6 +159,14 @@
       ]
     },
     {
+      "id": "zai-guide-icon-folder",
+      "class": "remove-pending",
+      "reason": "Published folder on the Z.AI asset CDN for the guide plugin icon (the UI prompt list and desktop e2e use the same URL); not our brand.",
+      "owner": "Lane I: Z.AI backend decoupling",
+      "pattern": "^/zcode-guide/icon\\.png$",
+      "paths": ["apps/kanbanos-cli/packages/bootstrap/src/app/official-plugin-definitions.ts"]
+    },
+    {
       "id": "license-upstream-attribution",
       "class": "keep",
       "reason": "Upstream attribution: this codebase derives from ZCode (Z.AI); notice required to be preserved.",
@@ -173,6 +181,17 @@
       "owner": "Lane E: Realm client",
       "pattern": "^zcode$",
       "paths": ["docs/realm-upstream-requests.md"]
+    },
+    {
+      "id": "builtin-config-published-endpoint",
+      "class": "keep",
+      "reason": "Published external endpoint zcode.z.ai: the account plan providers call https://zcode.z.ai/api/v1/{zcode-plan,off-peak,highspeed}/anthropic, so the baseUrlMatch rules must match that host and path (third-party service name, not our brand).",
+      "owner": "provider config",
+      "pattern": "^zcode$",
+      "paths": [
+        "config/provider/kanbanos-builtin.json",
+        "config/provider/kanbanos-builtin.test.json"
+      ]
     }
   ]
 }

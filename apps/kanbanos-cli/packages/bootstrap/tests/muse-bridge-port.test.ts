@@ -1,3 +1,6 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   createMuseBridgePort,
@@ -331,5 +334,29 @@ describe("muse bridge port", () => {
     await expect(connectMuseBridge({} as KanbanOSProtocolAgentServerContext, { token })).rejects.toThrow(
       /not configured/,
     );
+  });
+
+  it("sends the WebSocket probe through the configured network proxy", async () => {
+    const connects: string[] = [];
+    const proxy = createServer();
+    proxy.on("connect", (request, socket) => {
+      connects.push(request.url ?? "");
+      socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    });
+    proxy.listen(0, "127.0.0.1");
+    await once(proxy, "listening");
+    try {
+      const port = createMuseBridgePort({
+        store: createMemoryStore(),
+        env: {},
+        network: { httpProxy: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}` },
+      });
+      await expect(
+        port.connect({ token, endpoint: "wss://muse.tailnet.test:8443/bridge/v1" }),
+      ).resolves.toEqual({ ok: false, reason: "unreachable" });
+      expect(connects).toEqual(["muse.tailnet.test:8443"]);
+    } finally {
+      proxy.close();
+    }
   });
 });

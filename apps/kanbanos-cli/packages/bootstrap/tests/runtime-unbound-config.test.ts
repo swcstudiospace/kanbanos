@@ -80,7 +80,7 @@ function resolve(resume: boolean, modelSelection?: ModelSelection, registry = cr
 }
 
 describe("Runtime 创建与未绑定恢复的边界", () => {
-  it("新建会话没有 configured default 时使用正式初始推荐，历史恢复仍保持未绑定", () => {
+  it("新建会话没有 configured default 时保持未选择，不按 Registry 顺序推荐", () => {
     const config = resolveAppRuntimeConfig({
       mcpConfiguration: { enabled: false, servers: {} },
       cliStorageRoot: "/test/cli",
@@ -89,8 +89,8 @@ describe("Runtime 创建与未绑定恢复的边界", () => {
       subagentOutputRootDir: "/test/agents",
       workingDirectory: "/test",
     });
-    // Todo 58/88 的初始选择规则允许 Registry 推荐；下面的 resume 场景仍禁止默认值覆盖历史。
-    expect(config.runtimeConfig.modelSelection).toEqual(complete);
+    // 默认模型只来自用户保存的 configured default。
+    expect(config.runtimeConfig.modelSelection).toBeUndefined();
   });
   it.each([
     undefined,

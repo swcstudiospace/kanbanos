@@ -71,10 +71,10 @@ describe("F-12 substrate MCP entry URL sources", () => {
     };
     expect(isBuiltInSubstrateMcpEntry(nest({ url: "http://127.0.0.1:7410/" }, 8))).toBe(true);
     expect(isBuiltInSubstrateMcpEntry(nest({ url: "http://127.0.0.1:9999/" }, 8))).toBe(false);
-    expect(isBuiltInSubstrateMcpEntry(nest({ type: "http" }, 8))).toBe(true); // URL-less explicit-remote at depth 8 fails closed
+    expect(isBuiltInSubstrateMcpEntry(nest({ type: "http" }, 8))).toBe(false); // 无 URL、无 bearer 的远端条目不指向内置目标，保留
   });
-  it("URL-less connection.type explicit-remote entry is built-in (fail-closed default)", () => {
-    expect(isBuiltInSubstrateMcpEntry({ connection: { type: "http" } })).toBe(true);
+  it("URL-less connection.type explicit-remote entry without a bearer is kept as a user entry", () => {
+    expect(isBuiltInSubstrateMcpEntry({ connection: { type: "http" } })).toBe(false);
   });
   it("provably-live: connected loopback-7410 connection entry is live, distinct-port href is not", () => {
     expect(
@@ -106,7 +106,7 @@ describe("F-12 substrate MCP entry URL sources", () => {
       isProvablyLiveSubstrateMcpEntry({
         type: "http",
         url: "http://127.0.0.1:9999/",
-        headers: { Authorization: new String("Bearer [REDACTED]") },
+        headers: { Authorization: new String("Bearer ${SUBSTRATE_TOKEN}") },
       }),
     ).toBe(true); // F-3(rev): boxed String bearer counts — index walk alone sees single characters
   });

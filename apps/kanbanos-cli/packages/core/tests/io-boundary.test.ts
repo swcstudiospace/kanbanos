@@ -18,6 +18,8 @@ const allowedNetworkBoundaryFiles = new Set([
   "packages/adapters/src/network/proxy-fetch.ts",
   // MCP 的局部 fetch 由 createNetworkProxyFetch 注入，仅包裹网络观测范围，不直接使用全局 fetch。
   "packages/adapters/src/mcp/network.ts",
+  // 本机回环代理端点：node:http 只用于监听，上游请求走装配时注入的代理 fetch。
+  "packages/bootstrap/src/official-command-endpoint/endpoint.ts",
   "packages/cli/src/provider-runtime-env.ts",
   // WebFetch 工具只读取 node:http 状态码，真实请求由注入的执行端口完成。
   "packages/core/src/tool/handlers/webfetch.ts",
@@ -83,7 +85,8 @@ describe("core I/O boundaries", () => {
         continue;
       }
 
-      const content = await readFile(file, "utf8");
+      // 整行注释里提到 fetch(...) 不是网络出口。
+      const content = (await readFile(file, "utf8")).replace(/^\s*(?:\/\/|\*).*$/gm, "");
       if (
         /\bfetch\s*\(/.test(content) ||
         /\bhttps?\.request\s*\(/.test(content) ||

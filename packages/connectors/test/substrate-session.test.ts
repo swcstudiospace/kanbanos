@@ -140,6 +140,8 @@ describe("Substrate SessionStart hook (specs/phoenix-supervision.md U3b)", () =>
   });
 
   it("scenario 10: double SessionStart for one session is a no-op — one probe, one registration", async () => {
+    // 根因：复验延迟按 Date.now() 距 verifiedAt 的实际时间扣减，跨过 1ms 就成了 499，CI 偶发失败。
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
     const probe = vi.fn(async () => true);
     const register = vi.fn(async ({ sessionId }: { sessionId: string }) => ({ agentId: `agent:${sessionId}` }));
     const { registry, scheduler } = setup({ probe, register });
@@ -159,6 +161,7 @@ describe("Substrate SessionStart hook (specs/phoenix-supervision.md U3b)", () =>
     expect(scheduler.pendingDelays()).toEqual([SUBSTRATE_REVERIFY_INTERVAL_MS / 2]); // F-16: mid-window start
     expect(probe).toHaveBeenCalledTimes(1);
     expect(register).toHaveBeenCalledTimes(1);
+    clock.mockRestore();
   });
 
   it("scenario 11: no credential -> needs-credentials, session usable; supplying one attaches without restart", async () => {
