@@ -15,5 +15,6 @@ export * from "./swarm-supervision.js";
 export * from "./phoenix-supervisor.js";
 export * from "./substrate-attach.js";
 export * from "./substrate-session.js";
+export * from "./substrate-supervision.js";
 export * from "./toolkit-state.js";
 export * from "./probe-schedule.js";

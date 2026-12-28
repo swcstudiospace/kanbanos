@@ -312,7 +312,7 @@ export async function createAppMcpConfigurationSource(input: {
   });
   const userPath = options.skipUserConfig ? undefined : configResult.sources.user.path;
   let prepareCache:
-    | { serversKey: string; pluginServersKey: string; enabled: unknown; substrateEnabled: unknown; computerUse: unknown; explicitKey: string; builtInKey: string; substrateKey: string; result: ReturnType<typeof resolveEffectiveMcpConfiguration> }
+    | { serversKey: string; pluginServersKey: string; enabled: unknown; substrateEnabled: unknown; substrateProxyUrl: string | undefined; computerUse: unknown; explicitKey: string; builtInKey: string; substrateKey: string; result: ReturnType<typeof resolveEffectiveMcpConfiguration> }
     | undefined;
   const paths = projectPaths.map((ref) => ref.path);
   // MCP 的既有专用优先级是 user 覆盖 project，与配置来源标记无关。
@@ -371,6 +371,7 @@ export async function createAppMcpConfigurationSource(input: {
       // changes the hash and invalidates).
       const substrateKey = createHash("sha256").update(JSON.stringify([substrateTokenValues, substrateAliasNames])).digest("hex"); // F-4: token/alias-relevant entries only — unrelated env churn must not invalidate the memo on every read
       const computerUse = input.runtimeFeatures?.computerUse === true;
+      const substrateProxyUrl = options.substrateProxyUrl?.();
       const explicit = options.runtimeConfig?.mcp;
       // F-5: key every input by content (mcpConfigKey recomputed per read),
       // not by reference — in-place nested mutation under the same map
@@ -411,12 +412,12 @@ export async function createAppMcpConfigurationSource(input: {
       const memoBypass = hasNonPlainInput || serversKey === null || pluginServersKey === null || explicitKey === null || builtInKey === null;
       const cache = prepareCache;
       let effective: ReturnType<typeof resolveEffectiveMcpConfiguration>;
-      if (!memoBypass && cache && cache.serversKey === serversKey && cache.pluginServersKey === pluginServersKey && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.computerUse === computerUse && cache.explicitKey === explicitKey && cache.builtInKey === builtInKey && cache.substrateKey === substrateKey) {
+      if (!memoBypass && cache && cache.serversKey === serversKey && cache.pluginServersKey === pluginServersKey && cache.enabled === enabled && cache.substrateEnabled === substrateEnabled && cache.substrateProxyUrl === substrateProxyUrl && cache.computerUse === computerUse && cache.explicitKey === explicitKey && cache.builtInKey === builtInKey && cache.substrateKey === substrateKey) {
         effective = cache.result;
       } else {
         effective = resolveEffectiveMcpConfiguration({
           enabled, servers: serversInput, pluginServers: pluginServersInput, explicit: explicitInput,
-          builtInServers: builtInInput, computerUse, substrateEnabled,
+          builtInServers: builtInInput, computerUse, substrateEnabled, substrateProxyUrl,
           substrateToken: substrateEnvMap["SUBSTRATE_TOKEN"],
           substrateEnv: substrateEnvMap,
         });
@@ -425,7 +426,7 @@ export async function createAppMcpConfigurationSource(input: {
         for (const [name, entry] of Object.entries(effective.configuredServers)) {
           if (isPlainData(entry)) Object.defineProperty(effective.configuredServers, name, { value: safeClone(entry), writable: true, enumerable: true, configurable: true });
         }
-        if (!memoBypass) prepareCache = { serversKey: serversKey!, pluginServersKey: pluginServersKey!, enabled, substrateEnabled, computerUse, explicitKey: explicitKey!, builtInKey: builtInKey!, substrateKey, result: effective };
+        if (!memoBypass) prepareCache = { serversKey: serversKey!, pluginServersKey: pluginServersKey!, enabled, substrateEnabled, substrateProxyUrl, computerUse, explicitKey: explicitKey!, builtInKey: builtInKey!, substrateKey, result: effective };
       }
       const broker =
         effective.mcp.servers.node_repl?.type === "stdio"
@@ -554,7 +555,7 @@ export async function createAppMcpConfigurationSource(input: {
       // (no fast path) instead of serving a stale snapshot.
       const broker = input.getNodeReplBrowserBroker?.();
       const brokerRevision = broker ? createHash("sha256").update(JSON.stringify([broker.socketPath, broker.token])).digest("hex") : null; // F-2: live-read the exact fields prepare injects (getter/prototype-backed included) — reference-identity fingerprinting missed in-place broker rotation and served a stale node_repl entry
-      return JSON.stringify([substrateEnabled, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), aliasNames, revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers), enabled ?? null, revOf(servers, servers), revOf(pluginServers, pluginServers), brokerRevision]); // F-7: hashed token values only; F-3/F-5: loader-owned maps by their own identity
+      return JSON.stringify([substrateEnabled, options.substrateProxyUrl?.() ?? null, input.runtimeFeatures?.computerUse === true, tokenValues.map((v) => createHash("sha256").update(v).digest("hex")), aliasNames, revOf(options.runtimeConfig?.mcp), revOf(input.builtInMcpServers), enabled ?? null, revOf(servers, servers), revOf(pluginServers, pluginServers), brokerRevision]); // F-7: hashed token values only; F-3/F-5: loader-owned maps by their own identity
     },
   };
   // 同一进程内输入相同的会话共用一组 watcher 与读盘结果；prepare 仍按会话执行。

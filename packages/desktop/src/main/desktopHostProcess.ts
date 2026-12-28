@@ -8,7 +8,8 @@ import {
   executeCredentialCipherRequest,
 } from "@kanbanos/shared/credential-security";
 import { getCredentialsFilePath } from "@kanbanos/services/node";
-import type { SwarmSupervision } from "@kanbanos/connectors";
+import type { SubstrateSupervision, SwarmSupervision } from "@kanbanos/connectors";
+import { handleSubstrateAttachCommand } from "./substrateAttachCommands.js";
 import { ingestToolExecResource } from "./desktopResourceTelemetry.js";
 import { bindAppControlNavigationHost } from "#src/app-control-navigation/main.js";
 import { ingestMcpResourceSamples } from "./processResourceMcpTelemetrySource.js";
@@ -185,6 +186,8 @@ export function spawnHostProcess(
     hostProcessLocalEnv: Record<string, string>;
     /** Main 持有的唯一 Phoenix 监管者；Host 经它下发 Swarm 开关并读取健康。 */
     swarmSupervision?: Pick<SwarmSupervision, "setEnabled" | "health">;
+    /** Main 持有的唯一 Substrate 接入注册表与 MCP 代理。 */
+    substrateSupervision?: SubstrateSupervision;
     /** Main 进程已完成服务端灰度裁决；Host 只消费这个快照，不自行请求或分桶。 */
     desktopContextPromptEnabled?: () => boolean;
     logger: {
@@ -362,6 +365,20 @@ export function spawnHostProcess(
         .catch(() => {
           // Host 已退出时只能放弃回包；任何凭据输入/结果都不得进入日志。
         });
+      return;
+    }
+
+    if (result.data.type === HostResponseTypes.SubstrateAttachCommand) {
+      if (dependencies.substrateSupervision) {
+        handleSubstrateAttachCommand(
+          dependencies.substrateSupervision,
+          child,
+          result.data.command,
+          (reply) => {
+            if (!exitedHostProcesses.has(child)) child.postMessage(reply);
+          },
+        );
+      }
       return;
     }
 
@@ -812,6 +829,7 @@ export function spawnHostProcess(
 
   child.on("exit", (code) => {
     exitedHostProcesses.add(child);
+    dependencies.substrateSupervision?.releaseClients(child);
     // Host exit 是 fail-hidden 权威边界；不能依赖即将退出的 Host 再补发 inactive。
     dependencies.onCuaOperationStateSourceExited?.(child);
     hostLogRelay.flushRawLogs();

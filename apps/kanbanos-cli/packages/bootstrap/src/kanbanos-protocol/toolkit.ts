@@ -19,12 +19,15 @@ import {
   kanbanosSteeringRequestSchema,
   kanbanosSubstrateAttachStatusParamsSchema,
   kanbanosSubstrateAttachStatusResultSchema,
+  kanbanosSubstrateSessionBindingParamsSchema,
+  type KanbanOSSubstrateSessionBindingParams,
   kanbanosToolkitSnapshotParamsSchema,
   kanbanosToolkitSnapshotSchema,
   kanbanosToolkitToggleParamsSchema,
   kanbanosToolkitToggleResultSchema,
   type KanbanOSSteeringPauseResult,
   type KanbanOSSteeringReceiveResult,
+  type KanbanOSSubstrateAttachStatus,
   type KanbanOSSubstrateAttachStatusResult,
   type KanbanOSToolkitSnapshot,
   type KanbanOSToolkitToggleResult,
@@ -32,6 +35,7 @@ import {
 import {
   parseParams,
   ProtocolRequestError,
+  type KanbanOSProtocolSubstratePort,
   type KanbanOSProtocolAgentServerContext,
 } from "./server-types.js";
 import { abortMcpUiToolCallsForSession, clearMcpUiAppToolsForSession } from "./mcp-ui/index.js";
@@ -111,6 +115,15 @@ export async function pauseSubstrateSteering(
     }
     throw error;
   }
+}
+
+/** `substrate/sessionBinding`：应答不等 MCP 重装配；参数含密钥，不记录。 */
+export async function bindSubstrateSession(
+  context: KanbanOSProtocolAgentServerContext,
+  rawParams: unknown,
+): Promise<Record<string, never>> {
+  context.substrate?.bind?.(parseParams(kanbanosSubstrateSessionBindingParamsSchema, rawParams));
+  return {};
 }
 
 /** `substrate/steering`: production intake into the registry pending queue (drained at turn boundaries). */
@@ -537,4 +550,90 @@ export async function toggleToolkitTool(
     snapshot !== undefined &&
     (entry.status.state === "disabled") === !params.enabled;
   return kanbanosToolkitToggleResultSchema.parse({ applied, entry });
+}
+
+const SUBSTRATE_REFRESH_ATTEMPTS = 5;
+
+export interface MainSubstrateBindingOptions {
+  notify(params: { sessionId: string; event: "start" | "end" }): void;
+  /** Re-prepares the session's MCP config after its entry appeared or was withdrawn. */
+  refresh(sessionId: string): Promise<void>;
+  hasCredential: boolean;
+  warn(message: string, meta: Record<string, unknown>): void;
+}
+
+/**
+ * CLI side of the Main-owned Substrate attach (specs/phoenix-supervision.md §7): this process only
+ * reports session start/end and mirrors the bindings the Host pushes. Attach state, attestation and
+ * every secret stay in Main and the session's client process.
+ */
+export function createMainSubstrateBinding(options: MainSubstrateBindingOptions) {
+  const sessions = new Map<string, KanbanOSSubstrateSessionBindingParams["proxy"]>();
+
+  /** The session may still be under construction when its first binding arrives. */
+  const refresh = async (sessionId: string): Promise<void> => {
+    for (let attempt = 1; sessions.has(sessionId); attempt += 1) {
+      try {
+        await options.refresh(sessionId);
+        return;
+      } catch (error) {
+        if (attempt === SUBSTRATE_REFRESH_ATTEMPTS) {
+          options.warn("Substrate session MCP refresh failed", {
+            event: "kanbanos_protocol.substrate.mcp_trust_refresh_failed",
+            sessionId,
+            errorType: error instanceof Error ? error.name : typeof error,
+          });
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** (attempt - 1)).unref());
+      }
+    }
+  };
+
+  const queued = new Map<string, Promise<void>>();
+
+  const statusOf = (sessionId: string): KanbanOSSubstrateAttachStatus => {
+    const bound = sessions.get(sessionId);
+    return bound
+      ? { sessionId, state: "attached", agentId: bound.agentId, steeringPaused: false }
+      : { sessionId, state: "attaching", steeringPaused: false };
+  };
+
+  const port: KanbanOSProtocolSubstratePort = {
+    attachStatus: (sessionId) =>
+      sessionId === undefined
+        ? [...sessions.keys()].map(statusOf)
+        : sessions.has(sessionId)
+          ? [statusOf(sessionId)]
+          : [],
+    hasCredential: () => options.hasCredential,
+    hasVerifiedAttach: (sessionId) => sessions.get(sessionId) !== undefined,
+    steeringPause: (sessionId) => {
+      // 暂停归 Main 注册表；Host 不会把它路由到这里。
+      throw new SubstrateUnknownSessionError(sessionId);
+    },
+    bind: ({ sessionId, proxy }) => {
+      if (!sessions.has(sessionId)) return;
+      const previous = sessions.get(sessionId);
+      sessions.set(sessionId, proxy);
+      if (previous?.url === proxy?.url) return;
+      const next = (queued.get(sessionId) ?? Promise.resolve()).then(() => refresh(sessionId));
+      queued.set(sessionId, next);
+    },
+    endSession: (sessionId) => {
+      queued.delete(sessionId);
+      if (sessions.delete(sessionId)) options.notify({ sessionId, event: "end" });
+    },
+  };
+
+  return {
+    port,
+    sessionStart(sessionId: string): void {
+      if (sessions.has(sessionId)) return;
+      sessions.set(sessionId, undefined);
+      options.notify({ sessionId, event: "start" });
+    },
+    /** The session's `substrate` entry URL while it is attached. */
+    entryUrl: (sessionId: string): string | undefined => sessions.get(sessionId)?.url,
+  };
 }

@@ -81,6 +81,9 @@ function describeStatus(intl: Intl, entry: KanbanOSToolkitToolEntry | undefined)
       if (status.reason === "credentials-missing") {
         return intl.formatMessage({ id: "settings.toolkit.state.credentialsMissing" });
       }
+      if (status.reason === "platform-unsupported") {
+        return intl.formatMessage({ id: "settings.toolkit.state.platformUnsupported" });
+      }
       if (status.reason === "not-bundled") {
         return intl.formatMessage({ id: "settings.toolkit.state.notBundled" });
       }

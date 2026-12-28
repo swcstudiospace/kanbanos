@@ -1,5 +1,6 @@
 import { accessSync, constants } from "node:fs";
 import { delimiter, posix, win32 } from "node:path";
+import { Agent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from "undici";
 import { sanitizeKanbanOSRuntimeEnv } from "@kanbanos/shared";
 import { withoutNetworkCapture } from "@kanbanos/shared/node";
 import { createNetworkProxyFetch } from "../network/proxy-fetch.js";
@@ -31,6 +32,25 @@ export function createMcpTransportFetch(options: {
     noProxy: options.network?.noProxy,
   });
   return (input, init) => withoutNetworkCapture(() => fetch(input, init));
+}
+
+/**
+ * Streamable HTTP over a local socket: the Substrate session entry
+ * (specs/phoenix-supervision.md §7). No proxy, redirect or credential on this side.
+ */
+export function createUnixSocketFetch(socketPath: string): typeof globalThis.fetch {
+  // bodyTimeout 0: the server event stream may stay idle for the whole session.
+  const dispatcher = new Agent({ connect: { socketPath }, bodyTimeout: 0 });
+  return async (input, init) => {
+    const response = await undiciFetch(String(input), {
+      // Node's global RequestInit and undici's differ only in declared types.
+      ...(init as UndiciRequestInit | undefined),
+      headers: Object.fromEntries(new Headers(init?.headers)),
+      redirect: "error",
+      dispatcher,
+    });
+    return response as unknown as Response;
+  };
 }
 
 function filterStringEnv(env: NodeJS.ProcessEnv): Record<string, string> {

@@ -239,6 +239,8 @@ const desktopNodeRuntimeExternals = [
   "node-pty",
   "@napi-rs/keyring",
   "ssh2",
+  // Substrate 代理经 koffi 读对端凭据（specs/phoenix-supervision.md §7）；原生模块不可内联。
+  "koffi",
   "undici",
   "@larksuiteoapi/node-sdk",
   "yaml",
@@ -263,6 +265,8 @@ export default defineConfig([
     name: "main",
     entry: {
       "main/index": "src/main/index.ts",
+      // 每个会话一个的 Substrate 客户端进程入口（specs/phoenix-supervision.md §7），由 main 以 Node 模式拉起。
+      "main/substrate-client": "../connectors/src/substrate-client-entry.ts",
       "preinstalled-tools/process": "src/preinstalled-tools/process.ts",
       "main/browserWebmRecorder": "src/main/browserView/electronBrowserWebmRecorder.ts",
       "main/kanbanosDataSizeWorker": "src/main/kanbanosDataSizeWorker.ts",

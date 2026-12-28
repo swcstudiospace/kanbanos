@@ -33,6 +33,7 @@ import {
   type KanbanOSProviderValidateParams,
   type KanbanOSProviderValidateResult,
   type KanbanOSSubstrateAttachStatus,
+  type KanbanOSSubstrateSessionBindingParams,
   type KanbanOSMuseBridgeConnectParams,
   type KanbanOSMuseBridgeConnectResult,
   type KanbanOSMuseBridgeStatus,
@@ -210,6 +211,8 @@ export interface KanbanOSProtocolSubstratePort {
   attachStatus(sessionId?: string): readonly KanbanOSSubstrateAttachStatus[];
   /** 是否持有任何 Substrate 凭据；toolkit 快照据此报 `credentials-missing`。 */
   hasCredential?(): boolean;
+  /** `substrate/sessionBinding`：接入归 Main 时 Host 下发/撤销会话代理绑定。 */
+  bind?(params: KanbanOSSubstrateSessionBindingParams): void;
   /**
    * `substrate/steeringPause`：未知会话抛注册表的 typed unknown-session 错误，
    * handler 将其映射为协议错误且不新建任何状态。

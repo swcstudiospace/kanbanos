@@ -1064,6 +1064,9 @@ importers:
       '@kanbanos/shared':
         specifier: workspace:*
         version: link:../shared
+      koffi:
+        specifier: 2.15.6
+        version: 2.15.6
     devDependencies:
       '@types/node':
         specifier: ^24.0.0
@@ -1087,6 +1090,9 @@ importers:
 
   packages/desktop:
     dependencies:
+      koffi:
+        specifier: 2.15.6
+        version: 2.15.6
       '@arms/rum-electron':
         specifier: ^0.0.3
         version: 0.0.3(patch_hash=778864a4545bda35908f41f451dbe4700e5c95480d8e7dc28d925c752493cc2b)(@babel/runtime@7.29.7)(electron@44.7.0)
