@@ -285,6 +285,8 @@ export default defineConfig([
       "@kanbanos/rpc",
       "@kanbanos/services",
       "@kanbanos/client",
+      // Phoenix 监管在 Main；workspace 包导出 TypeScript 源码，须内联。
+      "@kanbanos/connectors",
       // Provider Refactor 的 workspace 包导出 TypeScript 源码；Electron 生产运行时没有
       // TS loader，必须随 Desktop bundle 内联，不能留下指向 src/index.ts 的裸包引用。
       "@kanbanos/provider",
