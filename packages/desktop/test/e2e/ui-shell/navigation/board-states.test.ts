@@ -145,6 +145,9 @@ describe("看板状态", () => {
       await browser.refresh();
       await openBoard();
       await $('[data-testid="board-loading"]').waitForDisplayed({ timeout: 30_000 });
+      // 首帧仍未送达：过几秒依然是加载中，只闪现一下不算。
+      await browser.pause(5_000);
+      await expect($('[data-testid="board-loading"]')).toBeDisplayed();
       await expect($('[data-testid="board-empty"]')).not.toBeExisting();
     } finally {
       for (const pid of agents) process.kill(pid, "SIGCONT");

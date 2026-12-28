@@ -45,7 +45,7 @@ describe("首启供应商引导", () => {
     await openProviderStep();
     const search = $('[data-testid="provider-onboarding-search"]');
     await search.setValue("zz-no-such-provider");
-    await expect($('[data-testid="provider-onboarding-list"] [role="status"]')).toBeDisplayed();
+    await expect($('[data-testid="provider-onboarding-no-results"]')).toBeDisplayed();
     // WebDriver 清空不会触发受控输入的 onChange，直接改成能匹配本地模板的关键词。
     await search.setValue("local");
 
