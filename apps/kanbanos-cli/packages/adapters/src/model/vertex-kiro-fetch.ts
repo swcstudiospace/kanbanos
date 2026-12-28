@@ -101,20 +101,10 @@ interface TokenExchange {
   waiters: number;
 }
 const tokenInFlight = new Map<string, TokenExchange>();
-const vertexTokenTransportIds = new WeakMap<object, number>();
-let nextVertexTokenTransportId = 0;
-function vertexTokenTransportId(transport: typeof fetch): number {
-  let id = vertexTokenTransportIds.get(transport);
-  if (id === undefined) {
-    id = ++nextVertexTokenTransportId;
-    vertexTokenTransportIds.set(transport, id);
-  }
-  return id;
-}
 const MAX_TOKEN_CACHE_ENTRIES = 32;
 function pruneTokenCache(nowMs: number): void {
   // Bounded by expiry, plus a hard size cap (F-37): a long-lived process
-  // cycling many distinct ADC paths/fingerprints/transports must not grow
+  // cycling many distinct ADC paths/fingerprints must not grow
   // this map without limit. Past the cap, evict oldest entries first.
   for (const [key, entry] of tokenCache) {
     if (entry.expiresAtMs - TOKEN_REFRESH_SKEW_MS <= nowMs) tokenCache.delete(key);
@@ -457,7 +447,8 @@ async function accessTokenForAdc(
   // Cache key includes the content fingerprint; prune expired entries on
   // every lookup and cap size so bearer tokens neither accumulate unbounded
   // across distinct ADC paths nor linger past expiry in memory.
-  const cacheKey = `${realAdcPath}\0${fingerprint}\0${vertexTokenTransportId(underlying)}`;
+  // 根因：key 里曾带 transport 闭包身份，而它每次 resolveRequest 都是新的，导致每个请求都换一次 token。
+  const cacheKey = `${realAdcPath}\0${fingerprint}`;
   pruneTokenCache(Date.now());
   const cached = tokenCache.get(cacheKey);
   if (cached !== undefined && cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS > Date.now()) {
@@ -636,10 +627,18 @@ function encodeRfc3986PathSegment(segment: string): string {
   return encodeURIComponent(decoded).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
+/** 同 oh-my-pi resolveVertexEndpointHost：global 用全球 host，eu/us 多区域用 rep host，其余为区域 host。 */
+export function resolveVertexEndpointHost(location: string): string {
+  const normalized = location.toLowerCase();
+  if (normalized === "global") return "aiplatform.googleapis.com";
+  if (normalized === "eu" || normalized === "us") return `aiplatform.${normalized}.rep.googleapis.com`;
+  return `${normalized}-aiplatform.googleapis.com`;
+}
+
 /**
  * 包裹 Google Generative AI fetch：SDK 的 /models/{id}:generateContent|:streamGenerateContent
  * 改写为 Vertex publisher 路径，剥 x-goog-api-key 与 x-kanbanos-vertex-* 配置头，
- * Authorization 换 ADC bearer token。host 由配置 baseUrl 给出（区域 host 或全球 aiplatform）。
+ * Authorization 换 ADC bearer token。配置 baseUrl 只需是 Vertex host，实际 host 由 pin 的 location 推导。
  */
 export function createGoogleVertexFetch(
   underlying: typeof fetch,
@@ -670,7 +669,8 @@ export function createGoogleVertexFetch(
       parsed.username === "" &&
       parsed.password === "" &&
       (parsed.hostname === "aiplatform.googleapis.com" || parsed.hostname === "aiplatform.googleapis.com." ||
-        /^[a-z0-9][a-z0-9-]*-aiplatform\.googleapis\.com\.?$/.test(parsed.hostname));
+        /^[a-z0-9][a-z0-9-]*-aiplatform\.googleapis\.com\.?$/.test(parsed.hostname) ||
+        /^aiplatform\.(?:eu|us)\.rep\.googleapis\.com\.?$/.test(parsed.hostname));
     // 非 Vertex publisher 形状（含相对 URL）：不解析 ADC/project，但仍剥离配置/密钥头后再透传，
     // 否则 SDK 的 x-goog-api-key 与 x-kanbanos-vertex-* 会被发往底层 transport（同 publisher 路径口径）。
     // 透传同样 fail-closed：仅 https + aiplatform allowlist host 可达，任何其它 origin/scheme
@@ -774,6 +774,8 @@ export function createGoogleVertexFetch(
       `${prefix}/${VERTEX_API_VERSION}/projects/${project.split(":").map((p) => encodeURIComponent(p)).join(":")}/locations/${encodeURIComponent(location)}` +
       `/publishers/google/models/${encodeRfc3986PathSegment(modelId)}:${action}`;
     parsed.searchParams.delete("key");
+    // 根因：host 曾照搬配置的全球占位值，区域 pin 的请求没发到区域端点。
+    parsed.hostname = resolveVertexEndpointHost(location);
     url = parsed.toString();
     if (input instanceof Request) {
       const overrides: RequestInit & { duplex?: string } = { headers };

@@ -40,7 +40,7 @@ import { createGitLabDuoFetch } from "./gitlab-duo-fetch.js";
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
 import { createAzureOpenAIResponsesFetch } from "./azure-openai-fetch.js";
 import { createBedrockConverseFetch } from "./bedrock-converse-fetch.js";
-import { createGoogleVertexFetch, createKiroFetch } from "./vertex-kiro-fetch.js";
+import { createGoogleVertexFetch, createKiroFetch, resolveVertexEndpointHost } from "./vertex-kiro-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
 import { createOpenAIResponsesJsonCompatFetch } from "./openai-responses-json-compat.js";
@@ -749,6 +749,18 @@ export class AiSdkModelExecution {
           `https://bedrock-runtime.${bedrockPinRegion}.amazonaws.com${bedrockPinRegion.startsWith("cn-") ? ".cn" : ""}` &&
         parsed.pathname.includes("/model/") &&
         parsed.pathname.endsWith("/converse-stream");
+      // 根因：Vertex shim 按本机 KANBANOS_VERTEX_LOCATION pin 推导 host，配置里的 baseUrl 仍是
+      // 全球占位 host，origin 全等比较会拒掉合法请求。只放行 Vertex host -> pin 位置 host 的 publisher 路径。
+      const vertexPinLocation = process.env["KANBANOS_VERTEX_LOCATION"]?.trim().toLowerCase();
+      const isVertexLocationRepoint =
+        providerConfig.kind === "google" &&
+        providerConfig.providerOptions?.apiFormat === "google-vertex" &&
+        vertexPinLocation !== undefined &&
+        /^[a-z0-9-]+$/.test(vertexPinLocation) &&
+        pinnedOrigin !== undefined &&
+        /^https:\/\/(?:[a-z0-9-]+-aiplatform|aiplatform(?:\.(?:eu|us)\.rep)?)\.googleapis\.com$/.test(pinnedOrigin) &&
+        parsedOrigin === `https://${resolveVertexEndpointHost(vertexPinLocation)}` &&
+        parsed.pathname.includes("/publishers/google/models/");
       // F-2: the Duo token exchange (gitlab-duo-fetch) posts to the exact
       // gitlab.com direct_access endpoint through this same guardedFetch.
       // A root gitlab.com base would otherwise pin "" to "/" in
@@ -767,7 +779,8 @@ export class AiSdkModelExecution {
         pinnedOrigin &&
         parsedOrigin !== pinnedOrigin &&
         !isGitLabDuoRewrite &&
-        !isBedrockRegionRepoint
+        !isBedrockRegionRepoint &&
+        !isVertexLocationRepoint
       ) {
         throw new Error(`供应商请求 origin 与配置不一致: ${parsed.origin}`);
       }
@@ -853,7 +866,9 @@ export class AiSdkModelExecution {
         ...(configuredOrigin
           ? {
               configuredOrigin:
-                isGitLabDuoRewrite || isBedrockRegionRepoint ? parsedOrigin : configuredOrigin,
+                isGitLabDuoRewrite || isBedrockRegionRepoint || isVertexLocationRepoint
+                  ? parsedOrigin
+                  : configuredOrigin,
             }
           : { configuredOrigin: parsedOrigin }),
         ...({
@@ -891,10 +906,7 @@ export class AiSdkModelExecution {
 
     switch (providerConfig.kind) {
       case "openai": {
-        const provider = createOpenAI({
-          apiKey,
-          baseURL: providerConfig.baseURL,
-          fetch:
+        const openaiFetch =
             providerConfig.providerOptions?.apiFormat === "azure-openai-responses"
               ? createAzureOpenAIResponsesFetch(
                   createOpenAIResponsesJsonCompatFetch(optionFetch),
@@ -905,15 +917,20 @@ export class AiSdkModelExecution {
                   // the local KANBANOS_AZURE_TENANT_HOST env pin counts.
                 )
               : providerConfig.providerOptions?.apiFormat === "openai-codex-responses" &&
-            apiKey &&
-            isChatGptBaseUrl(providerConfig.baseURL)
-              ? createOpenAICodexFetch(createOpenAIResponsesJsonCompatFetch(optionFetch), apiKey)
-              : createOpenAIResponsesJsonCompatFetch(
-                  createGenericKindFetch(optionFetch, providerConfig, {
-                    label: "OpenAI Responses",
-                    envPinName: "KANBANOS_OPENAI_BASE_URL",
-                  }),
-                ),
+                  apiKey &&
+                  isChatGptBaseUrl(providerConfig.baseURL)
+                ? createOpenAIResponsesJsonCompatFetch(createOpenAICodexFetch(optionFetch, apiKey))
+                : createOpenAIResponsesJsonCompatFetch(
+                    createGenericKindFetch(optionFetch, providerConfig, {
+                      label: "OpenAI Responses",
+                      envPinName: "KANBANOS_OPENAI_BASE_URL",
+                    }),
+                  );
+        const provider = createOpenAI({
+          // 根因：apiKey 缺省时 SDK 回退读 OPENAI_API_KEY，无 key 的本机端点会收到操作者的云端密钥。
+          apiKey: apiKey ?? "",
+          baseURL: providerConfig.baseURL,
+          fetch: apiKey === undefined ? withoutEmptyAuthHeaders(openaiFetch) : openaiFetch,
           headers,
         });
         return provider.responses as LanguageModelFactory;
@@ -929,9 +946,10 @@ export class AiSdkModelExecution {
               }),
             );
         const provider = createAnthropic({
-          apiKey,
+          // 同 openai 分支：固定传值，阻止 SDK 回退读 ANTHROPIC_API_KEY。
+          apiKey: apiKey ?? "",
           baseURL: normalizeAnthropicBaseURL(providerConfig.baseURL),
-          fetch: anthropicFetch,
+          fetch: apiKey === undefined ? withoutEmptyAuthHeaders(anthropicFetch) : anthropicFetch,
           headers: withAnthropicAuthorizationHeader(apiKey, headers),
         });
         return provider as LanguageModelFactory;
@@ -1006,22 +1024,27 @@ export class AiSdkModelExecution {
       case "google": {
         // 鉴权沿用 SDK 默认的 x-goog-api-key；google-vertex 例外：fetch 层换 ADC bearer 并改写 publisher 路径
         // （project/location 由登录绑定的凭据或本机环境变量给出、x-kanbanos-vertex-* headers 不作目的地，见 vertex-kiro-fetch）。其余复用同一条链。
+        const googleFetch =
+          providerConfig.providerOptions?.apiFormat === "google-vertex"
+            ? createGoogleVertexFetch(optionFetch, {
+                apiKey,
+                tokenFetch: requestTransport,
+              })
+            : createGenericKindFetch(optionFetch, providerConfig, {
+                label: "Google Generative AI",
+                envPinName: "KANBANOS_GOOGLE_BASE_URL",
+              });
         const provider = createGoogleGenerativeAI({
           // Vertex 纯 ADC（无 apiKey 配置）时 SDK 会因缺 key 在发请求前拒绝；dummy 只过 SDK 门，shim 剥掉 x-goog-api-key 换 bearer。
           // 根因：ADC 凭据 JSON 当作 API key 交给 SDK 时，非 Latin-1 路径会让 `new Headers` 直接抛错；
           // 凭据只经 shim 的 options.apiKey 传递。
-          apiKey: providerConfig.providerOptions?.apiFormat === "google-vertex" ? "vertex-adc" : apiKey,
+          // 同 openai 分支：固定传值，阻止 SDK 回退读 GOOGLE_GENERATIVE_AI_API_KEY。
+          apiKey: providerConfig.providerOptions?.apiFormat === "google-vertex" ? "vertex-adc" : (apiKey ?? ""),
           baseURL: providerConfig.baseURL,
           fetch:
-            providerConfig.providerOptions?.apiFormat === "google-vertex"
-              ? createGoogleVertexFetch(optionFetch, {
-                  apiKey,
-                  tokenFetch: requestTransport,
-                })
-              : createGenericKindFetch(optionFetch, providerConfig, {
-                  label: "Google Generative AI",
-                  envPinName: "KANBANOS_GOOGLE_BASE_URL",
-                }),
+            apiKey === undefined && providerConfig.providerOptions?.apiFormat !== "google-vertex"
+              ? withoutEmptyAuthHeaders(googleFetch)
+              : googleFetch,
           headers,
         });
         return (
@@ -2243,6 +2266,20 @@ function normalizeProviderOrigin(value: string): string {
   } catch {
     return value;
   }
+}
+
+/** 无 key 时工厂传 "" 给 SDK，这里去掉由此产生的空认证头；用户自配的认证头非空，原样保留。 */
+function withoutEmptyAuthHeaders(underlying: typeof fetch): typeof fetch {
+  return (input, init) => {
+    if (!init?.headers) return underlying(input, init);
+    const headers = new Headers(init.headers);
+    for (const name of ["authorization", "x-api-key", "x-goog-api-key"]) {
+      const value = headers.get(name);
+      // Headers 会裁掉尾随空格，"Bearer " 读出来是 "Bearer"。
+      if (value === "" || value === "Bearer") headers.delete(name);
+    }
+    return underlying(input, { ...init, headers });
+  };
 }
 
 /** 仅当配置的 baseURL 指向 chatgpt.com 时才注入 codex 头（account id 是标识符非秘密，但避免误发第三方端点）。 */

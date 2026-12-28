@@ -192,6 +192,35 @@ function encodeKiroFrameWithUnknownHeaderType(eventType: string, payload: Record
 }
 
 describe("google-vertex / kiro-api wire mapping", () => {
+  it("vertex reuses one token across requests and calls the pinned location's host", async () => {
+    const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
+    const seen = {
+      tokenBody: "",
+      url: new URL("https://placeholder.invalid/"),
+      authorization: null as string | null,
+      googApiKey: null as string | null,
+      vertexProjectHeader: null as string | null,
+    };
+    const harness = vertexFetchHarness(seen);
+    let exchanges = 0;
+    // 生产里每次 resolveRequest 的 transport 都是新闭包。
+    const state: ModelRequestSecurityState = {
+      createExecution: vi.fn(() => ({
+        protectTransport: vi.fn((): typeof fetch => async (input, init) => {
+          if (new Request(input, init).url === "https://oauth2.googleapis.com/token") exchanges += 1;
+          return harness(input, init);
+        }),
+        take: vi.fn(() => []),
+      })),
+    };
+    const bound = bindVertex(new AiSdkModelExecution({ env: {} }, { requestSecurityState: state }), adcPath);
+    for (let turn = 0; turn < 2; turn += 1) {
+      const resolved = bound.resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
+      await generateText({ model: resolved.model, prompt: "hello" });
+    }
+    expect(exchanges).toBe(1);
+    expect(seen.url.host).toBe("us-central1-aiplatform.googleapis.com");
+  });
   it("vertex authorized_user: refresh_token 换 bearer，publisher 路径改写，x-goog-api-key 不发出", async () => {
     const adcPath = writeAdcFile({
       type: "authorized_user",

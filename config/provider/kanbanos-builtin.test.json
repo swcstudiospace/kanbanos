@@ -8642,7 +8642,7 @@
       "modelApiRules": [
         {
           "modelMatch": ".*",
-          "apiTypeMatch": "ollama-chat|bedrock-converse-stream|kiro-api|gitlab-duo-agent",
+          "apiTypeMatch": "ollama-chat|bedrock-converse-stream|kiro-api",
           "config": {
             "optionSpecs": {
               "maxOutputTokens": {

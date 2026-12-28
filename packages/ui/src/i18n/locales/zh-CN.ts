@@ -1906,6 +1906,8 @@ const zhCN: Record<string, string> = {
   "login.local.baseUrlPlaceholder": "http://localhost:11434/v1",
   "login.local.apiKeyLabel": "{provider} 的 API Key（可选）",
   "login.local.hint": "本地端点通常无需 API Key；仅当本地服务要求时再填写。",
+  "login.local.modelIdLabel": "{provider} 提供的模型 ID",
+  "login.local.modelIdPlaceholder": "llama3.2",
   "login.local.emptyBaseUrlError": "请输入本地端点 URL。",
   "login.local.invalidBaseUrlError":
     "请输入有效的本地端点 URL（localhost、*.localhost 或 loopback/私有 IP），例如 http://localhost:11434/v1。",

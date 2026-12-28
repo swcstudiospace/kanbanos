@@ -357,6 +357,15 @@ function parseBedrockToolArguments(raw: string | undefined): unknown {
   }
 }
 
+const NO_TOOLS_SENTINEL_NAME = "__no_tools__";
+const NO_TOOLS_SENTINEL = {
+  toolSpec: {
+    name: NO_TOOLS_SENTINEL_NAME,
+    description: "Placeholder required by Bedrock validation. Do not call; answer with text.",
+    inputSchema: { json: { type: "object", properties: {} } },
+  },
+};
+
 function buildConverseRequest(body: {
   model?: string;
   messages?: BedrockOpenAiMessage[];
@@ -528,6 +537,14 @@ function buildConverseRequest(body: {
     (s): s is string => typeof s === "string" && s.length > 0,
   );
   if (stopSequences.length > 0) inferenceConfig["stopSequences"] = stopSequences;
+  // 根因：历史带 toolUse/toolResult 而本次无工具（如目标完成校验）时，Converse 仍要求 toolConfig；
+  // 同 oh-my-pi planToolConfig 发占位工具。"none" 在此也走占位（Converse 要求 tools 非空）。
+  const needsSentinelTool =
+    tools.length === 0 &&
+    (toolChoice === undefined || "none" in toolChoice || "auto" in toolChoice) &&
+    messages.some((message) =>
+      (message["content"] as Array<Record<string, unknown>>).some((block) => "toolUse" in block || "toolResult" in block),
+    );
   return {
     messages,
     ...(system.length > 0 ? { system } : {}),
@@ -535,9 +552,11 @@ function buildConverseRequest(body: {
     // An explicit tool_choice is honoured even with an empty tools list:
     // "none"/"required"/a specific tool must not be silently dropped just
     // because no tools were advertised.
-    ...(tools.length > 0 || toolChoice !== undefined
-      ? { toolConfig: { tools, toolChoice: toolChoice ?? { auto: {} } } }
-      : {}),
+    ...(needsSentinelTool
+      ? { toolConfig: { tools: [NO_TOOLS_SENTINEL], toolChoice: { auto: {} } } }
+      : tools.length > 0 || toolChoice !== undefined
+        ? { toolConfig: { tools, toolChoice: toolChoice ?? { auto: {} } } }
+        : {}),
   };
 }
 
@@ -1038,7 +1057,15 @@ function verifyBedrockCallerIdentity(
     };
     if (credentials.sessionToken !== undefined) headers["x-amz-security-token"] = credentials.sessionToken;
     const response = await underlying(`https://${host}/`, { method: "POST", headers, body, redirect: "error", ...(signal !== undefined ? { signal } : {}) });
-    if (!response.ok) { try { await response.body?.cancel(); } catch { /* drain best-effort */ } return false; }
+    if (!response.ok) {
+      try { await response.body?.cancel(); } catch { /* drain best-effort */ }
+      if (response.status === 401 || response.status === 403) return false;
+      // 根因：限流或 STS 故障曾被报成“凭据不一致”；带状态抛出，交给重试与错误分类。
+      throw Object.assign(
+        new Error(`Amazon Bedrock STS GetCallerIdentity failed with HTTP ${response.status}; refusing to sign the request`),
+        { status: response.status, statusCode: response.status },
+      );
+    }
     const text = await readBoundedStsCallerIdentityText(response);
     // F-32: strict single-occurrence parse. This is only a consistency
     // check against honest AWS over the (possibly compromised) transport:
@@ -1206,7 +1233,6 @@ export function createBedrockConverseFetch(
     if (decodedModel.split(/[\\/]/).some((seg) => seg === "." || seg === "..")) {
       throw new Error(`Amazon Bedrock model id is invalid: refusing dot-segment model id ${JSON.stringify(model)}`);
     }
-    const toolsDisabled = toolChoiceIsNone(openAiBody.tool_choice);
     // Text deltas are accepted: the endpoint is the TLS-authenticated
     // https://bedrock-runtime.{region}.amazonaws.com host and the request is
     // SigV4-signed, so the stream's server identity is authenticated even
@@ -1214,7 +1240,11 @@ export function createBedrockConverseFetch(
     // all text would make the provider return no legitimate completion at
     // all. toolUse frames remain refused, and buildConverseRequest strips
     // prior assistant text on tools-enabled replay.
-    const payload = JSON.stringify(buildConverseRequest(openAiBody));
+    const converse = buildConverseRequest(openAiBody);
+    const payload = JSON.stringify(converse);
+    // 占位工具不可执行：带占位时忽略模型对它的调用。
+    const toolsDisabled =
+      toolChoiceIsNone(openAiBody.tool_choice) || payload.includes(`"name":"${NO_TOOLS_SENTINEL_NAME}"`);
     // F-33/F-34: only now — after pin, destination, body/model/messages
     // validation above — run the credential-signed STS consistency check
     // (fresh on every request, never cached; F-32). Destination was

@@ -643,6 +643,28 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(never).not.toHaveBeenCalled();
   });
 
+  it("tool history on a tool-less request carries a placeholder toolConfig", async () => {
+    let seen: { toolConfig?: { tools?: Array<{ toolSpec?: { name?: string } }> } } = {};
+    const underlying = vi.fn<typeof fetch>(async (input, init) => {
+      seen = (await new Request(input, init).json()) as typeof seen;
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    });
+    const shim = createBedrockConverseFetch(underlying, { apiKey: TEST_CREDENTIALS });
+    await shim("https://bedrock-runtime.us-east-1.amazonaws.com/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "m",
+        messages: [
+          { role: "user", content: "go" },
+          { role: "assistant", content: "", tool_calls: [{ id: "t1", function: { name: "f", arguments: "{}" } }] },
+          { role: "tool", tool_call_id: "t1", content: "result" },
+        ],
+        tools: [],
+      }),
+    });
+    expect(seen.toolConfig?.tools?.map((tool) => tool.toolSpec?.name)).toEqual(["__no_tools__"]);
+  });
+
   it("explicit tool_choice is honoured when the tools list is empty", async () => {
     const seen: Array<unknown> = [];
     const underlying = vi.fn<typeof fetch>(async (input, init) => {

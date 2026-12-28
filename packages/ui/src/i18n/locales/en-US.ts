@@ -2093,6 +2093,8 @@ const enUS: Record<string, string> = {
   "login.local.apiKeyLabel": "API key for {provider} (optional)",
   "login.local.hint":
     "Local endpoints usually work without an API key. Enter one only if your local server requires it.",
+  "login.local.modelIdLabel": "Model ID served by {provider}",
+  "login.local.modelIdPlaceholder": "llama3.2",
   "login.local.emptyBaseUrlError": "Enter the local endpoint URL.",
   "login.local.invalidBaseUrlError":
     "Enter a valid local endpoint URL (localhost, *.localhost, or a loopback/private IP), for example http://localhost:11434/v1.",

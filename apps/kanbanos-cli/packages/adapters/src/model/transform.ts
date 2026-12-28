@@ -413,7 +413,14 @@ function isOpenAiResponsesStatelessReplayBoundary(options: AiSdkMessageTransform
   // 根因：Azure 与 openai-responses 是同一套 Responses payload，漏掉它会让历史带上无密文的
   // reasoning item 和末尾孤立 reasoning（后者会让上游持续 400）。
   const apiFormat = resolveApiFormat(options);
-  if (apiFormat !== "openai-responses" && apiFormat !== "azure-openai-responses") return false;
+  // Codex 走同一套 Responses payload（store:false），同样不能回放无密文或末尾孤立的 reasoning。
+  if (
+    apiFormat !== "openai-responses" &&
+    apiFormat !== "azure-openai-responses" &&
+    apiFormat !== "openai-codex-responses"
+  ) {
+    return false;
+  }
   const openaiOptions = objectRecord(options.providerOptions?.openai);
   if (typeof openaiOptions.previousResponseId === "string") return false;
   if (typeof openaiOptions.conversation === "string") return false;

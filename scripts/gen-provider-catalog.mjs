@@ -1684,6 +1684,12 @@ async function validateRelease(release, label) {
   }
 }
 
+/** 有意不发布模型的 API 类型：缺 option map 使模型保持不完整。一旦它的模型变完整，检查会报错要求移出此表。 */
+const DELIBERATELY_UNPUBLISHED_API_TYPES = new Map([
+  // GitLab Duo Agent 走 Duo Workflow 协议，KanbanOS 尚未实现。
+  ["gitlab-duo-agent", "Duo Workflow protocol is not implemented"],
+]);
+
 /**
  * 模板模型缺任一必填项（例如某个 API 类型没有 maxOutputTokens.map 规则）时，登录后该供应商没有可用模型。
  * 用产品自身的 decoder / resolver 逐个验证，避免另写一套完整性口径。
@@ -1710,6 +1716,15 @@ async function templateModelProblems(release, label) {
       });
       if (model.enabled !== true) continue;
       const result = createRegistryModelConfig(model);
+      const unpublished = DELIBERATELY_UNPUBLISHED_API_TYPES.get(config.api?.type);
+      if (unpublished !== undefined) {
+        if (result.ok) {
+          problems.push(
+            `${label}: ${templateId}: ${modelId} is publishable although ${config.api.type} is listed as unpublished (${unpublished})`,
+          );
+        }
+        continue;
+      }
       if (result.ok) continue;
       const reason = result.issues.map((issue) => issue.path.join(".")).join(", ");
       failed.set(reason, [...(failed.get(reason) ?? []), modelId]);
