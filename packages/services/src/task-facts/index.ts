@@ -2,6 +2,10 @@ import {
   generateTraceId,
   resolveWorkspaceKey,
   KANBANOS_AGENT_PROVIDER,
+  MAX_TASK_LINKED_ISSUES,
+  normalizeLinkedIssues,
+  parseLinkedIssueInput,
+  type KanbanOSTaskLinkedIssue,
   type KanbanOSTaskMeta,
 } from "@kanbanos/shared";
 import type { SessionsIndexReconcileResult } from "@kanbanos/shared/kanbanos-protocol-v4";
@@ -20,6 +24,27 @@ export type {
   TaskFactTarget,
   TaskFactMutation,
 } from "#src/task-facts/contract.js";
+
+const PROMPT_URL = /https?:\/\/[^\s<>"'`()[\]{}|，。、；：！？（）【】「」《》]+/g;
+
+/** 开工提示词里的完整 Issue 链接。只认 URL：裸标识会把 "UTF-8" 之类的普通文本误当 Issue。 */
+export function kickoffIssueLinks(prompt: string): KanbanOSTaskLinkedIssue[] {
+  const issues: KanbanOSTaskLinkedIssue[] = [];
+  for (const [match] of prompt.matchAll(PROMPT_URL)) {
+    const text = match.replace(/[.,;:!?*]+$/, "");
+    if (!URL.canParse(text)) continue;
+    const host = new URL(text).hostname;
+    const issue =
+      host === "linear.app"
+        ? parseLinkedIssueInput("linear", text)
+        : host === "notion.so" || host === "www.notion.so" || host === "app.notion.com"
+          ? parseLinkedIssueInput("notion", text)
+          : null;
+    if (issue) issues.push(issue);
+  }
+  // 先去重再截断，上限与 app control 一致。
+  return normalizeLinkedIssues(issues).slice(0, MAX_TASK_LINKED_ISSUES);
+}
 
 export function createTaskFacts(options: {
   store: TaskFactStore;

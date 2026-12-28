@@ -45,7 +45,11 @@ import type {
 import { KANBANOS_AGENT_RUNTIME_UNAVAILABLE_CODE } from "./kanbanosAgent.js";
 import { formatTaskMetaModelSelectionFromSnapshot } from "./kanbanosConfigOptions.js";
 
-import { createTaskFacts, type TaskFactMutation } from "#src/task-facts/index.js";
+import {
+  createTaskFacts,
+  kickoffIssueLinks,
+  type TaskFactMutation,
+} from "#src/task-facts/index.js";
 import {
   assertV4CommandAckOk,
   createHostCommandEnvelope,
@@ -717,11 +721,17 @@ export function createKanbanOSTaskIndexSyncer(
       return;
     }
     if (becameVisibleTask) {
+      // 在任何异步步骤之前登记，并发到达的快照同步也能认出开工任务。
+      if (!isTerminalPhase(next.phase))
+        pendingKickoffLinks.add(kickoffKey(state.target, next.sessionId));
       // 摘要已足以创建真实行；等待完整正文回源会再次依赖 TurnStarted，且误发 status
       // 无法表达行集合新增。先提交同一 facts 镜像，再广播既有 task_created。
       void mirrorSummary(target, next)
         .then((meta) => {
           if (meta) emitWorkspaceTaskListChanged(broadcastTargetFrom(target), meta, "task_created");
+          // 开工即回源一次读首条提示词做 Issue 关联，不等首轮结束。
+          if (meta && meta.linkedIssues === undefined && !isTerminalPhase(next.phase))
+            void resyncTaskIndexRowFromAgent(target, "task.admitted");
         })
         .catch((error) => logger.warn(undefined, "同步新会话事实失败", error));
       return;
@@ -1119,6 +1129,7 @@ export function createKanbanOSTaskIndexSyncer(
       }
       // 只有 CLI 明确删除事件才写删除事实；snapshot 缺席不能据此删除任务。
       state.summaries.delete(delta.sessionId);
+      pendingKickoffLinks.delete(kickoffKey(state.target, delta.sessionId));
       const target = sessionTargetFrom(state.target, delta.sessionId);
       void taskFacts
         .removed({
@@ -1728,6 +1739,11 @@ export function createKanbanOSTaskIndexSyncer(
     }
   }
 
+  // 本 Host 亲眼见到开工、且首条用户提示词尚未处理的任务。
+  const pendingKickoffLinks = new Set<string>();
+  const kickoffKey = (target: KanbanOSAgentWorkspaceTarget, taskId: string) =>
+    JSON.stringify([resolveWorkspaceKey(target), taskId]);
+
   async function syncSnapshotAndBroadcast(
     snapshot: KanbanOSSessionStateSnapshot,
     options: {
@@ -1758,7 +1774,7 @@ export function createKanbanOSTaskIndexSyncer(
     // Bugfix: 同时把 snapshot.messages 里可见的聊天正文索引下去，
     // 让 TaskSearchDialog 正文搜索能命中；旧 sqlite 行下次到这里时自然回填。
     const searchableText = buildSearchableTextFromSnapshot(snapshot);
-    const persisted = await taskIndexRepo.updateTaskPresentation({
+    let persisted = await taskIndexRepo.updateTaskPresentation({
       ...target,
       presentation,
       searchableText,
@@ -1773,6 +1789,12 @@ export function createKanbanOSTaskIndexSyncer(
         updatedAt: snapshot.session.updatedAt,
         ...presentation,
       };
+    const linked = await linkFirstPromptIssues(snapshot, persisted);
+    if (linked) {
+      persisted = linked;
+      // linkedIssues 只在 meta_json：与手动关联一样广播 task_meta_changed 让各端重拉。
+      emitWorkspaceTaskListChanged(target, linked, "task_meta_changed");
+    }
     // 空草稿不是持久会话，不能提前制造列表行或任务变更广播。
     if (!hasUserVisibleContent(snapshot) || options.broadcastReason === null) return persisted;
     emitWorkspaceTaskListChanged(
@@ -1786,6 +1808,39 @@ export function createKanbanOSTaskIndexSyncer(
       options.unreadSignal ? { unreadSignal: options.unreadSignal } : undefined,
     );
     return persisted;
+  }
+
+  async function linkFirstPromptIssues(
+    snapshot: KanbanOSSessionStateSnapshot,
+    meta: KanbanOSTaskMeta,
+  ): Promise<KanbanOSTaskMeta | null> {
+    // Bugfix：每次快照同步（包括只是打开旧任务）都会走到这里，旧任务首条提示词里的链接会被
+    // 补关联（含旧版本清空时删掉字段的手动链接），随后的拖动就写了这些 Issue。只处理开工任务。
+    const key = kickoffKey(meta, meta.taskId);
+    if (!pendingKickoffLinks.has(key)) return null;
+    const first = snapshot.messages.find(
+      (message) =>
+        message.info.role === "user" && !isKanbanOSModelOnlySyntheticUserMessage(message),
+    );
+    // 首条提示词还没进快照：保留标记，等后续同步。
+    if (!first) return null;
+    const linkedIssues =
+      meta.linkedIssues === undefined
+        ? kickoffIssueLinks(
+            first.parts.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
+          )
+        : [];
+    const linked =
+      linkedIssues.length === 0
+        ? null
+        : await taskIndexRepo.linkKickoffIssues({
+            workspacePath: meta.workspacePath,
+            workspaceIdentity: meta.workspaceIdentity,
+            taskId: meta.taskId,
+            linkedIssues,
+          });
+    pendingKickoffLinks.delete(key);
+    return linked;
   }
 
   async function syncTaskModel(

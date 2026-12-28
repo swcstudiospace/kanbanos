@@ -2884,3 +2884,7 @@ exceptions:
       - packages/ui/src/hooks/useSubstrateSession.ts
       - packages/ui/src/v4/composer/V4ComposerSubstrateControl.tsx
     reason: 会话级 Substrate 状态读取与 steering 暂停控件，按 UI 约定经 hooks 访问服务；不新增状态 owner（状态仍在 CLI），ui 整体仍未受管 (SPE-52303)。
+  - id: ui-board-notion-issue-move-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [packages/ui/src/board/notionIssueMove.ts]
+    reason: 看板 Notion 问题移动逻辑，与同目录 linearIssueMove.ts 对称，仅由看板移动控件调用；不新增状态 owner 或协议，ui 整体仍未受管 (SPE-52305)。
