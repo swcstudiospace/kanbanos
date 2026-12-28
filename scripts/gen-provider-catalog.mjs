@@ -249,6 +249,7 @@ Options:
   --omp-dir <path>   oh-my-pi checkout (default: ${DEFAULT_OMP_DIR})
   --require-source   With --check: fail when the oh-my-pi checkout is missing
   --require-complete With --check: also fail while any login-required provider is not yet imported
+                     or any enabled template model does not resolve to a complete model config
   -h, --help         Show this help
 `;
 
@@ -1683,6 +1684,45 @@ async function validateRelease(release, label) {
   }
 }
 
+/**
+ * 模板模型缺任一必填项（例如某个 API 类型没有 maxOutputTokens.map 规则）时，登录后该供应商没有可用模型。
+ * 用产品自身的 decoder / resolver 逐个验证，避免另写一套完整性口径。
+ */
+async function templateModelProblems(release, label) {
+  const { tsImport } = await import("tsx/esm/api");
+  const load = (path) =>
+    tsImport(pathToFileURL(resolve(repositoryRoot, path)).href, import.meta.url);
+  const [{ decodeKanbanOSBuiltinRelease }, { createRegistryModelConfig }] = await Promise.all([
+    load("packages/provider-node/src/kanbanos-builtin-release.ts"),
+    load("packages/provider/src/resolver.ts"),
+  ]);
+  const { providerTemplates, modelConfigRules } = decodeKanbanOSBuiltinRelease(release).config;
+  const problems = [];
+  for (const [templateId, { config }] of providerTemplates.entries()) {
+    const failed = new Map();
+    for (const modelId of config.builtinModelIds ?? []) {
+      const model = modelConfigRules.resolve({
+        providerId: templateId,
+        templateId,
+        modelId,
+        apiType: config.api?.type,
+        baseUrl: config.api?.baseUrl,
+      });
+      if (model.enabled !== true) continue;
+      const result = createRegistryModelConfig(model);
+      if (result.ok) continue;
+      const reason = result.issues.map((issue) => issue.path.join(".")).join(", ");
+      failed.set(reason, [...(failed.get(reason) ?? []), modelId]);
+    }
+    for (const [reason, modelIds] of failed) {
+      problems.push(
+        `${label}: ${templateId}: ${modelIds.length} model(s) incomplete (${reason}), e.g. ${modelIds[0]}`,
+      );
+    }
+  }
+  return problems;
+}
+
 async function loadTargets() {
   return Promise.all(
     MERGE_TARGETS.map(async (relativePath) => {
@@ -1869,6 +1909,12 @@ async function runCheck(options) {
       if (!isDeepStrictEqual(candidate, target.json)) {
         problems.push(`${target.relativePath} does not contain the current omp-* catalog entries`);
       }
+    }
+  }
+
+  if (options.requireComplete) {
+    for (const target of targets) {
+      problems.push(...(await templateModelProblems(target.json, target.relativePath)));
     }
   }
 

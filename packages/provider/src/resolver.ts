@@ -2,7 +2,6 @@
 import type { z } from "zod";
 import type { completeModelConfigDataSchema } from "@kanbanos/shared/model-config";
 import type {
-  completeApiKeyAccessDataSchema,
   completeZhipuAccountAccessDataSchema,
   completeProviderConfigDataSchema,
 } from "./config/provider-data-schema.js";
@@ -25,16 +24,28 @@ import type { AccountProviderStates } from "./account-provider-state.js";
 export type RegistryZhipuAccountAccessConfig = ZhipuAccountAccessConfig &
   z.infer<typeof completeZhipuAccountAccessDataSchema>;
 
+/** 引导页本地端点子表单使用的固定模板 id；其 baseUrl 只是占位值。 */
+export const LOCAL_TEMPLATE_ID = "local";
+
+/** apiKey 仅对 `local` 模板的供应商可缺省（本地端点可无鉴权）。 */
 export type RegistryProviderAccessConfig =
-  | (ApiKeyAccessConfig & z.infer<typeof completeApiKeyAccessDataSchema>)
+  | (ApiKeyAccessConfig & { readonly apiKey?: string })
   | RegistryZhipuAccountAccessConfig;
 
+type CompleteProviderConfigObject = z.infer<typeof completeProviderConfigDataSchema>;
+type CompleteAccessObject = CompleteProviderConfigObject["access"];
+type CompleteApiKeyAccessObject = Extract<CompleteAccessObject, { apiKey: string }>;
+
 export type RegistryProviderConfig = ProviderConfig &
-  z.infer<typeof completeProviderConfigDataSchema> & {
+  Omit<CompleteProviderConfigObject, "access"> & {
     readonly access: RegistryProviderAccessConfig;
   };
 
-export type RegistryProviderConfigObject = z.infer<typeof completeProviderConfigDataSchema>;
+export type RegistryProviderConfigObject = Omit<CompleteProviderConfigObject, "access"> & {
+  access:
+    | Exclude<CompleteAccessObject, CompleteApiKeyAccessObject>
+    | (Omit<CompleteApiKeyAccessObject, "apiKey"> & { apiKey?: string });
+};
 
 export function serializeRegistryProviderConfig(
   config: RegistryProviderConfig,
@@ -46,7 +57,7 @@ export function serializeRegistryProviderConfig(
       config.access.type !== "zhipu-account"
         ? {
             type: config.access.type,
-            apiKey: config.access.apiKey,
+            ...(config.access.apiKey ? { apiKey: config.access.apiKey } : {}),
             ...(config.access.apiKeyManagementUrl === undefined
               ? {}
               : { apiKeyManagementUrl: config.access.apiKeyManagementUrl }),
@@ -109,8 +120,12 @@ export type RegistryConfigResult<T> =
 export function createRegistryProviderConfig(
   config: ProviderConfig,
   path: readonly string[] = ["provider"],
+  options: { readonly apiKeyOptional?: boolean } = {},
 ): RegistryConfigResult<RegistryProviderConfig> {
-  const issues = config.validateComplete(path);
+  const apiKeyPath = [...path, "access", "apiKey"].join(".");
+  const issues = config
+    .validateComplete(path)
+    .filter((issue) => !options.apiKeyOptional || issue.path.join(".") !== apiKeyPath);
   return issues.length > 0
     ? { ok: false, issues: Object.freeze([...issues]) }
     : { ok: true, config: config as RegistryProviderConfig };
@@ -244,11 +259,15 @@ export class ProviderConfigResolver {
       // 账号不再支持总禁用；旧覆盖值不能让无开关的账号永久失效，其他资格仍正常校验。
       const enabled = config.access?.type === "zhipu-account" || (rule.enabled ?? true);
       const providerPath = ["providers", providerId];
-      const registryProviderResult = createRegistryProviderConfig(config, providerPath);
+      const templateId = rule.templateId ?? undefined;
+      // 根因：`local` 模板的供应商没有 key 时被当作不完整而不发布；本地端点允许无鉴权。
+      const isLocal = templateId === LOCAL_TEMPLATE_ID;
+      const registryProviderResult = createRegistryProviderConfig(config, providerPath, {
+        apiKeyOptional: isLocal,
+      });
       const providerIssues: ConfigValidationIssue[] = registryProviderResult.ok
         ? []
         : [...registryProviderResult.issues];
-      const templateId = rule.templateId ?? undefined;
       const templateConfig = templateId ? providerTemplates?.get(templateId)?.config : undefined;
       if (templateId && !templateConfig) {
         providerIssues.push({
@@ -348,10 +367,13 @@ export class ProviderConfigResolver {
       if (validModels.length === 0) continue;
       // 根因：origin 白名单是多运营商并集，只比对配置里的 baseUrl 时，导入包可保留已存 key
       // 而把 baseUrl 改到另一家白名单 origin。信任锚必须来自发布内容，不能来自 Personal 配置。
-      const trustedBaseUrl =
-        effectiveBuiltinProviders.get(providerId)?.api?.baseUrl ??
-        templateConfig?.api?.baseUrl ??
-        undefined;
+      // `local` 模板的 baseUrl 是占位值，作信任锚会让用户填写的端点全部被拒绝；
+      // 它的目的地约束由保存时校验负责（带 key 只允许 loopback）。
+      const trustedBaseUrl = isLocal
+        ? undefined
+        : (effectiveBuiltinProviders.get(providerId)?.api?.baseUrl ??
+          templateConfig?.api?.baseUrl ??
+          undefined);
       registryProviders.push(
         Object.freeze({
           providerId,

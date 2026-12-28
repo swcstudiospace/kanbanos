@@ -8641,6 +8641,17 @@
       ],
       "modelApiRules": [
         {
+          "modelMatch": ".*",
+          "apiTypeMatch": "ollama-chat|bedrock-converse-stream|kiro-api|gitlab-duo-agent",
+          "config": {
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "map": "{'max_tokens': maxOutputTokens}"
+              }
+            }
+          }
+        },
+        {
           "modelMatch": ".*claude-(?:opus-(?:4[.-]8|5)|(?:fable|mythos)-5(?:[.-]1)?).*",
           "apiTypeMatch": "anthropic-messages",
           "config": {
@@ -8679,7 +8690,7 @@
         },
         {
           "modelMatch": ".*",
-          "apiTypeMatch": "openai-responses",
+          "apiTypeMatch": "(?:openai|azure-openai|openai-codex)-responses",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
@@ -8707,7 +8718,7 @@
         },
         {
           "modelMatch": ".*",
-          "apiTypeMatch": "google-generative-ai",
+          "apiTypeMatch": "google-generative-ai|google-vertex",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
@@ -8899,7 +8910,7 @@
         },
         {
           "modelMatch": ".*gpt-5\\.6.*",
-          "apiTypeMatch": "openai-responses",
+          "apiTypeMatch": "(?:openai|azure-openai|openai-codex)-responses",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
@@ -8910,7 +8921,7 @@
         },
         {
           "modelMatch": ".*gpt-5\\.3-codex.*",
-          "apiTypeMatch": "openai-responses",
+          "apiTypeMatch": "(?:openai|azure-openai|openai-codex)-responses",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
@@ -8932,7 +8943,7 @@
         },
         {
           "modelMatch": ".*grok-4\\.6.*",
-          "apiTypeMatch": "openai-responses",
+          "apiTypeMatch": "(?:openai|azure-openai|openai-codex)-responses",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
@@ -8954,7 +8965,7 @@
         },
         {
           "modelMatch": ".*gemini-4-(?:carbon|neon|hydrogen|argon).*",
-          "apiTypeMatch": "google-generative-ai",
+          "apiTypeMatch": "google-generative-ai|google-vertex",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
@@ -9053,7 +9064,7 @@
         },
         {
           "modelMatch": ".*kimi-k2\\.7-code.*",
-          "apiTypeMatch": "openai-responses",
+          "apiTypeMatch": "(?:openai|azure-openai|openai-codex)-responses",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
@@ -9174,7 +9185,7 @@
         },
         {
           "modelMatch": ".*qwen3\\.8-(?:max|flash).*",
-          "apiTypeMatch": "openai-responses",
+          "apiTypeMatch": "(?:openai|azure-openai|openai-codex)-responses",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
@@ -9372,7 +9383,7 @@
         },
         {
           "modelMatch": ".*gpt-6-astra.*",
-          "apiTypeMatch": "openai-responses",
+          "apiTypeMatch": "(?:openai|azure-openai|openai-codex)-responses",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
@@ -9416,7 +9427,7 @@
         },
         {
           "modelMatch": ".*gpt-5\\.4.*",
-          "apiTypeMatch": "openai-responses",
+          "apiTypeMatch": "(?:openai|azure-openai|openai-codex)-responses",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
@@ -9482,7 +9493,7 @@
         },
         {
           "modelMatch": ".*qwen3\\.(?:7-(?:max|plus|flash)|6-(?:plus|flash)).*",
-          "apiTypeMatch": "openai-responses",
+          "apiTypeMatch": "(?:openai|azure-openai|openai-codex)-responses",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
@@ -9504,11 +9515,22 @@
         },
         {
           "modelMatch": ".*qwen3\\.8-omni-flash.*",
-          "apiTypeMatch": "openai-responses",
+          "apiTypeMatch": "(?:openai|azure-openai|openai-codex)-responses",
           "config": {
             "optionSpecs": {
               "reasoningLevel": {
                 "map": "{\n  \"reasoning\": {\n    \"effort\": reasoningLevel\n  }\n}"
+              }
+            }
+          }
+        },
+        {
+          "modelMatch": ".*",
+          "apiTypeMatch": "openai-codex-responses",
+          "config": {
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "map": "{}"
               }
             }
           }
