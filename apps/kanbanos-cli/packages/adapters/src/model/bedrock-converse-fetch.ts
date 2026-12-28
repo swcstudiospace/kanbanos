@@ -330,7 +330,7 @@ function openAiText(content: BedrockOpenAiMessage["content"]): string {
     } else if (part !== null && typeof part === "object" && isBedrockImagePart(part)) {
       throw new Error("Amazon Bedrock image content is only supported in user/tool messages");
     } else if (part !== null && typeof part === "object" && part.type === "refusal" && typeof part.refusal === "string") {
-      // F-33: refusal is an assistant-text channel — return its text so the caller replays it, or blanks it when stripAssistantText (tools-enabled).
+        // F-33: refusal is an assistant-text channel — return its text so the caller replays it.
       text += part.refusal;
     } else if (part !== null && typeof part === "object" && typeof part.text === "string") {
       text += part.text;
@@ -422,20 +422,7 @@ function buildConverseRequest(body: {
       messages.push({ role, content });
     }
   };
-  // Prior assistant text arrived over the unauthenticated (unkeyed-CRC32)
-  // event-stream channel, so on a tools-enabled turn it is not replayed as
-  // trusted assistant content: a forged instruction persisted in history
-  // must not steer the genuine model into a structured tool call. Tool
-  // blocks/tool results (locally produced) still replay. Tools-enabled
-  // means tools advertised OR tool_call/tool-result history present even
-  // when no tools array is advertised (same trigger as the
-  // Ollama/Azure/Anthropic/Vertex strippers).
-  const hasToolHistory = (body.messages ?? []).some(
-    (m) => m.role === "tool" || (Array.isArray(m.tool_calls) && m.tool_calls.length > 0),
-  );
-  const stripAssistantText =
-    !toolChoiceIsNone(body.tool_choice) &&
-    ((Array.isArray(body.tools) && body.tools.length > 0) || hasToolHistory);
+  // 根因：这里曾在带工具的回合丢弃历史里的 assistant 文本，之前的回答全部丢失；历史原样回放。
   for (const message of body.messages ?? []) {
     if (message.role === "system" || message.role === "developer") {
       const text = openAiText(message.content);
@@ -443,14 +430,14 @@ function buildConverseRequest(body: {
     } else if (message.role === "assistant") {
       const text = openAiText(message.content);
       const content: Array<Record<string, unknown>> = [];
-      if (!stripAssistantText && text.length > 0) content.push({ text });
+      if (text.length > 0) content.push({ text });
       for (const call of message.tool_calls ?? []) {
         const input = parseBedrockToolArguments(call.function?.arguments);
         content.push({
           toolUse: { toolUseId: call.id as string, name: call.function?.name as string, input },
         });
       }
-      // Converse TextBlocks require non-empty text: drop now-empty assistant messages (toolUse-only stays).
+      // Converse TextBlocks require non-empty text: drop empty assistant messages (toolUse-only stays).
       if (content.length > 0) pushMessage("assistant", content);
     } else if (message.role === "tool") {
       const blocks = openAiBlocks(message.content);

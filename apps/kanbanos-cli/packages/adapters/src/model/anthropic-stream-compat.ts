@@ -30,15 +30,13 @@ async function applyAnthropicRequestBodyCompatibility(
     // F-33: bounded read (16MiB, same cap as every other body reader) —
     // never materialize an unbounded Request body via clone().text().
     // F-34: this rewrite is best-effort compatibility (memory-selector /
-    // mid-conversation system shape), not a security strip — the strip
-    // fetch below compat still runs on whatever is forwarded. A body past
+    // mid-conversation system shape). A body past
     // the bounded-read cap must therefore fall back to forwarding
     // unchanged, exactly as the pre-existing string-body path did,
     // instead of hard-failing legitimate large histories that previously
     // succeeded. A clone/read error is different (F-32): the body is
     // unreadable/disturbed, so forwarding `init` unchanged would send
-    // the request un-rewritten past direct compat callers that have no
-    // strip layer below — fail closed instead.
+    // the request un-rewritten — fail closed instead.
     const ct = (init?.headers !== undefined ? new Headers(init.headers).get("content-type") : null) ?? input.headers.get("content-type") ?? "";
     const ctBase = ct.toLowerCase().split(";")[0]?.trim() ?? "";
     if (ctBase !== "" && !ctBase.includes("json") && !ctBase.startsWith("text/")) return init;

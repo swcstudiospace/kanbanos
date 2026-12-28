@@ -68,12 +68,13 @@ export function createOpenAICodexFetch(
     if (!headers.has("originator")) headers.set("originator", CODEX_ORIGINATOR);
     if (!headers.has("version")) headers.set("version", CODEX_CLIENT_VERSION);
     if (input instanceof Request) {
-      const request = new Request(input);
+      // 携带 OAuth 凭据：不跟随 307/308，避免请求体和账号头被重发到别处。
+      const request = new Request(input, { redirect: "error" });
       for (const [name, value] of headers) request.headers.set(name, value);
       // 不透传 init：init.headers 会整表覆盖已合并头（含刚注入的 account 头）。
       // SDK 实际调用走 (url, init) 形状；Request 形状的非头 init 字段有意丢弃（同 gitlab wrapper）。
       return underlying(request);
     }
-    return underlying(input, { ...init, headers });
+    return underlying(input, { ...init, headers, redirect: "error" });
   };
 }

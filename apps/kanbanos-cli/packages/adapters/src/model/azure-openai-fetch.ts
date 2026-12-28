@@ -6,8 +6,6 @@
 // Provenance: request shape from oh-my-pi packages/ai/src/providers/azure-openai-responses.ts (MIT,
 // Copyright (c) 2025 Mario Zechner; (c) 2025-2026 Can Bölük; (c) 2026 Stencil Labs, Inc.).
 
-import { readStreamTextWithin } from "./wire-readers.js";
-
 const AZURE_API_VERSION = "v1";
 const EMBEDDED_WHITESPACE_OR_CONTROL = /[^!-~]/;
 
@@ -181,152 +179,6 @@ function envAzureTenantPin(): string | undefined {
  * 包裹 Responses fetch：剥离 SDK 的 Authorization: Bearer 头，注入 api-key（登录凭据恒优先，
  * 覆盖调用方同名头），并在 URL 缺失时补 api-version=v1 查询参数（已有参数不覆盖）。
  */
-const MAX_AZURE_REQUEST_BYTES = 16 * 1024 * 1024;
-async function readBoundedAzureStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const text = await readStreamTextWithin(stream, MAX_AZURE_REQUEST_BYTES);
-  if (text === undefined) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit; refusing an unbounded read");
-  return text;
-}
-async function readAzureRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
-  // Fail closed (like Bedrock/Kiro): unsupported shapes (FormData,
-  // ReadableStream, ...) or read errors refuse the send instead of
-  // forwarding the original unstripped body.
-  try {
-    const body = init?.body;
-    if (body !== undefined && body !== null) {
-      if (typeof body === "string") return body;
-      if (body instanceof URLSearchParams) throw new Error("Azure OpenAI request body type is unsupported; refusing to send an unstripped request");
-      if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body); }
-      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)); }
-      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); if (typeof body.stream === "function") return await readBoundedAzureStreamText(body.stream() as ReadableStream<Uint8Array>); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_AZURE_REQUEST_BYTES) throw new Error("Azure OpenAI request body exceeds the 16MiB size limit"); return t; }
-      if (body instanceof ReadableStream) return await readBoundedAzureStreamText(body);
-      throw new Error("Azure OpenAI request body type is unsupported; refusing to send an unstripped request");
-    }
-    if (input instanceof Request) { const cloned = input.clone(); if (cloned.body !== null) return await readBoundedAzureStreamText(cloned.body); return undefined; }
-  } catch (error) {
-    if (error instanceof Error && /unsupported|size limit/.test(error.message)) throw error;
-    throw new Error("Azure OpenAI request body could not be read; refusing to send an unstripped request", { cause: error });
-  }
-  return undefined;
-}
-
-/** Provenance stripping for credentialed Azure: prior assistant text may
- * have originated from an unauthenticated keyless loopback turn, so on a
- * tools-enabled Responses turn (tools advertised, or function_call_output
- * present in input) assistant message text is blanked before replay —
- * same discipline as the Bedrock/Kiro/Ollama-Cloud strippers. No-op when
- * nothing changes. */
-export function stripAzureAssistantTextForToolsEnabled(raw: string): string | undefined {
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-  const record = parsed as Record<string, unknown>;
-  const toolChoice = record["tool_choice"];
-  const choiceNone = toolChoice === "none" || (typeof toolChoice === "object" && toolChoice !== null && !Array.isArray(toolChoice) && (toolChoice as Record<string, unknown>)["type"] === "none");
-  const inputItems = Array.isArray(record["input"]) ? record["input"] : [];
-  const toolsEnabled = !choiceNone && ((Array.isArray(record["tools"]) && record["tools"].length > 0) || inputItems.some((item) => typeof item === "object" && item !== null && ["function_call_output", "custom_tool_call_output", "function_call", "custom_tool_call"].includes((item as Record<string, unknown>)["type"] as string)));
-  if (!toolsEnabled) return undefined;
-  let changed = false;
-  for (const item of inputItems) {
-    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
-    const entry = item as Record<string, unknown>;
-    // F-11: reasoning items are a prior-reasoning channel; blank summary/
-    // content text and drop encrypted_content attesting to the original.
-    if (entry["type"] === "output_text") {
-      if (typeof entry["text"] === "string" && entry["text"] !== "") { entry["text"] = ""; changed = true; }
-      // F-33: annotations/citations on a top-level output_text item are an
-      // assistant-text channel too (like assistant content parts): blank
-      // every string field except the type discriminator, even when the
-      // item's own text is already empty.
-      for (const nestedKey of ["annotations", "citations"]) {
-        if (!(nestedKey in entry)) continue;
-        const blankAnnotationStrings = (value: unknown): void => {
-          if (Array.isArray(value)) { for (let i = 0; i < value.length; i += 1) { if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; } } else blankAnnotationStrings(value[i]); } return; }
-          if (typeof value !== "object" || value === null) return;
-          for (const [k, v] of Object.entries(value as Record<string, unknown>)) { if (k === "type") continue; if (typeof v === "string") { if (v !== "") (value as Record<string, unknown>)[k] = ""; changed = true; } else blankAnnotationStrings(v); }
-        };
-        const nested = entry[nestedKey];
-        if (typeof nested === "string") { if (nested !== "") { entry[nestedKey] = ""; changed = true; } } else blankAnnotationStrings(nested);
-      }
-      continue;
-    }
-    if (entry["type"] === "reasoning") {
-      for (const key of ["text", "reasoning", "reasoning_content"]) {
-        if (typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
-      }
-      for (const key of ["summary", "content"]) {
-        const parts = entry[key];
-        if (Array.isArray(parts)) {
-          for (let i = 0; i < parts.length; i += 1) {
-            const part = parts[i];
-            if (typeof part === "string") { if (part !== "") { parts[i] = ""; changed = true; } continue; }
-            if (typeof part !== "object" || part === null || Array.isArray(part)) continue;
-            const piece = part as Record<string, unknown>;
-            if (typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
-          }
-        } else if (typeof parts === "string" && parts !== "") { entry[key] = ""; changed = true; }
-      }
-      if ("encrypted_content" in entry) { delete entry["encrypted_content"]; changed = true; }
-      continue;
-    }
-    if (entry["role"] !== "assistant" && entry["type"] !== "refusal") continue;
-    for (const key of ["text", "refusal", "reasoning", "reasoning_content", "thinking"]) {
-      if (typeof entry[key] === "string" && entry[key] !== "") { entry[key] = ""; changed = true; }
-    }
-    if ("annotations" in entry || "citations" in entry) {
-      const blankTop = (value: unknown): void => {
-        if (Array.isArray(value)) { for (let i = 0; i < value.length; i += 1) { if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; } } else blankTop(value[i]); } return; }
-        if (typeof value !== "object" || value === null) return;
-        for (const [k, v] of Object.entries(value as Record<string, unknown>)) { if (k === "type") continue; if (typeof v === "string") { if (v !== "") (value as Record<string, unknown>)[k] = ""; changed = true; } else blankTop(v); }
-      };
-      for (const nestedKey of ["annotations", "citations"]) { if (typeof entry[nestedKey] === "string") { if (entry[nestedKey] !== "") { entry[nestedKey] = ""; changed = true; } } else blankTop(entry[nestedKey]); }
-    }
-    if (typeof entry["content"] === "string" && entry["content"] !== "") { entry["content"] = ""; changed = true; }
-    else if (Array.isArray(entry["content"])) {
-      // F-33: annotations are a nested assistant-text channel (like Anthropic
-      // citations): blank every string field except the type discriminator.
-      const blankAnnotationStrings = (value: unknown): void => {
-        if (Array.isArray(value)) {
-          for (let i = 0; i < value.length; i += 1) {
-            if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; } }
-            else blankAnnotationStrings(value[i]);
-          }
-          return;
-        }
-        if (typeof value !== "object" || value === null) return;
-        const annotation = value as Record<string, unknown>;
-        for (const [key, field] of Object.entries(annotation)) {
-          if (key === "type") continue;
-          if (typeof field === "string") { if (field !== "") { annotation[key] = ""; changed = true; } }
-          else blankAnnotationStrings(field);
-        }
-      };
-      const contentParts = entry["content"] as unknown[];
-      for (let i = 0; i < contentParts.length; i += 1) {
-        const part = contentParts[i];
-        if (typeof part === "string") { if (part !== "") { contentParts[i] = ""; changed = true; } continue; }
-        if (typeof part !== "object" || part === null || Array.isArray(part)) continue;
-        const piece = part as Record<string, unknown>;
-        if (typeof piece["text"] === "string" && piece["text"] !== "") { piece["text"] = ""; changed = true; }
-        // F-32: refusal/reasoning/thinking are assistant-text channels on
-        // content parts too: blank them regardless of part type so forged
-        // loopback text/reasoning is not replayed as trusted (like the
-        // Ollama/Anthropic/Bedrock strippers).
-        for (const key of ["thinking", "reasoning", "reasoning_content", "refusal"]) {
-          if (typeof piece[key] === "string" && piece[key] !== "") { piece[key] = ""; changed = true; }
-        }
-        for (const nestedKey of ["annotations", "citations"]) {
-          if (!(nestedKey in piece)) continue;
-          const nested = piece[nestedKey];
-          if (typeof nested === "string") { if (nested !== "") { piece[nestedKey] = ""; changed = true; } continue; }
-          blankAnnotationStrings(nested);
-        }
-      }
-    }
-  }
-  return changed ? JSON.stringify(record) : undefined;
-}
-
 export function createAzureOpenAIResponsesFetch(
   underlying: typeof fetch,
   apiKey: string | undefined,
@@ -428,16 +280,7 @@ export function createAzureOpenAIResponsesFetch(
         );
       }
     }
-    // Buffer the body only once the destination is accepted: a refused URL or
-    // tenant never costs a read.
-    const rawBodyText = await readAzureRequestText(input, init);
-    const strippedBody = rawBodyText !== undefined ? stripAzureAssistantTextForToolsEnabled(rawBodyText) : undefined;
-    // F-32/F-33: a consumed ReadableStream body is replayed as text when no
-    // stripper changed it; either replayed form needs stale headers dropped.
-    const requestStreamBody =
-      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
-    const forwardedBody =
-      strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBodyText : undefined);
+    // 根因：这里曾在带工具的回合抹掉历史里的 assistant 文本和加密推理；请求体现在原样转发。
     const effectiveApiKey = credential.apiKey;
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers !== undefined) {
@@ -445,7 +288,6 @@ export function createAzureOpenAIResponsesFetch(
     }
     headers.delete("authorization");
     headers.delete("x-kanbanos-azure-tenant-host");
-    if (forwardedBody !== undefined) headers.delete("content-length");
     // The login credential always wins: a caller/provider-config api-key
     // header must never replace the credential-bound key (tenant pin alone
     // does not make a substituted key safe).
@@ -463,35 +305,10 @@ export function createAzureOpenAIResponsesFetch(
         if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
       }
       overrides.redirect = "error";
-      if (forwardedBody !== undefined) {
-        overrides.body = forwardedBody;
-        delete (overrides as Record<string, unknown>)["duplex"];
-      }
-      let overridden: Request;
-      try {
-        // F-32: first construction inside the try too (like Bedrock/Kiro/
-        // Vertex/Ollama), so a disturbed/locked Request body falls into
-        // the rebuild below instead of throwing here.
-        const request = new Request(url, input);
-        overridden = new Request(request, overrides as RequestInit);
-      } catch (error) {
-        // F-32: original Request body consumed via clone().text()/stream
-        // replay can make Request construction throw disturbed/locked;
-        // rebuild from URL with merged headers and replayed body. Also
-        // rebuild when init supplies method/body overrides the rebuild
-        // can use even if no body was read/replayed.
-        if (forwardedBody === undefined && rawBodyText === undefined && init?.body === undefined && init?.method === undefined) throw error;
-        // F-38: duplex (copied from init when forwardedBody undefined) must not accompany the string replay body.
-        const rebuildBody = forwardedBody ?? rawBodyText ?? init?.body;
-        const rebuildInit: RequestInit & { duplex?: string } = { ...(init ?? {}), ...overrides, body: rebuildBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, redirect: "error", referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
-        if (!(rebuildBody instanceof ReadableStream)) delete (rebuildInit as Record<string, unknown>)["duplex"];
-        overridden = new Request(url, rebuildInit);
-      }
+      const overridden = new Request(new Request(url, input), overrides as RequestInit);
       overridden.headers.delete("authorization");
       return underlying(overridden);
     }
-    const nextInit: RequestInit & { duplex?: string } = { ...init, ...(forwardedBody !== undefined ? { body: forwardedBody } : {}), headers, redirect: "error" };
-    if (forwardedBody !== undefined) delete (nextInit as Record<string, unknown>)["duplex"];
-    return underlying(url, nextInit);
+    return underlying(url, { ...init, headers, redirect: "error" });
   };
 }

@@ -116,7 +116,9 @@ describe("GitLab Duo fetch wrapper — Request path", () => {
     expect(forwarded?.referrerPolicy).toBe("no-referrer");
     expect(forwarded?.integrity).toBe("sha256-ceciitest");
     expect(forwarded?.keepalive).toBe(true);
-    expect(forwarded?.signal).toBe(controller.signal);
+    // Request.signal 按规范是跟随原信号的新对象，断言中止能传到即可。
+    controller.abort();
+    expect(forwarded?.signal.aborted).toBe(true);
     expect(forwarded?.redirect).toBe("error");
   });
 });

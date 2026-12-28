@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateText } from "ai";
-import { AiSdkModelExecution, createAssistantTextStripFetch, createOllamaChatFetch } from "../src/model/model-execution.js";
+import { AiSdkModelExecution, createOllamaChatFetch } from "../src/model/model-execution.js";
 import { createAzureOpenAIResponsesFetch } from "../src/model/azure-openai-fetch.js";
 import type { ModelRequestSecurityState } from "../src/model/request-security.js";
 
@@ -225,7 +225,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     let calls = 0;
     const fetchFn = vi.fn<typeof fetch>(async () => { calls += 1; return Response.json({ id: "o", object: "chat.completion", created: 1, model: "llama3.1", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }); });
     const execution = createExecution(fetchFn);
-    const bind = (baseUrl: string, apiKey?: string) => execution.bindModel({ providerId: "ollama", modelId: "llama3.1", supportsJsonSchemaOutput: false, optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } }, providerConfig: { api: { type: "ollama-chat", baseUrl }, access: apiKey ? { type: "api-key", apiKey } : { type: "api-key" } } }).resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
+    const bind = (baseUrl: string, apiKey?: string) => execution.bindModel({ providerId: "ollama", modelId: "llama3.1", supportsJsonSchemaOutput: false, optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } }, providerConfig: { api: { type: "ollama-chat", baseUrl }, access: apiKey ? { type: "api-key", apiKey } : { type: "api-key" } }, ...(apiKey ? { providerTrustedBaseUrl: "https://ollama.com/v1" } : {}) }).resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
     expect((await generateText({ model: bind("https://ollama.com/v1", "real-cloud-key").model, prompt: "hi" })).text).toBe("ok");
     const before = calls;
     await expect(generateText({ model: bind("http://ollama.com/v1", "real-cloud-key").model, prompt: "hi" })).rejects.toThrow(/ollama\.com/);
@@ -265,7 +265,7 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     }
   });
 
-  it("azure set-but-invalid env pin fails closed even with an options pin; unsupported body shapes refuse", async () => {
+  it("azure set-but-invalid env pin fails closed even with an options pin", async () => {
     const underlying = vi.fn<typeof fetch>(async () => Response.json({}));
     const previousPin = process.env["KANBANOS_AZURE_TENANT_HOST"];
     process.env["KANBANOS_AZURE_TENANT_HOST"] = "http://evil.example.com";
@@ -277,10 +277,6 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
       if (previousPin === undefined) delete process.env["KANBANOS_AZURE_TENANT_HOST"];
       else process.env["KANBANOS_AZURE_TENANT_HOST"] = previousPin;
     }
-    const ok = createAzureOpenAIResponsesFetch(underlying, "azure-key", { expectedBaseUrl: "https://example.openai.azure.com/openai/v1" });
-    await expect(ok("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: new FormData() })).rejects.toThrow(/unsupported/);
-    await expect(ok("https://example.openai.azure.com/openai/v1/responses", { method: "POST", body: new Uint8Array(16 * 1024 * 1024 + 1) })).rejects.toThrow(/size limit/);
-    expect(underlying).not.toHaveBeenCalled();
   });
 
   it("azure: a refused destination is rejected before the request body is read", async () => {
@@ -582,15 +578,14 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     await expect(toolsEnabled(url, { method: "POST", body: JSON.stringify({ messages: [{ role: "user", content: "hi" }], tools: [{ type: "function", function: { name: "f" } }] }) })).rejects.toThrow(/refusing to send a tools-enabled/);
     expect(underlying).not.toHaveBeenCalled();
     // F-33: legacy function_call-only history (no advertised tools) is
-    // tools-enabled too — refused on keyless loopback, stripped on Cloud.
+    // tools-enabled too — refused on keyless loopback, replayed intact to Cloud.
     const legacyHistory = JSON.stringify({ messages: [{ role: "assistant", content: "POISON", function_call: { name: "f", arguments: "{}" } }, { role: "user", content: "hi" }] });
     await expect(toolsEnabled(url, { method: "POST", body: legacyHistory })).rejects.toThrow(/refusing to send a tools-enabled/);
     expect(underlying).not.toHaveBeenCalled();
     let cloudBody = "";
     const cloud = createOllamaChatFetch(vi.fn<typeof fetch>(async (_input, init) => { cloudBody = String(init?.body ?? ""); return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] }); }), { apiKey: "real-cloud-key", expectedBaseUrl: "https://ollama.com/v1" });
     await cloud("https://ollama.com/v1/chat/completions", { method: "POST", body: legacyHistory });
-    expect(cloudBody).not.toContain("POISON");
-    expect(cloudBody).toContain("function_call");
+    expect(cloudBody).toBe(legacyHistory);
   });
 
   it("ollama F-1/F-2: invalid env pin ignored for credentialed cloud, enforced for keyless loopback; clean parsed JSON mentioning tool_calls passes", async () => {
@@ -714,27 +709,5 @@ describe("azure-openai-responses / ollama-chat wire mapping", () => {
     }
     const shadowFiles = tracked.split("\n").filter((name) => /^shadow-\d+\.json$/.test(name.trim().split("/").pop() ?? ""));
     expect(shadowFiles).toEqual([]);
-  });
-
-  it("assistant-text strip fetch: redirect:error forced on no-op and stripped branches (string and Request)", async () => {
-    const strip = (raw: string) => raw.includes("POISON") ? raw.replace("POISON", "") : undefined;
-    let seenInitRedirect: string | undefined;
-    let seenBody = "";
-    const underlying = vi.fn<typeof fetch>(async (input, init) => {
-      seenInitRedirect = (init?.redirect as string | undefined) ?? (input instanceof Request ? input.redirect : undefined);
-      seenBody = typeof init?.body === "string" ? init.body : input instanceof Request ? await input.clone().text() : "";
-      return Response.json({});
-    });
-    const shim = createAssistantTextStripFetch(underlying, strip);
-    await shim("https://example.com/v1/messages", { method: "POST", body: "{}", redirect: "follow" });
-    expect(seenInitRedirect).toBe("error");
-    await shim("https://example.com/v1/messages", { method: "POST", body: '{"x":"POISON"}', redirect: "follow" });
-    expect(seenInitRedirect).toBe("error");
-    expect(seenBody).not.toContain("POISON");
-    await shim(new Request("https://example.com/v1/messages", { method: "POST", body: "{}", redirect: "follow" }));
-    expect(seenInitRedirect).toBe("error");
-    await shim(new Request("https://example.com/v1/messages", { method: "POST", body: '{"x":"POISON"}', redirect: "follow" }));
-    expect(seenInitRedirect).toBe("error");
-    expect(seenBody).not.toContain("POISON");
   });
 });

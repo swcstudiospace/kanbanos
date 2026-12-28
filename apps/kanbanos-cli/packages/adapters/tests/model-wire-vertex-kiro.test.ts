@@ -405,7 +405,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
       providerId: "kiro",
       modelId: "claude-sonnet-4-5",
       supportsJsonSchemaOutput: false,
-      optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{'max_tokens': maxOutputTokens}" } },
       providerConfig: {
         api: { type: "kiro-api", baseUrl: "https://runtime.us-east-1.kiro.dev" },
         access: { type: "api-key", apiKey: "ksk_test-token" },
@@ -415,6 +415,8 @@ describe("google-vertex / kiro-api wire mapping", () => {
       options: { reasoningLevel: "disabled", maxOutputTokens: 32 },
     });
     expect((await generateText({ model: resolved.model, prompt: "hello" })).text).toBe("kiro-ok");
+    // option map 作用于 chat completions 报文，不落进翻译后的 GenerateAssistantResponse。
+    expect(seen.body).not.toHaveProperty("max_tokens");
     expect(seen.url.pathname).toBe("/");
     expect(seen.authorization).toBe("Bearer ksk_test-token");
     expect(seen.target).toBe("AmazonCodeWhispererStreamingService.GenerateAssistantResponse");
@@ -476,7 +478,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
     expect(seenHeaders?.get("x-kanbanos-vertex-adc-path")).toBeNull();
   });
 
-  it("vertex F-5: tools-enabled turn blanks prior model text (and its thoughtSignature), keeps functionCall/functionResponse; non-tools turn unchanged", async () => {
+  it("vertex: tools-enabled turn replays prior model text and thoughtSignatures unchanged", async () => {
     const adcPath = writeAdcFile({ type: "authorized_user", client_id: "cid", client_secret: "cs", refresh_token: "rt" });
     const tokenFetch = vi.fn<typeof fetch>(async () => Response.json({ access_token: "ya29.vertex-test", expires_in: 3600 }));
     const bodies: string[] = [];
@@ -494,15 +496,7 @@ describe("google-vertex / kiro-api wire mapping", () => {
       toolConfig: { functionCallingConfig: { mode: "AUTO" } },
     };
     await shim(url, { method: "POST", body: JSON.stringify(toolsBody) });
-    const sent = JSON.parse(bodies[0] ?? "{}") as typeof toolsBody;
-    expect(sent.contents[1]?.parts[0]).toEqual({ text: "" });
-    expect(sent.contents[1]?.parts[1]).toEqual({ functionCall: { id: "c1", name: "Read", args: {} }, thoughtSignature: "sig-call" });
-    expect(sent.contents[2]).toEqual(toolsBody.contents[2]);
-    expect(sent.contents[3]?.parts[0]).toEqual({ text: "" });
-    expect(sent.contents[0]).toEqual(toolsBody.contents[0]);
-    const plainBody = { contents: [{ role: "model", parts: [{ text: "keep me", thoughtSignature: "sig-keep" }] }] };
-    await shim(url, { method: "POST", body: JSON.stringify(plainBody) });
-    expect(JSON.parse(bodies[1] ?? "{}")).toEqual(plainBody);
+    expect(JSON.parse(bodies[0] ?? "{}")).toEqual(toolsBody);
   });
 
   it("kiro JSON-looking credentials that are malformed or lack token throw instead of becoming the bearer token", async () => {

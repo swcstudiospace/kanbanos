@@ -59,6 +59,11 @@ interface TestCreateModelOptions {
  * 它不是执行 Registry：每次创建 Model 时都会先解析出一份完整的单 Provider Config，
  * 再直接传给生产 Adapter。这样保留网络与请求回归覆盖，同时不会把已删除的查询层带回产品代码。
  */
+/** 旧夹具的 https baseURL 扮演发布模板角色；发布内容没有 http 地址，本机测试服务按自定义供应商处理。 */
+function publishedAnchor(baseUrl: string | undefined): string | undefined {
+  return baseUrl?.startsWith("https:") ? baseUrl : undefined;
+}
+
 export class TestProviderConfigFixture {
   private config: LegacyTestRegistryConfig;
   private execution: AiSdkModelExecution;
@@ -96,8 +101,7 @@ export class TestProviderConfigFixture {
     if (!source) throw new Error(`Unknown test provider: ${resolvedSelection.providerId}`);
     const bound = this.execution.bindModel({
       ...resolved,
-      // 旧夹具的 baseURL 扮演发布模板角色。
-      providerTrustedBaseUrl: resolved.providerConfig.api.baseUrl,
+      providerTrustedBaseUrl: publishedAnchor(resolved.providerConfig.api.baseUrl),
       supportsJsonSchemaOutput: false,
       optionSpecs: defaultOptionSpecs(resolved.providerConfig.api.type),
     });
@@ -146,7 +150,7 @@ export class TestAiSdkModelAdapter extends ProductionAiSdkModelAdapter {
     return super.createModel({
       ...resolved,
       providerConfig: resolved.providerConfig,
-      providerTrustedBaseUrl: resolved.providerConfig.api.baseUrl,
+      providerTrustedBaseUrl: publishedAnchor(resolved.providerConfig.api.baseUrl),
       modelConfig,
       ...(options.displayName ? { displayName: options.displayName } : {}),
       options: {

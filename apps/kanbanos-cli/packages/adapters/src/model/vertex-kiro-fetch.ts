@@ -19,7 +19,7 @@ import { constants } from "node:fs";
 import { lstat, open, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { crc32, readFetchRequestText, readStreamTextWithin, readUint32Be } from "./wire-readers.js";
+import { crc32, readFetchRequestText, readUint32Be } from "./wire-readers.js";
 
 const OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const VERTEX_API_VERSION = "v1beta1";
@@ -641,320 +641,6 @@ function encodeRfc3986PathSegment(segment: string): string {
  * 改写为 Vertex publisher 路径，剥 x-goog-api-key 与 x-kanbanos-vertex-* 配置头，
  * Authorization 换 ADC bearer token。host 由配置 baseUrl 给出（区域 host 或全球 aiplatform）。
  */
-const MAX_VERTEX_REQUEST_BYTES = 16 * 1024 * 1024;
-async function readBoundedVertexStreamText(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const text = await readStreamTextWithin(stream, MAX_VERTEX_REQUEST_BYTES);
-  if (text === undefined) throw new Error("Google Vertex request body exceeds the 16MiB size limit; refusing an unbounded read");
-  return text;
-}
-async function readVertexRequestText(input: RequestInfo | URL, init?: RequestInit): Promise<string | undefined> {
-  // Fail closed (like the Bedrock/Kiro readers): an unsupported body shape
-  // (FormData, ReadableStream, ...) or a failed read must refuse the send
-  // rather than forward the original unstripped body, which may carry prior
-  // assistant text from an unauthenticated loopback turn.
-  try {
-    const body = init?.body;
-    if (body !== undefined && body !== null) {
-      if (typeof body === "string") return body;
-      if (body instanceof URLSearchParams) throw new Error("Google Vertex request body type is unsupported; refusing to send an unstripped request");
-      if (body instanceof ArrayBuffer) { if (body.byteLength > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); return new TextDecoder().decode(body); }
-      if (ArrayBuffer.isView(body)) { if (body.byteLength > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); return new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)); }
-      if (typeof Blob !== "undefined" && body instanceof Blob) { if (body.size > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); if (typeof body.stream === "function") return await readBoundedVertexStreamText(body.stream() as ReadableStream<Uint8Array>); const t = await body.text(); if (new TextEncoder().encode(t).length > MAX_VERTEX_REQUEST_BYTES) throw new Error("Google Vertex request body exceeds the 16MiB size limit"); return t; }
-      if (body instanceof ReadableStream) return await readBoundedVertexStreamText(body);
-      throw new Error("Google Vertex request body type is unsupported; refusing to send an unstripped request");
-    }
-    if (input instanceof Request) { const cloned = input.clone(); if (cloned.body !== null) return await readBoundedVertexStreamText(cloned.body); return ""; }
-  } catch (error) {
-    if (error instanceof Error && /unsupported|size limit/.test(error.message)) throw error;
-    throw new Error("Google Vertex request body could not be read; refusing to send an unstripped request", { cause: error });
-  }
-  return undefined;
-}
-
-/** Provenance stripping for credentialed Vertex and non-Vertex Google (same discipline as the
- * Azure/Bedrock/Kiro/Ollama strippers): prior model-role text may have originated from an
- * unauthenticated keyless loopback turn, so on a tools-enabled turn model text is blanked before
- * replay — functionCall/functionResponse parts (locally produced) are kept. Covers both Google
- * wire shapes: generateContent (`contents[].parts[].text`, `tools[]` in any advertised form) and
- * Interactions (`input[]` model_output/thought items, flat `tools[]` function entries,
- * function_call/function_result history). The trigger is any advertised tool (not only
- * functionDeclarations), a present function-calling config / tool_choice, or tool history.
- * thoughtSignature/signature is dropped only from a part/item whose text was blanked (a signature
- * attests to the original text, so carrying it over blanked text would misrepresent it). It is
- * preserved on kept-verbatim functionCall/functionResponse and tool-call parts, whose payload is
- * unchanged — Gemini requires the thoughtSignature to be passed back with a kept functionCall. */
-export function stripVertexAssistantTextForToolsEnabled(raw: string): string | undefined {
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw) as unknown; } catch { return undefined; }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-  const record = parsed as Record<string, unknown>;
-  const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-  const fnConfig =
-    (isRecord(record["toolConfig"]) && isRecord(record["toolConfig"]["functionCallingConfig"])
-      ? record["toolConfig"]["functionCallingConfig"] as Record<string, unknown>
-      : undefined) ??
-    (isRecord(record["tool_config"]) && isRecord(record["tool_config"]["function_calling_config"])
-      ? record["tool_config"]["function_calling_config"] as Record<string, unknown>
-      : undefined);
-  const toolChoice = record["tool_choice"] ?? record["toolChoice"];
-  const choiceNone =
-    fnConfig?.["mode"] === "NONE" ||
-    fnConfig?.["mode"] === "none" ||
-    toolChoice === "none" ||
-    (isRecord(toolChoice) && (toolChoice["type"] === "none" || toolChoice["mode"] === "NONE" || toolChoice["mode"] === "none"));
-  const contents = Array.isArray(record["contents"]) ? record["contents"] : [];
-  const input = Array.isArray(record["input"]) ? record["input"] : [];
-  // Any advertised tool triggers stripping — functionDeclarations, flat Interactions
-  // {type:"function",name} entries, built-in tool objects, or a tools list in any other shape.
-  const hasAdvertisedTools =
-    (Array.isArray(record["tools"]) && record["tools"].length > 0) || fnConfig !== undefined || (toolChoice !== undefined && toolChoice !== null);
-  const TOOL_ITEM_TYPES = new Set(["function_call", "function_result", "function_response", "tool_call", "tool_result", "tool_use"]);
-  const typeOf = (v: Record<string, unknown>): string => (typeof v["type"] === "string" ? v["type"] : "");
-  const hasToolHistory =
-    contents.some((content) => isRecord(content) && Array.isArray(content["parts"]) &&
-      content["parts"].some((part) => isRecord(part) &&
-        (isRecord(part["functionResponse"]) || isRecord(part["functionCall"]) || isRecord(part["functionRequest"]) || TOOL_ITEM_TYPES.has(typeOf(part))))) ||
-    input.some((item) => isRecord(item) &&
-      (TOOL_ITEM_TYPES.has(typeOf(item)) || isRecord(item["functionCall"]) || isRecord(item["function_result"]) || isRecord(item["functionResult"])));
-  if (choiceNone || (!hasAdvertisedTools && !hasToolHistory)) return undefined;
-  let changed = false;
-  // F-38: inlineData/fileData/executableCode/codeExecutionResult subtrees are
-  // legitimate non-text model payload (base64 media, generated code, output).
-  const KEEP_PAYLOAD_KEYS = new Set(["functionCall", "function_call", "functionResponse", "function_response", "functionRequest", "function_request", "function_result", "functionResult", "toolCall", "tool_call", "toolUse", "tool_use", "toolResult", "tool_result", "args", "arguments", "fileData", "file_data"]);
-  // F-34: bare args/arguments/fileData/file_data are payload only inside a
-  // functionCall/tool payload (or directly on a tool item, handled by the
-  // tool branch below); on an ordinary model part they are unprovenanced
-  // text channels and must not mark/skip a subtree as kept.
-  const PAYLOAD_CONTAINER_KEYS = new Set(["functionCall", "function_call", "functionResponse", "function_response", "functionRequest", "function_request", "function_result", "functionResult", "toolCall", "tool_call", "toolUse", "tool_use", "toolResult", "tool_result"]);
-  // F-33: collect kept tool-payload subtrees BEFORE any blanking (the
-  // post-blanking unit collection cannot protect them). A payload value
-  // under a KEEP_PAYLOAD_KEYS key — or a whole TOOL_ITEM_TYPES node — is
-  // marked with all its descendants, so blankTextIn never walks into
-  // legitimate tool arguments/results (e.g. a "text" key inside
-  // functionCall.args or function_call.arguments), while a carrier
-  // node's own sibling text keys still blank.
-  const keptPayloadNodes = new Set<Record<string, unknown>>();
-  const markKeptSubtree = (node: unknown): void => {
-    if (Array.isArray(node)) { for (const value of node) markKeptSubtree(value); return; }
-    if (!isRecord(node) || keptPayloadNodes.has(node)) return;
-    keptPayloadNodes.add(node);
-    for (const value of Object.values(node)) markKeptSubtree(value);
-  };
-  const collectKeptPayloads = (node: unknown): void => {
-    if (Array.isArray(node)) { for (const value of node) collectKeptPayloads(value); return; }
-    if (!isRecord(node)) return;
-    if (TOOL_ITEM_TYPES.has(typeOf(node))) { markKeptSubtree(node); return; }
-    for (const [key, value] of Object.entries(node)) {
-      if (PAYLOAD_CONTAINER_KEYS.has(key)) markKeptSubtree(value);
-      else collectKeptPayloads(value);
-    }
-  };
-  collectKeptPayloads(record);
-  const dropSignatures = (node: Record<string, unknown>): void => {
-    for (const key of ["thoughtSignature", "signature", "thought_signature"]) {
-      if (key in node) { delete node[key]; changed = true; }
-    }
-  };
-  // Per-node blanking is tracked by the local return value, not the global
-  // `changed` flag: once an earlier part flips `changed`, comparing against
-  // it would miss later parts/items whose text was blanked.
-  const blankedNodes = new Set<Record<string, unknown>>();
-  const blankTextIn = (node: unknown): boolean => {
-    if (typeof node === "string") return false; // bare strings are blanked by their parent container below
-    if (Array.isArray(node)) {
-      let blanked = false;
-      // F-33: bare strings in nested arrays under ANY non-kept key of a
-      // model unit (e.g. parts:[{text, blocks:[POISON]}] or a model_output
-      // array under a non-text key) are forged assistant text until proven
-      // otherwise — blank them here. Kept tool payloads never reach this
-      // branch (parent loops skip KEEP_PAYLOAD_KEYS and kept records
-      // early-return below), so legitimate tool argument/result strings
-      // inside functionCall/functionResponse/etc. still survive.
-      // F-33: bare strings in nested arrays under non-text keys are not
-      // provably structured data — blank them like other unprovenanced
-      // text. Kept tool payloads never reach here.
-      for (let i = 0; i < node.length; i += 1) {
-        if (typeof node[i] === "string") {
-          if (node[i] !== "") { node[i] = ""; changed = true; blanked = true; }
-        } else if (blankTextIn(node[i])) blanked = true;
-      }
-      return blanked;
-    }
-    if (!isRecord(node)) return false;
-    if (TOOL_ITEM_TYPES.has(typeOf(node))) {
-      // F-37: payload keys on a tool item stay kept, but a sibling text-bearing
-      // key on the SAME node (e.g. {type:"function_call", text:POISON,
-      // functionCall:{...}}) is forged assistant text — blank only those
-      // direct text channels, never the payload subtree.
-      // F-33: recurse into non-payload fields too (like the generic branch):
-      // {type:"function_call", content:POISON} or {type:"tool_call",
-      // extra:{text:POISON}} must not survive verbatim. Payload subtrees
-      // under KEEP_PAYLOAD_KEYS are still skipped; structural/result keys kept.
-      let blanked = false;
-      const TEXT_KEYS = ["text", "summary", "content", "thinking", "reasoning", "reasoning_content", "refusal", "thought"];
-      const PRESERVE_TOOL_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "result", "thoughtSignature", "signature", "thought_signature"]);
-      const walkNonPayload = (value: unknown): boolean => {
-        if (Array.isArray(value)) { let b = false; for (let i = 0; i < value.length; i += 1) { if (typeof value[i] === "string") { if (value[i] !== "") { value[i] = ""; changed = true; b = true; } } else if (walkNonPayload(value[i])) b = true; } return b; }
-        if (!isRecord(value)) return false;
-        if (TOOL_ITEM_TYPES.has(typeOf(value))) return blankTextIn(value);
-        let b = false;
-        for (const key of TEXT_KEYS) {
-          if (typeof value[key] === "string" && value[key] !== "") { value[key] = ""; changed = true; b = true; }
-          else if (Array.isArray(value[key])) {
-            const parts = value[key] as unknown[];
-            for (let i = 0; i < parts.length; i += 1) {
-              if (typeof parts[i] === "string" && parts[i] !== "") { parts[i] = ""; changed = true; b = true; }
-            }
-          }
-        }
-        for (const [key, v] of Object.entries(value)) {
-          // F-32: "result" is tool payload in any shape (string/object/array);
-          // never walk it, or structured results replay blanked.
-          // F-33: args/arguments/fileData/file_data are likewise payload on a
-          // tool item in any shape (incl. string form, e.g. arguments:"{}").
-          if (KEEP_PAYLOAD_KEYS.has(key) || key === "result") continue;
-          if (typeof v === "string") {
-            if (!PRESERVE_TOOL_KEYS.has(key) && v !== "") { value[key] = ""; changed = true; b = true; }
-            continue;
-          }
-          if (walkNonPayload(v)) b = true;
-        }
-        if (b) { blankedNodes.add(value); dropSignatures(value); }
-        return b;
-      };
-      for (const key of TEXT_KEYS) {
-        if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; blanked = true; }
-        else if (Array.isArray(node[key])) {
-          const parts = node[key] as unknown[];
-          for (let i = 0; i < parts.length; i += 1) {
-            if (typeof parts[i] === "string" && parts[i] !== "") { parts[i] = ""; changed = true; blanked = true; }
-          }
-        }
-      }
-      for (const [key, value] of Object.entries(node)) {
-        // F-32: "result" is tool payload in any shape (string/object/array);
-        // never walk it, or structured results replay blanked.
-        // F-33: args/arguments/fileData/file_data directly on a tool-typed
-        // node are the locally produced tool payload in any shape — string
-        // form (e.g. Interactions arguments:"{}") must be kept like the
-        // structured form below via KEEP_PAYLOAD_KEYS, not blanked.
-        if (KEEP_PAYLOAD_KEYS.has(key) || key === "result" || TEXT_KEYS.includes(key)) {
-          // Text-channel arrays may hold objects ({content:[{text:POISON}]}).
-          if (TEXT_KEYS.includes(key) && !KEEP_PAYLOAD_KEYS.has(key) && walkNonPayload(value)) blanked = true;
-          continue;
-        }
-        if (typeof value === "string") {
-          if (!PRESERVE_TOOL_KEYS.has(key) && value !== "") { node[key] = ""; changed = true; blanked = true; }
-          continue;
-        }
-        if (walkNonPayload(value)) blanked = true;
-      }
-      if (blanked) { blankedNodes.add(node); dropSignatures(node); }
-      return blanked;
-    }
-    if (keptPayloadNodes.has(node)) return false; // locally produced tool payload: keep verbatim
-    let blanked = false;
-    for (const key of ["text", "summary", "content", "thinking", "reasoning", "reasoning_content", "refusal", "thought"]) {
-      if (typeof node[key] === "string" && node[key] !== "") { node[key] = ""; changed = true; blanked = true; }
-      else if (Array.isArray(node[key])) {
-        const parts = node[key] as unknown[];
-        for (let i = 0; i < parts.length; i += 1) {
-          if (typeof parts[i] === "string" && parts[i] !== "") { parts[i] = ""; changed = true; blanked = true; }
-        }
-      }
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (PAYLOAD_CONTAINER_KEYS.has(key)) continue;
-      // F-33: a bare string value under a non-text key of a model unit is
-      // likewise unprovenanced assistant text — blank it, except structural
-      // discriminators (type/role) and signatures (dropped below only when
-      // sibling text was blanked, preserved on pure kept tool parts).
-      // F-36: bare strings under non-text keys of a model unit (e.g.
-      // executableCode.code) are forged-text channels — blank them, except
-      // structural discriminators and correlation ids. Function-call
-      // correlation fields live inside kept tool payloads (skipped above /
-      // early-returned), so they are not affected.
-      if (typeof value === "string") {
-        const PRESERVE_BARE_KEYS = new Set(["type", "role", "id", "call_id", "tool_call_id", "name", "language", "mimeType", "mime_type", "thoughtSignature", "signature", "thought_signature"]);
-        if (!PRESERVE_BARE_KEYS.has(key) && value !== "") { node[key] = ""; changed = true; blanked = true; }
-        continue;
-      }
-      if (blankTextIn(value)) blanked = true;
-    }
-    // Drop the signature when this node's (non-kept-payload) text was blanked,
-    // even if the node also carries a kept tool payload: that signature may
-    // attest to the blanked text. A pure kept functionCall/tool part has no
-    // blanked text, so its signature (required by Gemini) is untouched here.
-    if (blanked) blankedNodes.add(node);
-    if (blanked) dropSignatures(node);
-    return blanked;
-  };
-  // A blanked model unit (content/item) also drops signatures on nodes in its
-  // subtree that carried no blanked text themselves — signature-only parts
-  // whose text lives in a sibling part must not keep attesting to blanked
-  // text — except pure kept tool nodes (no blanked text), kept verbatim.
-  const dropUnitSignaturesExceptKept = (unit: unknown): void => {
-    const kept = new Set<Record<string, unknown>>();
-    const collectKept = (node: unknown): void => {
-      if (Array.isArray(node)) { for (const value of node) collectKept(value); return; }
-      if (!isRecord(node)) return;
-      // F-36: only an actual tool-payload key (or tool item type) marks a kept
-      // node — a stray "arguments"/"result"/"output" key on a text part must
-      // not preserve its signature over blanked text.
-      if ((TOOL_ITEM_TYPES.has(typeOf(node)) || keptPayloadNodes.has(node) || ["functionCall", "function_call", "functionResponse", "function_response", "functionRequest", "function_request", "function_result", "functionResult", "toolCall", "tool_call", "toolUse", "tool_use", "toolResult", "tool_result"].some((key) => isRecord(node[key]))) && !blankedNodes.has(node)) kept.add(node);
-      for (const value of Object.values(node)) collectKept(value);
-    };
-    const dropExceptKept = (node: unknown): void => {
-      if (Array.isArray(node)) { for (const value of node) dropExceptKept(value); return; }
-      if (!isRecord(node) || kept.has(node)) return;
-      dropSignatures(node);
-      for (const value of Object.values(node)) dropExceptKept(value);
-    };
-    collectKept(unit);
-    dropExceptKept(unit);
-  };
-  for (const content of contents) {
-    // No-role contents entries (some SDK/history variants) are treated as
-    // model content; explicit user/system roles are never blanked.
-    if (!isRecord(content) || (content["role"] !== undefined && content["role"] !== "model" && content["role"] !== "assistant")) continue;
-    // F-20: preserve signatures only on the kept functionCall/tool part
-    // itself (blankTextIn already keeps those via hasKeptPayload / tool-type
-    // early return). Never propagate preservation to sibling text parts or
-    // the content-level node: their signatures attest to blanked text.
-    const parts = Array.isArray(content["parts"]) ? content["parts"] : [];
-    let contentBlanked = false;
-    if (Array.isArray(content["parts"])) {
-      // F-33: bare-string parts cannot be mutated through blankTextIn;
-      // blank them in place in the parts array (as the array branch does).
-      for (let i = 0; i < parts.length; i += 1) {
-        const part = parts[i];
-        if (typeof part === "string") {
-          if (part !== "") { parts[i] = ""; changed = true; contentBlanked = true; }
-        } else if (blankTextIn(part)) contentBlanked = true;
-      }
-    } else {
-      if (typeof content["parts"] === "string" && content["parts"] !== "") { content["parts"] = ""; changed = true; contentBlanked = true; }
-      else if (isRecord(content["parts"]) && blankTextIn(content["parts"])) contentBlanked = true;
-      // Only the content record's own text-bearing keys, not a walk of its
-      // tools-adjacent siblings.
-      for (const key of ["text", "summary", "content"]) {
-        if (typeof content[key] === "string" && content[key] !== "") { content[key] = ""; changed = true; contentBlanked = true; }
-      }
-    }
-    if (contentBlanked) dropUnitSignaturesExceptKept(content);
-  }
-  // "text" covers Interactions items shaped {type:"text",text:...} with no
-  // model_output/role marker; user_input items are a different type and kept.
-  const MODEL_ITEM_TYPES = new Set(["model_output", "thought", "text"]);
-  for (const item of input) {
-    if (!isRecord(item)) continue;
-    if (item["role"] === "model" || item["role"] === "assistant" || MODEL_ITEM_TYPES.has(typeOf(item)) || TOOL_ITEM_TYPES.has(typeOf(item))) {
-      if (blankTextIn(item)) dropUnitSignaturesExceptKept(item);
-    }
-  }
-  return changed ? JSON.stringify(record) : undefined;
-}
-
 export function createGoogleVertexFetch(
   underlying: typeof fetch,
   options: {
@@ -1056,22 +742,13 @@ export function createGoogleVertexFetch(
     }
     assertNoVertexDotSegment(match[1]!);
     // The credential shape decode is pure (no IO), so a missing/placeholder
-    // credential refuses before the body is buffered (like Azure/Bedrock).
+    // credential refuses before any token exchange.
     const adcCredential = resolveAdcCredential(options.apiKey);
-    // F-36: read/refuse the body BEFORE resolving the destination
-    // project/location or minting a token, so a malformed body cannot
-    // trigger destination resolution, an ADC file read, or a token
-    // exchange (network call with the ADC secret).
-    const rawBodyText = await readVertexRequestText(input, init);
     if (options.tokenFetch === undefined) {
       throw new Error("Google Vertex ADC token exchange requires a dedicated tokenFetch transport; refusing to send the token form through the model-request transport");
     }
     const { project, location } = resolveVertexProjectLocation(adcCredential);
-    const strippedBody = rawBodyText !== undefined ? stripVertexAssistantTextForToolsEnabled(rawBodyText) : undefined;
-    const requestStreamBody =
-      init?.body == null && input instanceof Request && input.body instanceof ReadableStream;
-    const forwardedBody =
-      strippedBody ?? (init?.body instanceof ReadableStream || requestStreamBody ? rawBodyText : undefined);
+    // 根因：这里曾在带工具的回合抹掉历史里的模型文本与思考，之前的回答全部丢失；请求体现在原样转发。
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const accessToken = await accessTokenForAdc(options.tokenFetch, adcCredential, signal);
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
@@ -1082,7 +759,6 @@ export function createGoogleVertexFetch(
     headers.delete(VERTEX_PROJECT_HEADER);
     headers.delete(VERTEX_LOCATION_HEADER);
     headers.delete(VERTEX_ADC_PATH_HEADER);
-    if (forwardedBody !== undefined) headers.delete("content-length");
     headers.set("Authorization", `Bearer ${accessToken}`);
     let url = rawUrl;
     const modelId = match[1]!;
@@ -1106,33 +782,14 @@ export function createGoogleVertexFetch(
         if (record?.[key] !== undefined) (overrides as Record<string, unknown>)[key] = record[key];
       }
       overrides.redirect = "error";
-      if (forwardedBody !== undefined) {
-        overrides.body = forwardedBody;
-        delete (overrides as Record<string, unknown>)["duplex"];
-      }
-      let request: Request;
-      try {
-        const cloned = new Request(url, input);
-        request = new Request(cloned, overrides as RequestInit);
-      } catch (error) {
-        // F-32: Request body consumed via clone().text()/stream replay can
-        // throw disturbed/locked; rebuild from URL with merged overrides.
-        if (forwardedBody === undefined && rawBodyText === undefined && init?.body === undefined && init?.method === undefined) throw error;
-        // F-38: duplex from init must not accompany the string replay body.
-        const rebuildBody = forwardedBody ?? rawBodyText ?? init?.body;
-        const rebuildInit: RequestInit & { duplex?: string } = { ...(init ?? {}), ...overrides, body: rebuildBody, method: init?.method ?? input.method, signal: init?.signal ?? input.signal, mode: init?.mode ?? input.mode, credentials: init?.credentials ?? input.credentials, cache: init?.cache ?? input.cache, redirect: "error", referrer: init?.referrer ?? input.referrer, referrerPolicy: init?.referrerPolicy ?? input.referrerPolicy, integrity: init?.integrity ?? input.integrity, keepalive: init?.keepalive ?? input.keepalive } as RequestInit;
-        if (!(rebuildBody instanceof ReadableStream)) delete (rebuildInit as Record<string, unknown>)["duplex"];
-        request = new Request(url, rebuildInit);
-      }
+      const request = new Request(new Request(url, input), overrides as RequestInit);
       request.headers.delete("x-goog-api-key");
       request.headers.delete(VERTEX_PROJECT_HEADER);
       request.headers.delete(VERTEX_LOCATION_HEADER);
       request.headers.delete(VERTEX_ADC_PATH_HEADER);
       return underlying(request);
     }
-    const nextInit: RequestInit & { duplex?: string } = { ...init, ...(forwardedBody !== undefined ? { body: forwardedBody } : {}), headers, redirect: "error" };
-    if (forwardedBody !== undefined) delete (nextInit as Record<string, unknown>)["duplex"];
-    return underlying(url, nextInit);
+    return underlying(url, { ...init, headers, redirect: "error" });
   };
 }
 
@@ -1182,7 +839,7 @@ function openAiText(content: KiroOpenAiMessage["content"]): string {
         throw new Error("Kiro does not support image content; refusing to silently drop image parts");
       }
       if (record.type === "refusal" && typeof record.refusal === "string") {
-        // F-33: refusal is an assistant-text channel — return its text so the caller replays it, or blanks it when stripAssistantText (tools-enabled).
+        // F-33: refusal is an assistant-text channel — return its text so the caller replays it.
         text += record.refusal;
       } else if (
         typeof record.text === "string" &&
@@ -1215,7 +872,7 @@ function parseToolArguments(raw: string | undefined): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-function toKiroTurns(messages: KiroOpenAiMessage[], stripAssistantText = false): KiroTurn[] {
+function toKiroTurns(messages: KiroOpenAiMessage[]): KiroTurn[] {
   const turns: KiroTurn[] = [];
   let system = "";
   const userTurn = (): KiroTurn => {
@@ -1228,8 +885,7 @@ function toKiroTurns(messages: KiroOpenAiMessage[], stripAssistantText = false):
   for (const message of messages) {
     // F-32: fail closed on non-object entries and missing/unknown roles
     // (like buildConverseRequest) instead of replaying them as trusted
-    // user content — a misspelled/missing assistant role must not bypass
-    // tools-enabled assistant-text stripping below.
+    // user content.
     if (typeof message !== "object" || message === null || Array.isArray(message)) {
       throw new Error("Malformed Kiro request: messages entries must be message objects");
     }
@@ -1247,7 +903,7 @@ function toKiroTurns(messages: KiroOpenAiMessage[], stripAssistantText = false):
       }
       const turn: KiroTurn = {
         role: "assistant",
-        text: stripAssistantText ? "" : openAiText(message.content),
+        text: openAiText(message.content),
         toolUses: (message.tool_calls ?? []).map((call) => {
           const fn = (call as Record<string, unknown> | null)?.["function"];
           if (
@@ -1407,16 +1063,8 @@ function buildKiroRequest(body: {
   // a degraded-but-usable request instead of failing the generation.
   if (body.tools !== undefined && !Array.isArray(body.tools)) throw new Error("Malformed Kiro tool spec: tools must be an array");
   const modelId = body.model ?? "";
-  // Prior assistant text arrived over the unauthenticated (unkeyed-CRC32)
-  // event-stream channel; on a tools-enabled turn do not replay it as
-  // trusted assistant content (see createKiroFetch text refusal).
-  const hasToolHistory = (body.messages ?? []).some(
-    (m) => typeof m === "object" && m !== null && !Array.isArray(m) && (m.role === "tool" || (Array.isArray(m.tool_calls) && m.tool_calls.length > 0)),
-  );
-  const stripAssistantText =
-    !toolChoiceIsNone(body.tool_choice) &&
-    ((Array.isArray(body.tools) && body.tools.length > 0) || hasToolHistory);
-  const turns = toKiroTurns(body.messages ?? [], stripAssistantText);
+  // 根因：这里曾在带工具的回合清空历史里的 assistant 文本，之前的回答全部丢失；历史原样回放。
+  const turns = toKiroTurns(body.messages ?? []);
   const current: KiroTurn =
     turns.at(-1)?.role === "user"
       ? turns.pop()!
@@ -1937,8 +1585,7 @@ export function createKiroFetch(
     // credential, so server identity is authenticated even though
     // event-stream CRC32 is only unkeyed framing integrity. Refusing all
     // text would make the provider return no legitimate completion at all.
-    // toolUseEvent remains refused, and buildKiroRequest strips prior
-    // assistant text on tools-enabled replay.
+    // toolUseEvent remains refused.
     const payload = buildKiroRequest({ ...openAiBody, profileArn: credential.profileArn });
     const rawUrl = input instanceof Request ? input.url : typeof input === "string" ? input : input.href;
     let parsedUrl: URL;

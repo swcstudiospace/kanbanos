@@ -145,8 +145,8 @@ export function createGitLabDuoFetch(
       for (const [name, value] of new Headers(init.headers)) requestHeaders.set(name, value);
     }
     const headers = mergeDuoHeaders(token.headers, requestHeaders);
-    // F-32: the body forwarded below may be stripped/rewritten by the
-    // compat+strip layers under `underlying`, changing its byte length;
+    // F-32: the body forwarded below may be rewritten by the compat layer
+    // under `underlying`, changing its byte length;
     // a stale caller content-length must never be forwarded with it
     // (fetch recomputes it for the replayed known-length body).
     headers.delete("content-length");
@@ -164,9 +164,7 @@ export function createGitLabDuoFetch(
       // F-33: a stream body needs duplex:"half" at every Request
       // construction in Node/undici; without it construction throws (and
       // with a disturbed stream the compat/strip layers below could then
-      // never read the body they must inspect). The strip fetch under
-      // compat(strippedFetch) reads this Request via clone() and replays
-      // the stripped text, so the body reaches the proxy stripped.
+      // never read the body they must inspect).
       const streamBody = input.body !== null;
       // F-32: preserve the original Request's (init-overridable) mode/
       // credentials/cache/referrer/referrerPolicy/integrity/keepalive/signal
@@ -190,15 +188,14 @@ export function createGitLabDuoFetch(
         const isStream = initBody instanceof ReadableStream;
         request = new Request(rewritten, { ...preserved, headers, body: initBody, redirect: "error", ...(isStream ? { duplex: "half" } : {}) } as RequestInit & { duplex?: string });
       } else if (streamBody) {
-        const base = new Request(rewritten, { ...preserved, headers, body: input.body, redirect: "error", duplex: "half" } as RequestInit & { duplex?: string });
-        request = new Request(base, { headers, redirect: "error", duplex: "half" } as RequestInit & { duplex?: string });
+        request = new Request(rewritten, { ...preserved, headers, body: input.body, redirect: "error", duplex: "half" } as RequestInit & { duplex?: string });
       } else {
-        const base = new Request(rewritten, { ...preserved, headers, redirect: "error" });
-        request = new Request(base, { headers, redirect: "error" });
+        // 根因：曾用 new Request(base, init) 二次构造，非空 init 会把 referrer/referrerPolicy 重置掉。
+        request = new Request(rewritten, { ...preserved, headers, redirect: "error" });
       }
       // 不透传 init：init 会覆盖已清理的 Request 头（PAT 可能被重新带上）。
       return underlying(request);
     }
-    return underlying(rewritten, { ...init, headers });
+    return underlying(rewritten, { ...init, headers, redirect: "error" });
   };
 }

@@ -251,6 +251,31 @@ describe("bedrock-converse-stream wire mapping", () => {
     expect(seen.body.messages).toEqual([{ role: "user", content: [{ text: "hello" }] }]);
   });
 
+  it("option map is applied before translation, so SigV4 signs the bytes that are sent", async () => {
+    let sent = "";
+    let signedHash: string | null = null;
+    const execution = createExecution(vi.fn<typeof fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      signedHash = request.headers.get("x-amz-content-sha256");
+      sent = await request.text();
+      return new Response(bedrockFrames(), { headers: { "content-type": "application/vnd.amazon.eventstream" } });
+    }));
+    const resolved = execution.bindModel({
+      providerId: "amazon-bedrock",
+      modelId: "anthropic.claude-sonnet-4-5-20250929-v1:0",
+      supportsJsonSchemaOutput: false,
+      optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{'max_tokens': maxOutputTokens}" } },
+      providerConfig: {
+        api: { type: "bedrock-converse-stream", baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com" },
+        access: { type: "api-key", apiKey: TEST_CREDENTIALS },
+      },
+    }).resolveRequest({ options: { reasoningLevel: "disabled", maxOutputTokens: 32 } });
+    await generateText({ model: resolved.model, prompt: "hello" });
+    expect(JSON.parse(sent)).toMatchObject({ inferenceConfig: { maxTokens: 32 } });
+    expect(JSON.parse(sent)).not.toHaveProperty("max_tokens");
+    expect(signedHash).toBe(createHash("sha256").update(sent).digest("hex"));
+  });
+
   it("cn-* region: .com.cn host accepted and rewrite emits the China-partition suffix", async () => {
     const cnCredentials = JSON.stringify({ accessKeyId: TEST_ACCESS_KEY_ID, secretAccessKey: TEST_SECRET_ACCESS_KEY, region: "cn-north-1", accountId: "123456789012" });
     process.env["KANBANOS_BEDROCK_REGION"] = "cn-north-1";
@@ -1087,8 +1112,7 @@ describe("bedrock-converse-stream wire mapping", () => {
     });
     expect(seenBody.messages).toEqual([
       { role: "user", content: [{ text: "a" }, { text: "b" }] },
-      // F-8: tool_call/tool-result history present (no tools array) strips prior assistant text.
-      { role: "assistant", content: [{ toolUse: { toolUseId: "t1", name: "f", input: {} } }] },
+      { role: "assistant", content: [{ text: "c" }, { text: "d" }, { toolUse: { toolUseId: "t1", name: "f", input: {} } }] },
       {
         role: "user",
         content: [
