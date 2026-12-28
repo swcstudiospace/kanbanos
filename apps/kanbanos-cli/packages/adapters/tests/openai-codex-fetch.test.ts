@@ -23,7 +23,7 @@ describe("OpenAI Codex fetch wrapper", () => {
       headers: { Authorization: "Bearer token", "Content-Type": "application/json" },
       body: "{}",
     });
-    expect(seen[0]?.url).toBe("https://chatgpt.com/backend-api/responses");
+    expect(seen[0]?.url).toBe("https://chatgpt.com/backend-api/codex/responses");
     expect(seen[0]?.headers.get("chatgpt-account-id")).toBe("acct-123");
     expect(seen[0]?.headers.get("originator")).toBe("omp");
     expect(seen[0]?.headers.get("version")).toBe("0.172.0");
@@ -48,6 +48,53 @@ describe("OpenAI Codex fetch wrapper", () => {
   });
 });
 
+describe("OpenAI Codex fetch wrapper — body", () => {
+  it("moves the system prompt into instructions, forces streaming and collects it for non-stream callers", async () => {
+    let sent: Record<string, unknown> = {};
+    const events = [
+      { type: "response.output_item.done", output_index: 0, item: { type: "message", id: "msg_1" } },
+      { type: "response.completed", response: { id: "resp_1", output: [] } },
+    ];
+    const underlying = (async (_input: unknown, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }) as typeof fetch;
+    const response = await createOpenAICodexFetch(underlying, tokenWithAccount)(
+      "https://chatgpt.com/backend-api/responses",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          model: "gpt-5.3-codex",
+          input: [
+            { role: "developer", content: "You are KanbanOS." },
+            { role: "system", content: "Second prompt." },
+            { role: "user", content: [{ type: "input_text", text: "hi" }] },
+          ],
+          max_output_tokens: 100,
+          temperature: 0.2,
+        }),
+      },
+    );
+    expect(sent).toEqual({
+      model: "gpt-5.3-codex",
+      instructions: "You are KanbanOS.",
+      input: [
+        { role: "developer", content: "Second prompt." },
+        { role: "user", content: [{ type: "input_text", text: "hi" }] },
+      ],
+      stream: true,
+      store: false,
+      include: ["reasoning.encrypted_content"],
+    });
+    expect(await response.json()).toEqual({
+      id: "resp_1",
+      output: [{ type: "message", id: "msg_1" }],
+    });
+  });
+});
+
 describe("OpenAI Codex fetch wrapper — Request path", () => {
   it("injects headers onto a Request and never forwards init", async () => {
     const seen: { url: string; headers: Headers }[] = [];
@@ -66,7 +113,7 @@ describe("OpenAI Codex fetch wrapper — Request path", () => {
       body: "{}",
     });
     await fetchFn(request, { headers: { "x-custom": "from-init" } });
-    expect(seen[0]?.url).toBe("https://chatgpt.com/backend-api/responses");
+    expect(seen[0]?.url).toBe("https://chatgpt.com/backend-api/codex/responses");
     expect(seen[0]?.headers.get("chatgpt-account-id")).toBe("acct-123");
     expect(seen[0]?.headers.get("originator")).toBe("omp");
     expect(seen[0]?.headers.get("x-custom")).toBe("from-init");

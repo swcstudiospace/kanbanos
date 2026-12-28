@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   declarativeProviderLoginFlow,
@@ -11,6 +13,7 @@ import {
   createSharedCredentialSink,
   materializeLoginProvider,
   resolveProviderLoginRulesPath,
+  validateGoogleVertexCredentialEntry,
   validateProviderFields,
 } from "../src/provider-login-port.js";
 import {
@@ -38,6 +41,7 @@ const rules = providerLoginRulesFileSchema.parse({
         authorizeParams: { prompt: "select_account" },
         callback: { redirectUri: { value: "vscode://demo/cb" } },
       },
+      templateIds: ["omp-demo-oauth"],
     },
     {
       id: "demo-hook",
@@ -99,6 +103,22 @@ describe("provider login port", () => {
     expect(resolveProviderLoginRulesPath({})).toBeUndefined();
   });
 
+  it("F-33: validates google-vertex adcPath/project/location at the bootstrap boundary", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kanbanos-bootstrap-adc-"));
+    const adcPath = join(dir, "adc.json");
+    writeFileSync(adcPath, "{}", "utf8");
+    await expect(validateGoogleVertexCredentialEntry({ adcPath, project: "my-project", location: "us-central1" })).resolves.toBeUndefined();
+    for (const bad of ["adc.json", "./adc.json", "../adc.json", "sub/adc.json"]) {
+      await expect(validateGoogleVertexCredentialEntry({ adcPath: bad })).rejects.toMatchObject({ code: -32602 });
+    }
+    await expect(validateGoogleVertexCredentialEntry({ adcPath, project: "bad_project" })).rejects.toMatchObject({ code: -32602 });
+    for (const project of ["proj.", "proj-", "proj.:x", "proj:x-", "proj..x"]) {
+      await expect(validateGoogleVertexCredentialEntry({ adcPath, project })).rejects.toMatchObject({ code: -32602 });
+    }
+    await expect(validateGoogleVertexCredentialEntry({ adcPath, location: "bad/location" })).rejects.toMatchObject({ code: -32602 });
+    await expect(validateGoogleVertexCredentialEntry({ adcPath: "/nonexistent-outside/adc.json" })).rejects.toMatchObject({ code: -32602 });
+  });
+
   it("validates fields locally as complete, partial or empty", () => {
     expect(validateProviderFields({ providerId: "p", fields: {} })).toEqual({
       status: "partial",
@@ -129,6 +149,53 @@ describe("provider login port", () => {
         },
       ],
     });
+  });
+
+  it("does not offer a sign-in that would add no provider", async () => {
+    const port = createProviderLoginPort({
+      rules: {
+        ...rules,
+        providers: rules.providers.map(({ templateIds: _templateIds, ...entry }) => entry),
+      },
+      onCredential: async () => undefined,
+    });
+    const { providers } = await port.catalog();
+    expect(providers.find((entry) => entry.id === "demo-oauth")).toMatchObject({
+      supported: false,
+      reason: expect.stringContaining("no built-in template"),
+    });
+  });
+
+  it("signs in to kiro with a ksk_ key or a token plus profileArn", async () => {
+    const materialized: string[] = [];
+    const port = createProviderLoginPort({
+      rules: {
+        ...rules,
+        providers: [
+          {
+            id: "kiro",
+            name: "Kiro",
+            authKind: "custom",
+            login: { kind: "custom", hook: "kiro-login" },
+            templateIds: ["omp-kiro"],
+          },
+        ],
+      },
+      onCredential: async () => undefined,
+      materialize: async (_entry, apiKey) => {
+        materialized.push(apiKey);
+      },
+    });
+    await expect(port.catalog()).resolves.toMatchObject({
+      providers: [{ id: "kiro", supported: true, requiredFields: ["token"] }],
+    });
+    const profileArn = "arn:aws:codewhisperer:us-east-1:123456789012:profile/p";
+    for (const fields of [{ token: "ksk_abc" }, { token: "sso-tok", profileArn }]) {
+      const begin = await port.begin({ providerId: "kiro", authKind: "custom", fields });
+      await expect(port.poll({ loginId: begin.loginId })).resolves.toEqual({ status: "complete" });
+    }
+    expect(materialized[0]).toBe("ksk_abc");
+    expect(JSON.parse(materialized[1] ?? "")).toEqual({ token: "sso-tok", profileArn });
   });
 
   it("rejects unknown providers, auth-kind mismatches and hook-dependent providers", async () => {
@@ -180,9 +247,9 @@ describe("provider login port", () => {
     const configService = {
       read: async () => ({
         kanbanosBuiltinProviderTemplates: new Map([
-          ["openrouter", { templateId: "openrouter" }],
-          ["omp-gitlab-duo-messages", { templateId: "omp-gitlab-duo-messages" }],
-          ["omp-gitlab-duo-chat", { templateId: "omp-gitlab-duo-chat" }],
+          ["openrouter", { templateId: "openrouter", config: {} }],
+          ["omp-gitlab-duo-messages", { templateId: "omp-gitlab-duo-messages", config: {} }],
+          ["omp-gitlab-duo-chat", { templateId: "omp-gitlab-duo-chat", config: {} }],
         ]),
       }),
       createPersonalProvider: async (input: { templateId?: string }) => {
@@ -225,9 +292,11 @@ describe("provider login port", () => {
             "omp-snowflake-messages",
             {
               templateId: "omp-snowflake-messages",
-              api: {
-                type: "anthropic-messages",
-                baseUrl: "https://snowflake-account.invalid/api/v2/cortex",
+              config: {
+                api: {
+                  type: "anthropic-messages",
+                  baseUrl: "https://snowflake-account.invalid/api/v2/cortex",
+                },
               },
             },
           ],
@@ -296,9 +365,11 @@ describe("provider login port", () => {
             "omp-cloudflare-ai-gateway-messages",
             {
               templateId: "omp-cloudflare-ai-gateway-messages",
-              api: {
-                type: "anthropic-messages",
-                baseUrl: "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic",
+              config: {
+                api: {
+                  type: "anthropic-messages",
+                  baseUrl: "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic",
+                },
               },
             },
           ],
@@ -332,9 +403,11 @@ describe("provider login port", () => {
             "omp-bedrock-mantle",
             {
               templateId: "omp-bedrock-mantle",
-              api: {
-                type: "openai-responses",
-                baseUrl: "https://bedrock-mantle.{region}.api.aws/openai/v1",
+              config: {
+                api: {
+                  type: "openai-responses",
+                  baseUrl: "https://bedrock-mantle.{region}.api.aws/openai/v1",
+                },
               },
             },
           ],
@@ -357,6 +430,98 @@ describe("provider login port", () => {
     expect(created[0]?.initialConfig?.api?.baseUrl).toBe(
       "https://bedrock-mantle.eu-west-1.api.aws/openai/v1",
     );
+  });
+
+  it("substitutes the full tenant host for the your-resource placeholder when materializing (azure)", async () => {
+    const created: { templateId?: string; initialConfig?: { api?: { baseUrl?: string } } }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          [
+            "omp-azure",
+            {
+              templateId: "omp-azure",
+              config: {
+                api: {
+                  type: "azure-openai-responses",
+                  baseUrl: "https://your-resource.openai.azure.com/openai/v1",
+                },
+              },
+            },
+          ],
+        ]),
+      }),
+      createPersonalProvider: async (input: { templateId?: string }) => {
+        created.push(input);
+        return { providerId: "omp-azure-personal" };
+      },
+    };
+    // *.azure.cn / *.cognitiveservices.azure.* tenants: the whole placeholder host
+    // segment must be replaced, not just its first label, so the materialized
+    // hostname equals the login-pinned tenantHost the azure shim enforces.
+    for (const tenantHost of ["myres.openai.azure.cn", "myres.cognitiveservices.azure.com"]) {
+      created.length = 0;
+      await expect(
+        materializeLoginProvider(configService as never, {
+          providerId: "azure",
+          providerName: "Azure OpenAI",
+          accessToken: "az-tok",
+          templateIds: ["omp-azure"],
+          endpoint: JSON.stringify({ tenantHost }),
+        }),
+      ).resolves.toEqual(["omp-azure-personal"]);
+      expect(created[0]?.initialConfig?.api?.baseUrl).toBe(`https://${tenantHost}/openai/v1`);
+    }
+  });
+
+  it("refuses non-bare Azure tenantHost values at materialization instead of injecting path/host parts", async () => {
+    const created: { templateId?: string }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          ["omp-azure", { templateId: "omp-azure", config: { api: { type: "azure-openai-responses", baseUrl: "https://your-resource.openai.azure.com/openai/v1" } } }],
+        ]),
+      }),
+      createPersonalProvider: async (input: { templateId?: string }) => { created.push(input); return { providerId: "omp-azure-personal" }; },
+    };
+    for (const tenantHost of [
+      "myres.openai.azure.com/attacker",
+      "https://myres.openai.azure.com",
+      "myres.openai.azure.com:443",
+      "myres.openai.azure.com?x=1",
+      "myres.openai.azure.com#x",
+      "user@myres.openai.azure.com",
+      "evil.com",
+      "your-resource.openai.azure.com",
+      "a.b.openai.azure.com",
+      // '$' sequences would be expanded by String.replace substitution patterns.
+      "$&foo.openai.azure.com",
+      "$$foo.openai.azure.com",
+      "$'foo.openai.azure.com",
+    ]) {
+      await expect(materializeLoginProvider(configService as never, {
+        providerId: "azure", providerName: "Azure OpenAI", accessToken: "az-tok", templateIds: ["omp-azure"],
+        endpoint: JSON.stringify({ tenantHost }),
+      })).rejects.toThrow(/Login endpoint metadata is invalid/);
+    }
+    expect(created).toEqual([]);
+  });
+
+  it("refuses bare your-resource Azure template host at materialization instead of keeping placeholder", async () => {
+    const created: { templateId?: string }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([
+          ["omp-azure", { templateId: "omp-azure", config: { api: { type: "azure-openai-responses", baseUrl: "https://your-resource/openai/v1" } } }],
+        ]),
+      }),
+      createPersonalProvider: async (input: { templateId?: string }) => { created.push(input); return { providerId: "omp-azure-personal" }; },
+    };
+    await expect(materializeLoginProvider(configService as never, {
+      providerId: "azure", providerName: "Azure OpenAI", accessToken: "az-tok", templateIds: ["omp-azure"],
+      endpoint: JSON.stringify({ tenantHost: "myres.openai.azure.com" }),
+    })).rejects.toThrow(/Login endpoint metadata is invalid/);
+    expect(created).toEqual([]);
   });
 
   it("writes provider credentials into the shared credential store namespace", async () => {
@@ -443,22 +608,19 @@ describe("provider login template coverage (generated rules vs built-in template
     ),
   );
 
-  // 与 materializeLoginProvider 的候选顺序一致：规则模板 id、providerId、omp-<providerId>，其后前缀 omp-<providerId>-。
-  function hasMaterializeTemplate(entry: ProviderLoginRuleEntry): boolean {
-    const preferred = [...new Set([...(entry.templateIds ?? []), entry.id, `omp-${entry.id}`])];
-    if (preferred.some((id) => builtinTemplateIds.has(id))) return true;
-    const prefix = `omp-${entry.id}-`;
-    return [...builtinTemplateIds].some((id) => id.startsWith(prefix));
-  }
-
-  it("lists every supported login rule without a built-in template, and nothing else", () => {
-    const supported = generatedRules.providers.filter(
-      (entry) => declarativeProviderLoginFlow(entry).ok,
-    );
-    const withoutTemplate = supported
-      .filter((entry) => !hasMaterializeTemplate(entry))
-      .map((entry) => entry.id)
-      .sort();
-    expect(withoutTemplate).toEqual(["github-copilot", "gitlab-duo-agent", "openai-codex", "stencil"]);
+  it("offers only sign-ins whose rule templates exist in the built-in config", async () => {
+    const port = createProviderLoginPort({
+      rules: generatedRules,
+      onCredential: async () => undefined,
+    });
+    const offered = (await port.catalog()).providers.filter((entry) => entry.supported);
+    const templateless = offered
+      .filter((entry) => {
+        const rule = generatedRules.providers.find((candidate) => candidate.id === entry.id);
+        return !rule?.templateIds?.some((id) => builtinTemplateIds.has(id));
+      })
+      .map((entry) => entry.id);
+    expect(offered.length).toBeGreaterThan(0);
+    expect(templateless).toEqual([]);
   });
 });

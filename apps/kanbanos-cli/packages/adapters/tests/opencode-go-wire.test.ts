@@ -72,6 +72,7 @@ describe("Todo149 OpenCode Go 正式 SDK 请求", () => {
       },
     );
     const bound = execution.bindModel({
+      providerTrustedBaseUrl: baseUrl,
       providerId: "go",
       modelId,
       providerConfig: provider.config,
@@ -240,6 +241,7 @@ describe("Todo149 OpenCode Go 正式 SDK 请求", () => {
         },
       );
       const model = execution.bindModel({
+        providerTrustedBaseUrl: baseUrl,
         providerId: "go",
         modelId,
         providerConfig: provider.config,

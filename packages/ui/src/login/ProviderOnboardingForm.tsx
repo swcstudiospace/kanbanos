@@ -118,6 +118,7 @@ export function ProviderOnboardingForm({
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [apiKeyValue, setApiKeyValue] = useState("");
   const [baseUrlValue, setBaseUrlValue] = useState("");
+  const [localModelId, setLocalModelId] = useState("");
   const localHintId = useId();
   const localFormMotion = resolveLocalFormMotion(useReducedMotion() === true);
   const [custom, setCustom] = useState(EMPTY_CUSTOM_PROVIDER);
@@ -158,6 +159,7 @@ export function ProviderOnboardingForm({
     setBaseUrlValue("");
     // F-9: a key typed for provider A must never be sent with provider B.
     setApiKeyValue("");
+    setLocalModelId("");
   }, [selectedTemplateId]);
 
   const providerSettingsState = providerSettingsRead.state;
@@ -258,6 +260,18 @@ export function ProviderOnboardingForm({
     );
   };
 
+  /** 给刚创建的供应商添加首个模型；失败时回滚供应商。 */
+  const addFirstModel = async (providerId: string, modelId: string) => {
+    try {
+      // 没有模型的供应商不算可用，首启门槛会重新拦住用户。
+      await providerSettingsService.addPersonalModel(providerId, modelId, {}, true);
+    } catch (modelError) {
+      // 不留下半成品供应商，用户修正后重新提交即可。
+      await providerSettingsService.deletePersonalProvider(providerId);
+      throw modelError;
+    }
+  };
+
   const connectCustom = async (skipValidation: boolean) => {
     clearFeedback();
     const invalidId = findCustomProviderError(custom);
@@ -280,19 +294,7 @@ export function ProviderOnboardingForm({
           api: { type: apiFormat, baseUrl },
         },
       });
-      try {
-        // 没有模型的供应商不算可用，首启门槛会重新拦住用户。
-        await providerSettingsService.addPersonalModel(
-          created.providerId,
-          custom.modelId.trim(),
-          {},
-          true,
-        );
-      } catch (modelError) {
-        // 不留下半成品供应商，用户修正后重新提交即可。
-        await providerSettingsService.deletePersonalProvider(created.providerId);
-        throw modelError;
-      }
+      await addFirstModel(created.providerId, custom.modelId.trim());
       await finishSave(created.providerId);
     } catch (saveError) {
       failSave("custom", saveError);
@@ -310,6 +312,7 @@ export function ProviderOnboardingForm({
     const isLocal = selected.template.templateId === LOCAL_PROVIDER_TEMPLATE_ID;
     const apiKey = apiKeyValue.trim();
     const baseUrl = baseUrlValue.trim();
+    const modelId = localModelId.trim();
     clearFeedback();
     if (!isLocal && !apiKey) {
       setError(intl.formatMessage({ id: "login.apiKey.emptyError" }));
@@ -332,6 +335,10 @@ export function ProviderOnboardingForm({
       // service cannot harvest a reused key.
       if (apiKey && !isLoopbackLocalBaseUrl(normalizedBaseUrl)) {
         setError(intl.formatMessage({ id: "login.local.apiKeyLoopbackError" }));
+        return;
+      }
+      if (!modelId) {
+        setError(intl.formatMessage({ id: "login.custom.emptyModelError" }));
         return;
       }
     }
@@ -382,6 +389,8 @@ export function ProviderOnboardingForm({
             : {}),
         },
       });
+      // 修复根因：本地模板没有内置模型，以前建出的供应商被解析器丢弃，登录入口随即无说明地重新打开。
+      if (isLocal) await addFirstModel(created.providerId, modelId);
       await finishSave(created.providerId);
     } catch (saveError) {
       failSave(selected.template.templateId, saveError);
@@ -499,6 +508,23 @@ export function ProviderOnboardingForm({
             >
               {intl.formatMessage({ id: "login.local.hint" })}
             </p>
+            <label className="flex flex-col gap-1.5 text-ui-sm text-foreground-subtle">
+              {intl.formatMessage({ id: "login.local.modelIdLabel" }, { provider: selected.label })}
+              <Input
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                required
+                value={localModelId}
+                readOnly={busy}
+                onChange={(event) => {
+                  clearFeedback();
+                  setLocalModelId(event.target.value);
+                }}
+                placeholder={intl.formatMessage({ id: "login.local.modelIdPlaceholder" })}
+                data-testid="provider-onboarding-local-model-id"
+              />
+            </label>
           </>
         ) : null}
         {selected ? (
@@ -571,6 +597,7 @@ export function ProviderOnboardingForm({
               setSelectedTemplateId(null);
               setApiKeyValue("");
               setBaseUrlValue("");
+              setLocalModelId("");
               setCustom(EMPTY_CUSTOM_PROVIDER);
               clearFeedback();
             }}
@@ -625,6 +652,7 @@ export function ProviderOnboardingForm({
     setSelectedTemplateId(templateId);
     // F-9: clear any key typed for the previously selected provider.
     setApiKeyValue("");
+    setLocalModelId("");
     setBaseUrlValue(templateBaseUrl);
     clearFeedback();
   };

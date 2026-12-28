@@ -28,7 +28,7 @@ modules:
   - id: auth
     roots: [packages/auth/src, packages/auth/vitest.config.ts]
     managed: true
-    requires: []
+    requires: [shared]
     publicEntrypoints:
       - packages/auth/src/index.ts
       - packages/auth/src/contract.ts
@@ -2886,6 +2886,22 @@ exceptions:
     rule: max-file-lines
     paths: [apps/kanbanos-cli/packages/adapters/src/mcp/config-source.ts]
     reason: MCP 配置来源解析是单一 owner（文件/环境/动态配置多来源合并与优先级共享解析状态），机械拆分会切断来源优先级逻辑；803 行由本例外接管，后续新增逻辑优先放入同目录 sibling 模块。
+  - id: azure-openai-fetch-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [apps/kanbanos-cli/packages/adapters/src/model/azure-openai-fetch.ts]
+    reason: Azure OpenAI wire fetch 垫片，与同目录 model 适配器同范围，仅由 model-execution 调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (SPE-53329)。
+  - id: bedrock-converse-fetch-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts]
+    reason: Bedrock ConverseStream wire fetch 垫片（SigV4 + eventstream），与同目录 model 适配器同范围，仅由 model-execution 调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (SPE-53329)。
+  - id: vertex-kiro-fetch-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts]
+    reason: Vertex/Kiro wire fetch 垫片，与同目录 model 适配器同范围，仅由 model-execution 调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (SPE-53329)。
+  - id: wire-readers-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [apps/kanbanos-cli/packages/adapters/src/model/wire-readers.ts]
+    reason: 各 wire fetch 垫片共享的限长读取与帧校验工具，仅由同目录垫片调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (SPE-53329)。
   - id: desktop-start-five-tools-unmanaged-new-file
     rule: unmanaged-new-file
     paths: [packages/desktop/src/host/startFiveTools.ts]

@@ -98,6 +98,7 @@ async function capture(
   });
   const adapter = new AiSdkModelAdapter({ env: {}, retry: { maxAttempts: 1 } });
   const model = adapter.createModel({
+    providerTrustedBaseUrl: baseUrl,
     providerId: "fixture",
     modelId,
     modelConfig: config.config,
