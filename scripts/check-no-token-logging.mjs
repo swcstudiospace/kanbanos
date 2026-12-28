@@ -140,7 +140,7 @@ const LOG_OBJECT = /^(?:console|log|logger|\w+(?:Log|Logger))$/;
 const LOG_FUNCTION =
   /^(?:log|debug|info|warn|error|trace|onLog|writeLog|logLine|logWarn(?:ing)?|logError|logInfo|logDebug)$/;
 const SECRET_NAME =
-  /(?:(?:token|api[_-]?key|secret|secret_?access_?key|password|passwd|passphrase|bearer|authorization|authorization_?code|code_?verifier|cookies?|credentials?|private_?key)(?:_?(?:header|value|string))?|headers)$/i;
+  /(?:(?:token|api[_-]?keys?|secrets?|secret_?access_?key|passwords?|passwd|passphrase|bearer|authorization|authorization_?code|code_?verifier|cookies?|credentials?|private_?key|jwts?)(?:_?(?:header|value|string))?|headers)$/i;
 // Response headers reach logs through a diagnostic allowlist (apiJson.ts) and carry no request auth.
 const RESPONSE_HEADERS = /response_?headers$/i;
 // A bare or auth-qualified plural is a token set; `inputTokens`, `maxTokens` ... are usage counts.
@@ -149,9 +149,10 @@ const TOKEN_SET = /^(?:tokens|tokenSet)$|(?:oauth|auth|access|refresh|session|bo
 const FLAG_NAME = /^(?:has|is|needs|requires|supports|with|without|should|can)(?=[A-Z_])/;
 // Reading one of these from a secret wrapper (`apiKey.value`) yields the secret itself.
 const WRAPPED_VALUE = /^(?:value|raw|plaintext)$/;
-// Calls whose result no longer carries the secret they receive.
+// Calls whose result no longer carries the secret they receive. Summarizers are named one by one:
+// others (`summarizeScalar`) return strings unchanged.
 const SCRUBBING_CALL =
-  /^(?:Boolean|(?:redact|mask|sanitize|summarize|hash|fingerprint|digest)\w*|sha\d+\w*|(?:has|is)[A-Z]\w*)$/;
+  /^(?:Boolean|(?:redact|mask|sanitize|hash|fingerprint|digest)\w*|summarize(?:RequestVerification|OutboundModel|OfficialMcpIdentity)Headers|sha\d+\w*|(?:has|is)[A-Z]\w*)$/;
 const AUTH_SCHEME = /^(?:Bearer|Basic|Token|Bot) $/;
 const COMPARISONS = new Set([
   ts.SyntaxKind.EqualsEqualsToken,
@@ -197,7 +198,11 @@ function carriesSecret(node, handled) {
     if (SCRUBBING_CALL.test(name)) return false;
     // `headers.get("x-query-id")` reads one named header: its name says whether that is a secret.
     const [key] = node.arguments;
-    if (name === "get" && key && ts.isStringLiteralLike(key)) return isSecretName(key.text);
+    const readsHeader =
+      name === "get" &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      /headers$/i.test(nameOf(node.expression.expression));
+    if (readsHeader && key && ts.isStringLiteralLike(key)) return isSecretName(key.text);
     if (isSecretName(name) || node.arguments.some(carries)) return true;
     // `apiKey.slice(0, 8)` still leaks part of the key.
     return ts.isPropertyAccessExpression(node.expression) && carries(node.expression.expression);
@@ -305,7 +310,8 @@ export function scanSource(
     if (!interpolatesSecret(node, handled)) return;
     handled.add(node);
     const code = node.getText(source);
-    if (allowed.includes(code)) used.add(code);
+    // An audited expression stays allowed only where its value does not reach an error or a log.
+    if (allowed.includes(code) && !isReported(node)) used.add(code);
     else add(node, INTERPOLATED);
   };
   visit(source);

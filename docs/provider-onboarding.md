@@ -21,7 +21,7 @@ The sign-in screen offers browser sign-in, an API key form and **Other providers
 
 Sign-ins that are not supported yet are listed disabled with a reason.
 
-API keys and token or device sign-ins are checked against the provider before they are saved. Field-entry sign-ins (Amazon Bedrock, Google Vertex, Azure, Kiro, Snowflake) are only checked for completeness, with no request, and a local endpoint is not checked at all. A rejected or incomplete credential blocks saving. When the check cannot run or the network fails, the form offers Retry or Save anyway. Secrets go only to the credential store.
+API keys and token or device sign-ins are checked against the provider before they are saved. Field-entry sign-ins (Amazon Bedrock, Google Vertex, Azure, Kiro) are only checked for completeness, with no request, and a local endpoint is not checked at all. Snowflake fields are followed by an OAuth sign-in against the account, and nothing is saved until Snowflake issues the token. A rejected or incomplete credential blocks saving. When the check cannot run or the network fails, the form offers Retry or Save anyway. Secrets go only to the credential store.
 
 ## Skip and resume
 

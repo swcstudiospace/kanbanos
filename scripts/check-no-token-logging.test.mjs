@@ -81,7 +81,7 @@ describe("check-no-token-logging", () => {
     expect(lines(bad, { strict: false })).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     const ok = [
       "logger.info({ responseHeaders, traceId: headers.get('x-trace-id') })",
-      "logger.info(summarizeOutboundHeaders(headers), { inputTokens, maxTokens })",
+      "logger.info(summarizeOutboundModelHeaders(headers), { inputTokens, maxTokens })",
     ];
     expect(lines(ok, { strict: false })).toEqual([]);
   });
@@ -109,8 +109,29 @@ describe("check-no-token-logging", () => {
       "const d = [`${apiKey}`, `${password}`]",
       "logger.info(`${selection.token}`)",
     ];
-    expect(lines(source, { strict: false, allowed, used })).toEqual([2, 3, 4, 6, 6, 7]);
+    expect(lines(source, { strict: false, allowed, used })).toEqual([2, 3, 4, 6, 6, 7, 7]);
+    expect(
+      lines(
+        [
+          "throw new Error('getMe failed: ' + `https://x/bot${token}/send`)",
+          "throw new Error(`https://x/bot${token}/send`)",
+        ],
+        { strict: false, allowed },
+      ),
+    ).toEqual([1, 2]);
     expect([...used].sort()).toEqual([...allowed].sort());
+  });
+
+  it("flags jwt and plural names, unnamed summarizers and non-header lookups", () => {
+    const source = [
+      "logger.info(jwt)",
+      "logger.info({ currentJwt, secrets, apiKeys, passwords })",
+      "logger.info(summarizeScalar(apiKey))",
+      "logger.info(credentials.get('openai'))",
+      "logger.info(response.headers.get('x-request-id'))",
+      "logger.info(summarizeOutboundModelHeaders(headers))",
+    ];
+    expect(lines(source, { strict: false })).toEqual([1, 2, 3, 4]);
   });
 
   it("covers the credential modules outside packages/auth", () => {
