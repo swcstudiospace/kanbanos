@@ -1932,6 +1932,23 @@ const zhCN: Record<string, string> = {
   "login.providers.field.sessionToken": "会话令牌",
   "login.providers.field.adcPath": "ADC 凭据文件路径",
   "login.providers.field.tenantHost": "资源主机名",
+  "login.envPins.intro":
+    "在运行 Agent 的环境中设置以下环境变量之前，请求会一直被拦截。设置后请重启 KanbanOS。",
+  "login.envPins.exclusive": "*_BASE_URL 变量还会把使用同一 API 格式的其他内置供应商限制到该地址。",
+  "login.envPins.hint.bedrockRegion": "与登录时填写的 AWS 区域一致。",
+  "login.envPins.hint.bedrockAccountId": "与登录时填写的 12 位 AWS 账号 ID 一致。",
+  "login.envPins.hint.vertexProject": "你的 Google Cloud 项目 ID。",
+  "login.envPins.hint.vertexLocation": "Vertex AI 区域，例如 global 或 us-central1。",
+  "login.envPins.hint.azureTenantHost":
+    "与登录时填写的资源主机名一致，例如 my-resource.openai.azure.com。",
+  "login.envPins.hint.kiroRegion": "供应商端点中的区域；内置端点为 us-east-1。",
+  "login.envPins.hint.cloudflareChat":
+    "https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/compat",
+  "login.envPins.hint.cloudflareMessages":
+    "https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/anthropic",
+  "login.envPins.hint.vercel": "https://ai-gateway.vercel.sh/v1",
+  "login.providers.field.profileArn": "Profile ARN",
+  "login.providers.optionalField": "{label}（选填）",
   "login.providers.loadError": "无法加载登录类供应商。",
   "login.providers.open": "打开登录页面",
   "login.providers.userCode": "代码：{code}",

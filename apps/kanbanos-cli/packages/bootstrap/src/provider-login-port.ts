@@ -615,6 +615,12 @@ const CREDENTIAL_ENTRY_FIELDS: Readonly<Record<string, readonly string[]>> = {
   "azure": ["apiKey", "tenantHost"],
 };
 
+/** 凭据录入的可选字段；credentialEntryFlow 仅对声明它的 provider 透传。 */
+const CREDENTIAL_ENTRY_OPTIONAL_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  "amazon-bedrock": ["sessionToken"],
+  kiro: ["profileArn"],
+};
+
 function isUnderRoot(filePath: string, root: string): boolean {
   const rel = relative(root, filePath);
   return (
@@ -783,6 +789,9 @@ export function createProviderLoginPort(
                               "gatewayId",
                             ]),
                           ],
+                          ...(CREDENTIAL_ENTRY_OPTIONAL_FIELDS[entry.id] === undefined
+                            ? {}
+                            : { optionalFields: [...CREDENTIAL_ENTRY_OPTIONAL_FIELDS[entry.id]!] }),
                         }
                       : {}),
                 }
