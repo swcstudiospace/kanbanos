@@ -190,11 +190,13 @@ function isLocalBaseUrl(url: URL): boolean {
  * 向供应商发一次鉴权探测。本机端点走 provider 的 local 策略（与 runtime 一致）；代理生效且目标是
  * Built-in 模板固定的 https origin 时经代理发送；其余走公网 SSRF egress（DNS 校验并钉住）。
  * 均不跟随重定向。错误对象与响应体不外带，避免带出凭据。
+ * 代理与 CA 取配置的 network 设置（缺省回落到 env），与登录 / 刷新一致。
  */
 export async function probeProviderCredentials(
   params: KanbanOSProviderValidateParams,
   resolveTarget?: ProviderProbeTargetResolver,
   env: Readonly<Record<string, string | undefined>> = {},
+  network?: NetworkEgressEnvPolicy,
 ): Promise<KanbanOSProviderValidateResult> {
   const unsupported = { status: "invalid", reason: "unsupported" } as const;
   const custom = params.providerId === "custom";
@@ -228,7 +230,11 @@ export async function probeProviderCredentials(
     request.base.protocol === "https:" &&
     URL.canParse(resolved.baseUrl) &&
     new URL(resolved.baseUrl).origin === request.base.origin &&
-    resolveProxyUrlForRequest(request.url, { env }) !== undefined;
+    resolveProxyUrlForRequest(request.url, {
+      env,
+      httpProxy: network?.httpProxy,
+      noProxy: network?.noProxy,
+    }) !== undefined;
 
   const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
   let status: number;
@@ -246,7 +252,13 @@ export async function probeProviderCredentials(
       status = response.status;
       await response.body?.cancel();
     } else {
-      const response = await createNodeHttpClientAdapter({ env: { ...env } }).request({
+      // 根因：此前只把 env 交给探测，配置文件里的代理 / CA 不生效，能登录的用户校验 key 却直连失败。
+      const response = await createNodeHttpClientAdapter({
+        env: { ...env },
+        proxyUrl: network?.httpProxy,
+        noProxy: network?.noProxy,
+        caCertFile: network?.caCertFile,
+      }).request({
         url: request.url,
         method: "GET",
         headers: request.headers,
@@ -894,7 +906,7 @@ export function createProviderLoginPort(
       ) {
         return validateProviderFields(params);
       }
-      return probeProviderCredentials(params, options.probeTarget, options.env);
+      return probeProviderCredentials(params, options.probeTarget, options.env, options.network);
     },
   };
 }

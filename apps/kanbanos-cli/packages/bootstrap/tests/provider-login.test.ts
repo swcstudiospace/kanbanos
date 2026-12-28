@@ -838,3 +838,33 @@ describe("generated rule redirect URIs", () => {
     expect(redirect.pathname).toBe("/callback");
   });
 });
+
+describe("provider validate network settings", () => {
+  it("probes a template origin through the configured network proxy", async () => {
+    const connects: string[] = [];
+    const proxy = createServer();
+    proxy.on("connect", (request, socket) => {
+      connects.push(request.url ?? "");
+      socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const port = createProviderLoginPort({
+        rules,
+        onCredential: async () => {},
+        env: {},
+        network: { httpProxy: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}` },
+        probeTarget: async () => ({
+          apiFormat: "openai-chat-completions",
+          baseUrl: "https://probe.test/v1",
+        }),
+      });
+      await expect(
+        port.validate({ providerId: "catalog-only", fields: { apiKey: "sk-1" } }),
+      ).resolves.toEqual({ status: "invalid", reason: "network" });
+      expect(connects).toEqual(["probe.test:443"]);
+    } finally {
+      proxy.close();
+    }
+  });
+});

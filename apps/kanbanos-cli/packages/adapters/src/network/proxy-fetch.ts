@@ -3,11 +3,18 @@ import https from "node:https";
 import { getIpAddressVersion, getPublicEgressIpBlockReason } from "@kanbanos/contracts";
 import { ProxyAgent } from "proxy-agent";
 import {
+  Agent as UndiciAgent,
+  ProxyAgent as UndiciProxyAgent,
+  WebSocket as UndiciWebSocket,
+  type Dispatcher,
+} from "undici";
+import {
   loadTlsCaBundle,
   resolveProxyUrlForRequest,
   resolveTlsCaCertFile,
 } from "./http-config.js";
 import { readIncomingResponse, toWebResponse } from "./incoming-response.js";
+import type { NetworkEgressEnvPolicy } from "./subprocess-env.js";
 
 export type NetworkFetch = typeof globalThis.fetch;
 
@@ -96,6 +103,40 @@ export function createNetworkProxyFetch(options: NetworkProxyFetchOptions): Netw
       pinnedAddress,
       proxyUrl,
     });
+  };
+}
+
+/**
+ * 按代理 / CA 设置建连的 WebSocket 构造器，与 createNetworkProxyFetch 同一套规则。
+ * 根因：运行时全局 WebSocket 不认配置的代理与自定义 CA。
+ * 代理只支持 undici ProxyAgent 认得的协议；不支持的代理让构造抛错，不退回直连。
+ */
+export function createNetworkWebSocketCtor(options: {
+  env?: Record<string, string | undefined>;
+  network?: NetworkEgressEnvPolicy;
+}): new (url: string) => UndiciWebSocket {
+  const policy = {
+    env: options.env ?? process.env,
+    httpProxy: options.network?.httpProxy,
+    noProxy: options.network?.noProxy,
+    caCertFile: options.network?.caCertFile,
+  };
+  const dispatcherFor = (url: URL): Dispatcher | undefined => {
+    // 代理规则按 http(s) 解析，ws/wss 先换成对应协议。
+    const httpUrl = new URL(url.href.replace(/^ws/i, "http"));
+    const proxyUrl = isLoopbackHost(url.hostname)
+      ? undefined
+      : resolveProxyUrlForRequest(httpUrl, policy);
+    const ca = loadTlsCaBundle(policy);
+    if (proxyUrl) {
+      return new UndiciProxyAgent({ uri: proxyUrl, requestTls: { ca }, proxyTls: { ca } });
+    }
+    return ca ? new UndiciAgent({ connect: { ca } }) : undefined;
+  };
+  return class NetworkWebSocket extends UndiciWebSocket {
+    constructor(url: string) {
+      super(url, { dispatcher: dispatcherFor(new URL(url)) });
+    }
   };
 }
 

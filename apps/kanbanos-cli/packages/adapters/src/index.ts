@@ -21,3 +21,4 @@ export * from "./workflow/index.js";
 export * from "./tools/index.js";
 // 官方命令端点转发 kanbanos-server 时复用 MCP 的网络配置（代理、CA）。
 export { createMcpTransportFetch, type NetworkEgressEnvPolicy } from "./mcp/network.js";
+export { createNetworkWebSocketCtor } from "./network/proxy-fetch.js";
