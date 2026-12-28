@@ -450,6 +450,10 @@ export interface ToolEntry extends ToolContractDeclaration {
   }) => Promise<{ status: "ready"; entry: ToolEntry } | { status: "unavailable"; message: string }>;
   executionMode?: ToolExecutionMode;
   providerNative?: ProviderNativeToolSpec;
+  /** Host-opt-in message returned by the host-tool wrapper after this tool is
+   * removed from the eligible set (e.g. toggle-off), preserving the handler's
+   * own unavailable distinction instead of the generic wrapper message. */
+  unavailableMessage?: () => string;
   handler: ToolHandler;
   /**
    * 调用在 handler 返回之前超时或取消时，追加给模型的对账说明（规格 0.15）；返回 undefined 不追加。

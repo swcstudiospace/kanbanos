@@ -147,6 +147,34 @@ describe("swarm runtime", () => {
     });
   });
 
+  it("exposes the typed unavailable message for the host-tool wrapper after toggle-off (F-15)", async () => {
+    const runtime = createSwarmRuntime({ boot, logger });
+    await runtime.ready;
+    const [tool] = runtime.tools();
+    runtime.setEnabled(false);
+    expect(tool!.unavailableMessage?.()).toContain("disabled");
+    expect(tool!.unavailableMessage?.()).not.toContain("not available in this session");
+  });
+
+  it("re-reads the snapshot after rootsReady instead of latching boot-disabled (F-17)", async () => {
+    let state = "ready";
+    let resolveRoots!: () => void;
+    const rootsReady = new Promise<void>((resolve) => {
+      resolveRoots = resolve;
+    });
+    const lateBoot = {
+      rootsReady,
+      connectorsRoot: () => root,
+      snapshot: () => ({ swarm: { status: { state } } }),
+    } as unknown as SwarmRuntimeOptions["boot"];
+    const runtime = createSwarmRuntime({ boot: lateBoot, logger });
+    state = "disabled";
+    resolveRoots();
+    await runtime.ready;
+    expect(runtime.tools()).toEqual([]);
+    expect(runtime.agentProfiles()).toEqual([]);
+  });
+
   it("answers swarm tools with a typed unavailable failure", async () => {
     const runtime = createSwarmRuntime({ boot, logger });
     await runtime.ready;

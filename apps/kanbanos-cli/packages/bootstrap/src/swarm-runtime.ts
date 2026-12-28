@@ -59,10 +59,12 @@ export function createSwarmRuntime(options: SwarmRuntimeOptions): SwarmRuntime {
   };
 
   const load = async (): Promise<void> => {
-    // 同步先收敛开关（await 之前执行）：load 在途时 handler 读到的 enabled 已确定，
-    // 不把在途/根解析失败误报为 disabled；snapshot 缺席按非 disabled 计。
-    enabled ??= options.boot.snapshot()?.swarm.status.state !== "disabled";
     await options.boot.rootsReady;
+    // rootsReady 后再收敛：boot 时 snapshot 可能尚未 converged，await 前同步
+    // 锁定会把未收敛的非 disabled 永久 latch 为 enabled=true。load 在途时
+    // enabled 仍为 undefined，handler 按 load-failed 说明、不误报 disabled；
+    // 显式 setEnabled 已写入时 ??= 不覆盖。
+    enabled ??= options.boot.snapshot()?.swarm.status.state !== "disabled";
     const root = options.boot.connectorsRoot();
     if (root === undefined) return;
     const checkout = join(root, SWARM_CHECKOUT_RELATIVE_PATH);
@@ -164,6 +166,10 @@ function createSwarmToolEntry(
       riskLevel,
       needsApproval: !spec.readOnly,
     },
+    // Opt-in for the core host-tool wrapper: after toggle-off removes this
+    // entry from eligible(), a racing call gets this typed message
+    // (disabled vs load-failed) instead of the generic wrapper message.
+    unavailableMessage,
     handler: async () => ({
       result: false,
       errorCode: 1,

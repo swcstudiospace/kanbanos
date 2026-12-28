@@ -122,29 +122,55 @@ function registerHostTools(runtime: AgentRuntimeInternal, deps: AgentRuntimeDeps
     (typeof deps.hostTools === "function" ? deps.hostTools() : deps.hostTools) ?? [];
   const isEligible = (name: string) =>
     !(allowed && !allowed.includes(name)) && !disallowed?.has(name);
-  const registered = new Map<string, ToolEntry>(); // 原始 entry（非包装对象），供身份比对
+  const registered = new Map<string, { entry: ToolEntry; signature: string }>();
+  // Latest entry seen per name (kept after removal): supplies the opt-in
+  // unavailableMessage for a still-registered/racing call after toggle-off.
+  const latest = new Map<string, ToolEntry>();
+  // Fresh ToolEntry objects per hostTools() call are the natural function-form
+  // usage: compare by serialized contract (functions excluded — the wrapper
+  // re-resolves the current handler by name per call), not object identity,
+  // so registration/tool cache churn only on a real contract change.
+  const signatureOf = (entry: ToolEntry): string => {
+    try {
+      return (
+        JSON.stringify(entry, (_key, value: unknown) =>
+          typeof value === "function" ? undefined : value,
+        ) ?? entry.metadata.name
+      );
+    } catch {
+      return `${entry.metadata.name}:${entry.metadata.description}`;
+    }
+  };
   const wrap = (entry: ToolEntry): ToolEntry => ({
     ...entry,
     handler: async (input, context) => {
       const current = eligible().find(
         (candidate) => candidate.metadata.name === entry.metadata.name,
       );
-      if (current === undefined || !isEligible(entry.metadata.name)) {
+      if (current === undefined) {
+        const message =
+          latest.get(entry.metadata.name)?.unavailableMessage?.() ??
+          entry.unavailableMessage?.();
+        return {
+          result: false,
+          errorCode: 1,
+          message: message ?? `${entry.metadata.name} is not available in this session.`,
+        };
+      }
+      if (!isEligible(entry.metadata.name)) {
         return {
           result: false,
           errorCode: 1,
           message: `${entry.metadata.name} is not available in this session.`,
         };
       }
-      return (current === entry ? entry : current).handler(input as never, context);
+      return current.handler(input as never, context);
     },
   });
   runtime.syncHostTools = () => {
-    const desired = new Map(
-      eligible()
-        .filter((entry) => isEligible(entry.metadata.name))
-        .map((entry) => [entry.metadata.name, entry] as const),
-    );
+    const desiredList = eligible().filter((entry) => isEligible(entry.metadata.name));
+    for (const entry of desiredList) latest.set(entry.metadata.name, entry);
+    const desired = new Map(desiredList.map((entry) => [entry.metadata.name, entry] as const));
     let changed = false;
     for (const name of [...registered.keys()]) {
       if (!desired.has(name)) {
@@ -154,10 +180,10 @@ function registerHostTools(runtime: AgentRuntimeInternal, deps: AgentRuntimeDeps
       }
     }
     for (const [name, entry] of desired) {
-      if (registered.get(name) !== entry) {
-        const wrapped = wrap(entry);
-        runtime.registry.register(wrapped, { silentDuplicateWarning: true });
-        registered.set(name, entry);
+      const signature = signatureOf(entry);
+      if (registered.get(name)?.signature !== signature) {
+        runtime.registry.register(wrap(entry), { silentDuplicateWarning: true });
+        registered.set(name, { entry, signature });
         changed = true;
       }
     }
