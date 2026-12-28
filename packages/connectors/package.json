@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@kanbanos/shared": "workspace:*"
+    "@kanbanos/shared": "workspace:*",
+    "koffi": "2.15.6"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

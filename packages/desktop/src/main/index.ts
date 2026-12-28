@@ -87,7 +87,7 @@ import {
   resolveDefaultKanbanOSAgentCommand,
   startupStorage,
 } from "@kanbanos/services/node";
-import { createSwarmSupervision } from "@kanbanos/connectors";
+import { createSubstrateSupervision, createSwarmSupervision } from "@kanbanos/connectors";
 import {
   desktopMenuMessageIds,
   dataBaseDirRecoveryRequestSchema,
@@ -810,6 +810,14 @@ const swarmSupervision = createSwarmSupervision({
     ...process.env,
     ...patch,
   })),
+  warn: (message, error) => logger.warn(message, error),
+});
+// Substrate 会话接入与 MCP 代理同样全应用唯一一份（specs/phoenix-supervision.md §7）：
+// 凭据只留在 Main；每个会话一个独立客户端进程持有代理密钥，CLI 只拿到它的本地 socket 地址。
+const substrateEnvPatch = initialRuntimeProcessEnvPreparation?.patchPromise ?? Promise.resolve({});
+const substrateSupervision = createSubstrateSupervision({
+  env: async () => ({ ...hostProcessLocalEnv, ...process.env, ...(await substrateEnvPatch) }),
+  clientProcess: { entry: join(import.meta.dirname, "substrate-client.js") },
   warn: (message, error) => logger.warn(message, error),
 });
 const forceQuitRef = { current: false };
@@ -1633,6 +1641,9 @@ async function prepareAppQuit(reason: string, kind: AppShutdownKind = "normal"):
     swarmSupervision.dispose().catch((error: unknown) => {
       logger.warn(`[app-quit] swarm supervision dispose failed (${reason}):`, error);
     }),
+    substrateSupervision.dispose().catch((error: unknown) => {
+      logger.warn(`[app-quit] substrate supervision dispose failed (${reason}):`, error);
+    }),
     // remote session、attachment 和 transport 都由窗口 Host 持有；这里先清理
     // Main 的请求关联，再由下方每窗口唯一 Host 的 shutdown barrier 释放真实连接与 Agent。
     remoteSessionManager.disposeAllAndWaitForAppShutdown(reason),
@@ -2417,6 +2428,7 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
         {
           hostProcessLocalEnv,
           swarmSupervision,
+          substrateSupervision,
           desktopContextPromptEnabled: resolveDesktopContextPromptEnabledForHost,
           logger,
           broadcastHub,

@@ -179,11 +179,41 @@ export const kanbanosSubstrateAttachStatusSchema = z
     state: kanbanosSubstrateAttachStateSchema,
     /** 接入后 Substrate 侧的 Agent 标识。 */
     agentId: nonEmptyString.optional(),
+    /** `needs-credentials` 的下一步：补凭据、换凭据或核验服务端身份（specs/phoenix-supervision.md §5）。 */
+    subreason: z.enum(["missing", "credentials-rejected", "server-unverified"]).optional(),
     /** 暂停后不再自动应用 steering（规格：自动应用，可暂停）。 */
     steeringPaused: z.boolean(),
   })
-  .strict();
+  .strict()
+  .superRefine((status, context) => {
+    if ((status.state === "attached") !== (status.agentId !== undefined)) {
+      context.addIssue({ code: "custom", message: "agentId is present iff attached" });
+    }
+    if ((status.state === "needs-credentials") !== (status.subreason !== undefined)) {
+      context.addIssue({ code: "custom", message: "subreason is present iff needs-credentials" });
+    }
+  });
 export type KanbanOSSubstrateAttachStatus = z.infer<typeof kanbanosSubstrateAttachStatusSchema>;
+
+/** CLI → Host 通知：会话在本进程开始/结束，Host 转交 Electron Main 的接入注册表。 */
+export const kanbanosSubstrateSessionLifecycleSchema = z
+  .object({ sessionId: nonEmptyString, event: z.enum(["start", "end"]) })
+  .strict();
+
+/**
+ * Host → CLI `substrate/sessionBinding`：本会话客户端进程的本地 socket 地址；缺省 `proxy` 表示撤销。
+ * 不含任何密钥：代理密钥只由 Main 经继承管道交给客户端进程。
+ */
+export const kanbanosSubstrateSessionBindingParamsSchema = z
+  .object({
+    sessionId: nonEmptyString,
+    proxy: z.object({ url: nonEmptyString, agentId: nonEmptyString }).strict().optional(),
+  })
+  .strict();
+export type KanbanOSSubstrateSessionBindingParams = z.infer<
+  typeof kanbanosSubstrateSessionBindingParamsSchema
+>;
+export const kanbanosSubstrateSessionBindingResultSchema = z.object({}).strict();
 
 export const kanbanosSteeringRequestSchema = z
   .object({

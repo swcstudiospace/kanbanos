@@ -2,7 +2,11 @@ import { mobilePluginDiscoveryTelemetrySchema, telemetryUiModeSchema } from "./t
 import { remoteConversationTelemetryEventSchema } from "./conversation-telemetry/remoteTelemetryEvent.js";
 import { databaseStartupControlSchema, databaseStartupStateSchema } from "./database-startup.js";
 import { mcpAppInstanceSchema } from "./mcp-apps/instance.js";
-import { kanbanosSwarmHealthSchema } from "./kanbanos-protocol/toolkit.js";
+import {
+  kanbanosSubstrateAttachStatusSchema,
+  kanbanosSubstrateSessionBindingParamsSchema,
+  kanbanosSwarmHealthSchema,
+} from "./kanbanos-protocol/toolkit.js";
 import {
   DATA_BASE_DIR_FORBIDDEN_WINDOWS_INSTALL_DIR_ERROR_CODE,
   DATA_BASE_DIR_MIGRATION_CORRUPT_ERROR_CODE,
@@ -1030,6 +1034,62 @@ export const hostSwarmHealthResultMessageSchema = z
   })
   .strict();
 
+export const hostSubstrateAttachReplyMessageSchema = z
+  .object({
+    type: z.literal("substrate-attach-reply"),
+    requestId: z.string().uuid(),
+    sessions: z.array(kanbanosSubstrateAttachStatusSchema),
+    error: z.literal("unknown-session").optional(),
+    supported: z.boolean().optional(),
+  })
+  .strict();
+export type HostSubstrateAttachReply = z.infer<typeof hostSubstrateAttachReplyMessageSchema>;
+
+export const hostSubstrateSessionBindingMessageSchema = kanbanosSubstrateSessionBindingParamsSchema
+  .safeExtend({
+    type: z.literal("substrate-session-binding"),
+    clientPid: z.number().int().positive(),
+  })
+  .strict();
+
+const substrateClientPidSchema = z.number().int().positive();
+export const hostSubstrateAttachCommandResponseSchema = z
+  .object({
+    type: z.literal("substrate-attach-command"),
+    command: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("set-enabled"), enabled: z.boolean() }).strict(),
+      z
+        .object({
+          kind: z.literal("session-start"),
+          sessionId: nonEmptyStringSchema,
+          clientPid: substrateClientPidSchema,
+        })
+        .strict(),
+      z.object({ kind: z.literal("session-end"), sessionId: nonEmptyStringSchema }).strict(),
+      z.object({ kind: z.literal("client-exit"), clientPid: substrateClientPidSchema }).strict(),
+      z.object({ kind: z.literal("supported"), requestId: z.string().uuid() }).strict(),
+      z
+        .object({
+          kind: z.literal("status"),
+          requestId: z.string().uuid(),
+          sessionId: nonEmptyStringSchema.optional(),
+        })
+        .strict(),
+      z
+        .object({
+          kind: z.literal("steering-pause"),
+          requestId: z.string().uuid(),
+          sessionId: nonEmptyStringSchema,
+          paused: z.boolean(),
+        })
+        .strict(),
+    ]),
+  })
+  .strict();
+export type HostSubstrateAttachCommand = z.infer<
+  typeof hostSubstrateAttachCommandResponseSchema
+>["command"];
+
 export const hostSwarmSetEnabledResponseSchema = z
   .object({ type: z.literal("swarm-set-enabled"), enabled: z.boolean() })
   .strict();
@@ -1287,6 +1347,8 @@ export const hostIncomingMessageSchema = z.discriminatedUnion("type", [
   hostLocalMediaPreviewPathAuthorizeResultMessageSchema,
   hostCredentialCipherResultMessageSchema,
   hostSwarmHealthResultMessageSchema,
+  hostSubstrateAttachReplyMessageSchema,
+  hostSubstrateSessionBindingMessageSchema,
   hostCredentialKeyShareResultMessageSchema,
   hostUpdateDataBaseDirMessageSchema,
   hostPluginSandboxRegisterResultMessageSchema,
@@ -1962,6 +2024,7 @@ export const hostResponseMessageSchema = z.discriminatedUnion("type", [
   hostCredentialCipherRequestResponseSchema,
   hostSwarmSetEnabledResponseSchema,
   hostSwarmHealthRequestResponseSchema,
+  hostSubstrateAttachCommandResponseSchema,
   hostCredentialKeyShareRequestResponseSchema,
   hostDataBaseDirUpdateResultResponseSchema,
   hostPluginSandboxRegisterRequestResponseSchema,

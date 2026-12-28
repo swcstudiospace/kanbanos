@@ -512,7 +512,8 @@ describe("merged Substrate MCP entry (scenario 16)", () => {
     expect(explicit).toEqual({}); // F-7: direct-7410 entry is refused, never installed
     expect(mergeSubstrateMcpEntry(explicit, { type: "http", url: SUBSTRATE_DEFAULT_URL })).toEqual({});
     expect(Object.keys(explicit)).toEqual([]);
-    expect(mergeSubstrateMcpEntry({}, { type: "http", url: SUBSTRATE_DEFAULT_URL, bearerTokenEnvVar: "SUBSTRATE_TOKEN" })).toEqual({}); // F-7: bearer direct-7410 refused
+    const legacy = { type: "http" as const, url: SUBSTRATE_DEFAULT_URL, bearerTokenEnvVar: "SUBSTRATE_TOKEN" };
+    expect(mergeSubstrateMcpEntry({}, legacy)).toEqual({}); // F-7: bearer direct-7410 refused
     // A distinct non-7410 explicit entry is preserved.
     expect(mergeSubstrateMcpEntry({}, { type: "http", url: "http://127.0.0.1:9999/custom" })).toEqual({ substrate: { type: "http", url: "http://127.0.0.1:9999/custom" } });
   });

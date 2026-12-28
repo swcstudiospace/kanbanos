@@ -96,6 +96,7 @@
     "@opentelemetry/sdk-metrics": "2.6.1",
     "@opentelemetry/sdk-trace-base": "2.6.1",
     "electron-updater": "6.8.10",
+    "koffi": "2.15.6",
     "module-details-from-path": "^1.0.4",
     "node-forge": "^1.4.0",
     "node-pty": "^1.0.0",

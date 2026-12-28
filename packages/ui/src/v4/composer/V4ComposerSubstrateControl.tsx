@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { PauseIcon, RadioIcon } from "lucide-react";
-import type { KanbanOSSubstrateAttachState } from "@kanbanos/shared";
+import type { KanbanOSSubstrateAttachState, KanbanOSSubstrateAttachStatus } from "@kanbanos/shared";
 import { Button } from "@/components/ui/button.js";
 import { toast } from "@/components/ui/toast.js";
 import { useSubstrateSession } from "@/hooks/useSubstrateSession.js";
@@ -15,6 +15,16 @@ const STATE_MESSAGE_IDS: Record<KanbanOSSubstrateAttachState, string> = {
   detached: "chat.substrate.state.detached",
 };
 
+/** `needs-credentials` 的下一步按 subreason 区分（specs/phoenix-supervision.md §5）。 */
+const SUBREASON_MESSAGE_IDS: Record<
+  NonNullable<KanbanOSSubstrateAttachStatus["subreason"]>,
+  string
+> = {
+  missing: "chat.substrate.state.needsCredentials",
+  "credentials-rejected": "chat.substrate.state.credentialsRejected",
+  "server-unverified": "chat.substrate.state.serverUnverified",
+};
+
 /** 当前会话的 Substrate 接入状态；点击暂停/恢复 Live Session Steering 的自动应用。 */
 function V4ComposerSubstrateControlImpl(props: {
   sessionId: string | null;
@@ -27,7 +37,10 @@ function V4ComposerSubstrateControlImpl(props: {
 
   const state = view.status?.state ?? "detached";
   const paused = view.status?.steeringPaused ?? false;
-  const stateLabel = intl.formatMessage({ id: STATE_MESSAGE_IDS[state] });
+  const subreason = view.status?.subreason;
+  const stateLabel = intl.formatMessage({
+    id: subreason ? SUBREASON_MESSAGE_IDS[subreason] : STATE_MESSAGE_IDS[state],
+  });
   const text = paused
     ? intl.formatMessage({ id: "chat.substrate.paused" }, { state: stateLabel })
     : stateLabel;

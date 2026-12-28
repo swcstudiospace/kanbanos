@@ -96,6 +96,7 @@ import {
 } from "./plugins.js";
 import {
   getSubstrateAttachStatus,
+  bindSubstrateSession,
   getToolkitSnapshot,
   hasLiveSubstrateMcpEntry,
   hasProvablyLiveSubstrateMcpEntry,
@@ -1399,6 +1400,8 @@ export class KanbanOSProtocolAgentServer {
         return await getSubstrateAttachStatus(this.context, request.params);
       case kanbanosProtocolMethods.substrateSteeringPause:
         return await pauseSubstrateSteering(this.context, request.params);
+      case kanbanosProtocolMethods.substrateSessionBinding:
+        return await bindSubstrateSession(this.context, request.params);
       case kanbanosProtocolMethods.substrateSteering:
         return await receiveSubstrateSteering(this.context, request.params);
       case kanbanosProtocolMethods.providerLoginCatalog:

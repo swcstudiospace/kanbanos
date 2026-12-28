@@ -23,6 +23,20 @@
  */
 export const SUBSTRATE_TOKEN_ENV_VAR_NAME = "SUBSTRATE_TOKEN";
 
+/**
+ * The §7 session entry URL: `http://unix:<socket>/substrate-mcp/<proxy-id>`. Parsed as a string
+ * because WHATWG URL would read the socket path as part of the request path.
+ */
+const SUBSTRATE_PROXY_URL_RE =
+  /^http:\/\/unix:(\/[^?#]*|\\\\\.\\pipe\\[^/?#]+)(\/substrate-mcp\/[A-Za-z0-9_-]+)$/;
+
+export function parseSubstrateProxyUrl(
+  url: string,
+): { socketPath: string; requestPath: string } | undefined {
+  const match = SUBSTRATE_PROXY_URL_RE.exec(url);
+  return match === null ? undefined : { socketPath: match[1]!, requestPath: match[2]! };
+}
+
 const URL_FIELDS = ["url", "serverUrl", "endpoint", "urlPath", "href"] as const;
 
 /** F-12: nested `connection:{url/type/...}` is an alternate entry shape (the

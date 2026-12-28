@@ -2868,6 +2868,12 @@ exceptions:
     rule: unmanaged-new-file
     paths: [packages/desktop/src/host/swarmSupervisionBridge.ts]
     reason: Host 到 Main 的 Phoenix 监管请求桥，与 host 目录其他 parentPort 桥同层，仅由 host/index.ts 调用；desktop 模块整体未受管，接管它不在本次范围内。
+  - id: desktop-substrate-attach-unmanaged-new-files
+    rule: unmanaged-new-file
+    paths:
+      - packages/desktop/src/host/substrateAttachBridge.ts
+      - packages/desktop/src/main/substrateAttachCommands.ts
+    reason: Substrate 接入归 Main 后的 parentPort 请求桥与 Main 侧指令分发，与 swarmSupervisionBridge 同层；desktop 模块整体未受管，接管它不在本次范围内。
   - id: phoenix-supervisor-lifecycle-size
     rule: max-file-lines
     paths: [packages/connectors/src/phoenix-supervisor.ts]

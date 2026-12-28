@@ -429,6 +429,7 @@ import { IBroadcastService } from "./broadcast/broadcast.js";
 import { IKanbanOSTaskService } from "./session/kanbanosTaskService.js";
 import {
   IKanbanOSAgentService,
+  type KanbanOSSubstrateAttachPort,
   type KanbanOSSwarmSupervisionPort,
 } from "./kanbanos-agent/kanbanosAgent.js";
 import type { CuaOperationStateReporter } from "./kanbanos-agent/cuaOperationTurnTracker.js";
@@ -1264,6 +1265,7 @@ export function createLocalServices(options: {
   credentialCipherProvider?: CredentialCipher;
   /** Desktop Window Host 注入 Main 的 Phoenix 监管端口；其他宿主不注入。 */
   swarmSupervision?: KanbanOSSwarmSupervisionPort;
+  substrateAttach?: KanbanOSSubstrateAttachPort;
   /** 已鉴权 Desktop stdio 连接提供的私有回查频道；不作为公共 service 暴露。 */
   topicResourceRelayChannel?: (request: unknown) => IChannel;
   parentPort?: Parameters<typeof createBroadcastService>[0];
@@ -2403,6 +2405,7 @@ export function createLocalServices(options: {
   const kanbanosAgentService = createKanbanOSAgentService({
     credentialCipherProvider,
     swarmSupervision: options?.swarmSupervision,
+    substrateAttach: options?.substrateAttach,
     reportPluginTelemetryEvent: options?.reportPluginTelemetryEvent,
     runSessionOperation: (target, operation) =>
       worktreeRemovalGate.runSessionOperation(
