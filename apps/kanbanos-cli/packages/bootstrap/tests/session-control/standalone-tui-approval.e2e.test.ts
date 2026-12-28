@@ -591,7 +591,9 @@ async function writeConfig(directory: string, baseUrl: string) {
                   group: "standard-personal",
                   personalModelIds: [MODEL],
                   access: { type: "api-key", apiKey: "local-fixture-key" },
-                  api: { type: "openai-chat-completions", baseUrl },
+                  // 根因：出口加固（953929f70）起，不带路径的本地 base 只放行 /v1 等推理前缀，
+                  // SDK 拼出的 /chat/completions 被拒。与内置本地预设一致地带上 /v1。
+                  api: { type: "openai-chat-completions", baseUrl: `${baseUrl}/v1` },
                 },
               },
             ],
