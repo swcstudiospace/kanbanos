@@ -67,11 +67,11 @@ async function httpsProxyFixture(handler: http.RequestListener) {
   certificate.serialNumber = "01";
   certificate.validity.notBefore = new Date(Date.now() - 60_000);
   certificate.validity.notAfter = new Date(Date.now() + 86_400_000);
-  certificate.setSubject([{ name: "commonName", value: "localhost" }]);
+  certificate.setSubject([{ name: "commonName", value: "upstream.test" }]);
   certificate.setIssuer(certificate.subject.attributes);
   certificate.setExtensions([
     { name: "basicConstraints", cA: true },
-    { name: "subjectAltName", altNames: [{ type: 2, value: "localhost" }] },
+    { name: "subjectAltName", altNames: [{ type: 2, value: "upstream.test" }] },
   ]);
   certificate.sign(forge.pki.privateKeyFromPem(privateKey), forge.md.sha256.create());
   const cert = forge.pki.certificateToPem(certificate);
@@ -95,7 +95,8 @@ async function httpsProxyFixture(handler: http.RequestListener) {
     remote.on("error", () => socket.destroy());
   });
   return {
-    url: `https://localhost:${address.port}`,
+    // loopback 总是直连；用占位域名让请求走代理，由上面的 CONNECT 处理转到本地上游。
+    url: `https://upstream.test:${address.port}`,
     network: { httpProxy: proxy.url, caCertFile: certPath },
     async close() {
       await proxy.close();

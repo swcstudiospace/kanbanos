@@ -1,8 +1,9 @@
 import http from "node:http";
 import https from "node:https";
+import { getIpAddressVersion, getPublicEgressIpBlockReason } from "@kanbanos/contracts";
 import { ProxyAgent } from "proxy-agent";
 import {
-  loadTlsCaCertificates,
+  loadTlsCaBundle,
   resolveProxyUrlForRequest,
   resolveTlsCaCertFile,
 } from "./http-config.js";
@@ -12,6 +13,8 @@ export type NetworkFetch = typeof globalThis.fetch;
 
 interface NetworkProxyFetchOptions {
   caCertFile?: string;
+  /** 该 origin 不经代理（调用方配置的本机/私网本地供应商）；loopback 目标总是直连，无需声明。 */
+  directOrigin?: string;
   env?: Record<string, string | undefined>;
   fetch?: NetworkFetch;
   httpProxy?: string;
@@ -48,15 +51,15 @@ export function createNetworkProxyFetch(options: NetworkProxyFetchOptions): Netw
     return directFetch;
   }
 
-  let tlsCaCertificates: Buffer | undefined;
-  let tlsCaCertificatesLoaded = false;
+  let tlsCaBundle: (string | Buffer)[] | undefined;
+  let tlsCaBundleLoaded = false;
 
-  const getTlsCaCertificates = (): Buffer | undefined => {
-    if (!tlsCaCertificatesLoaded) {
-      tlsCaCertificates = loadTlsCaCertificates(options);
-      tlsCaCertificatesLoaded = true;
+  const getTlsCaBundle = (): (string | Buffer)[] | undefined => {
+    if (!tlsCaBundleLoaded) {
+      tlsCaBundle = loadTlsCaBundle(options);
+      tlsCaBundleLoaded = true;
     }
-    return tlsCaCertificates;
+    return tlsCaBundle;
   };
 
   return async (input, init) => {
@@ -65,7 +68,13 @@ export function createNetworkProxyFetch(options: NetworkProxyFetchOptions): Netw
       return directFetch(input, init);
     }
 
-    const proxyUrl = resolveProxyUrlForRequest(requestUrl, options);
+    // 根因：此前 loopback 也按代理规则解析，localhost 的钉住无法经代理兑现而整体失败，
+    // 字面量 loopback 则把提示词和密钥发给代理（代理连到的是它自己的 loopback）。
+    // 修复：loopback 与调用方声明的本地 origin 一律直连。
+    const proxyUrl =
+      requestUrl.origin === options.directOrigin || isLoopbackHost(requestUrl.hostname)
+        ? undefined
+        : resolveProxyUrlForRequest(requestUrl, options);
     const caCertFile = resolveTlsCaCertFile(options);
     // 带 DNS 钉住 dispatcher 的直连请求不能改走自建 Agent（会重新解析 DNS）；
     // 创建 dispatcher 的一方负责把自定义 CA 带进连接参数。
@@ -83,7 +92,7 @@ export function createNetworkProxyFetch(options: NetworkProxyFetchOptions): Netw
       : undefined;
     const request = await normalizeFetchRequest(input, init);
     return fetchWithAgent(request, {
-      ca: caCertFile ? getTlsCaCertificates() : undefined,
+      ca: caCertFile ? getTlsCaBundle() : undefined,
       pinnedAddress,
       proxyUrl,
     });
@@ -94,19 +103,33 @@ function hasNetworkFetchPolicy(options: NetworkProxyFetchOptions): boolean {
   return Boolean(options.caCertFile || options.env || options.httpProxy || options.noProxy);
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  return (
+    getIpAddressVersion(host) !== 0 &&
+    (getPublicEgressIpBlockReason(host)?.reason.startsWith("loopback") ?? false)
+  );
+}
+
 function resolveProxyPinnedAddress(
   dispatcher: unknown,
   url: URL,
   proxyUrl: string | undefined,
 ): string {
-  const address =
+  const addresses =
     typeof dispatcher === "object" && dispatcher !== null
-      ? pinnedDispatcherAddresses.get(dispatcher)?.[0]?.address
+      ? pinnedDispatcherAddresses.get(dispatcher)
       : undefined;
-  // http(s) 代理转发明文 http 请求时按 Host 头拼绝对 URI，由代理解析域名，无法连到钉住地址。
-  const proxyProtocol = proxyUrl ? new URL(proxyUrl).protocol : undefined;
+  // 根因：解析结果按 verbatim 顺序常以 IPv6 开头，代理没有 IPv6 出口时固定取首个会让请求全部失败。
+  // 代理路径只能给一个连接目标，优先取 IPv4。
+  const address = (addresses?.find((entry) => entry.family === 4) ?? addresses?.[0])?.address;
+  // 只有 SOCKS 代理保证连到给定地址：其余代理转发明文 http 时按 Host 头拼绝对 URI、自行解析域名；
+  // PAC（pac+*）还会拿钉住的 IP 而非域名做规则判断，并可能返回 HTTP 代理。两者都失败关闭。
+  const proxyProtocol = proxyUrl ? new URL(proxyUrl).protocol : "";
   const proxyResolvesHost =
-    url.protocol === "http:" && (proxyProtocol === "http:" || proxyProtocol === "https:");
+    proxyProtocol.startsWith("pac+") ||
+    (url.protocol === "http:" && !proxyProtocol.startsWith("socks"));
   if (!address || proxyResolvesHost) {
     throw new Error(`代理无法兑现供应商请求 DNS 钉住: ${url.protocol}//${url.host}`);
   }
@@ -154,7 +177,7 @@ async function normalizeFetchRequest(
 
 function fetchWithAgent(
   request: NormalizedFetchRequest,
-  options: { ca?: Buffer; pinnedAddress?: string; proxyUrl?: string },
+  options: { ca?: (string | Buffer)[]; pinnedAddress?: string; proxyUrl?: string },
 ): Promise<Response> {
   const transport = request.url.protocol === "https:" ? https : http;
 
@@ -257,7 +280,7 @@ function abortReason(signal: AbortSignal | undefined): Error {
 
 function createRequestAgent(
   url: URL,
-  options: { ca?: Buffer; proxyUrl?: string; signal?: AbortSignal },
+  options: { ca?: (string | Buffer)[]; proxyUrl?: string; signal?: AbortSignal },
 ): http.Agent | https.Agent | ProxyAgent {
   if (options.proxyUrl) {
     return new ProxyAgent({

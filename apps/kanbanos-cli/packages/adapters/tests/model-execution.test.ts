@@ -549,7 +549,8 @@ describe("AI SDK Provider execution", () => {
       const upstreamRequest = http.request(
         {
           headers: clientRequest.headers,
-          hostname: target.hostname,
+          // 目标是不可解析的占位域名（loopback 不走代理），由代理转到本地上游。
+          hostname: "127.0.0.1",
           method: clientRequest.method,
           path: `${target.pathname}${target.search}`,
           port: target.port,
@@ -577,7 +578,8 @@ describe("AI SDK Provider execution", () => {
         providerKind: "openai-compatible",
       });
 
-      const response = await fetch(`${upstreamBaseUrl}/v1/chat/completions?stream=true`, {
+      const targetBaseUrl = upstreamBaseUrl.replace("127.0.0.1", "provider.example");
+      const response = await fetch(`${targetBaseUrl}/v1/chat/completions?stream=true`, {
         headers: { "content-type": "application/json" },
         method: "POST",
         body: JSON.stringify({ model: "glm-5.1" }),
@@ -587,7 +589,7 @@ describe("AI SDK Provider execution", () => {
         path: "/v1/chat/completions?stream=true",
         success: true,
       });
-      expect(proxyRequests).toEqual([`${upstreamBaseUrl}/v1/chat/completions?stream=true`]);
+      expect(proxyRequests).toEqual([`${targetBaseUrl}/v1/chat/completions?stream=true`]);
     } finally {
       await closeServer(proxy);
       await closeServer(upstream);

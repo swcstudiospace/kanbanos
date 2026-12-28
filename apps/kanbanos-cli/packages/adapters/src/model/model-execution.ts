@@ -45,7 +45,7 @@ import {
   createNetworkProxyFetch,
   registerPinnedDispatcherAddresses,
 } from "../network/proxy-fetch.js";
-import { loadTlsCaCertificates } from "../network/http-config.js";
+import { loadTlsCaBundle } from "../network/http-config.js";
 import {
   createProviderEndpointRoutingFetch,
   plainInitFromRequest,
@@ -369,7 +369,7 @@ export class AiSdkModelExecution {
     // SDK 会合并 factory 默认 header；必须在这里去掉静态来源，才能保证缺失时真正省略。
     const headers = withoutContextOwnedModelHeaders(providerConfig.headers);
     const networkTransport = observeProviderFetch(
-      this.resolveProviderTransport(providerId),
+      this.resolveProviderTransport(providerId, localProviderOrigin(providerConfig.baseURL)),
       this.logger,
       providerId,
     );
@@ -388,8 +388,8 @@ export class AiSdkModelExecution {
       const dispatcher = new undici.Agent({
         connect: {
           // 自定义 CA 且无代理时仍走钉住的 dispatcher，CA 须随连接带上。
-          // 未配置 CA 时 loadTlsCaCertificates 返回 undefined（不是 []），沿用默认根证书。
-          ca: loadTlsCaCertificates({ caCertFile: this.network.caCertFile, env: this.env }),
+          // 默认根证书 + 自定义 CA；未配置时为 undefined，沿用 Node 默认信任链。
+          ca: loadTlsCaBundle({ caCertFile: this.network.caCertFile, env: this.env }),
           // F-14: ask the connector for happy-eyeballs family
           // selection over the full pinned set so an unreachable
           // first (e.g. IPv6) candidate falls back to the next
@@ -449,14 +449,6 @@ export class AiSdkModelExecution {
       providerId,
       providerConfig,
       transport: providerTransport,
-    });
-    // 请求链出口（业务错误 → 请求安全 → 路由 → 观测 → 代理 → 底层 transport）；
-    // 刻意不命名为 fetch，避免与 global fetch 混淆。
-    const requestChainFetch = createProviderBusinessErrorFetch({
-      fetch: requestTransport,
-      providerId,
-      providerKind: providerConfig.kind,
-      streamTiming,
     });
     // F-50: route every provider SDK fetch through fetchProviderUrl so the
     // target is re-validated at fetch time and redirects are never followed
@@ -803,15 +795,15 @@ export class AiSdkModelExecution {
             });
           };
       // 根因：合并 main 的出口加固后，DNS 钉住分支直接调 undici.fetch/global fetch，
-      // 整条 requestTransport 链（请求安全、业务错误、路由、观测、代理、注入 transport）
+      // 整条 requestTransport 链（请求安全、路由、观测、代理、注入 transport）
       // 被绕过。校验仍由 fetchProviderUrl 完成，实际发送一律回到这条链。
       // Request init 不经 `new Request(target, request)` 重建：展开为普通 init（流式 body 带 duplex），
       // 并把 Request 上的 dispatcher 显式带到 init，下游各层只从 init 读取钉住的 dispatcher。
       const dispatch = (target: string, targetInit: RequestInit) => {
-        if (!(targetInit instanceof Request)) return requestChainFetch(target, targetInit);
+        if (!(targetInit instanceof Request)) return requestTransport(target, targetInit);
         const dispatcher = (targetInit as Request & { dispatcher?: unknown }).dispatcher;
         const plainInit = plainInitFromRequest(targetInit);
-        return requestChainFetch(
+        return requestTransport(
           target,
           dispatcher === undefined ? plainInit : ({ ...plainInit, dispatcher } as RequestInit),
         );
@@ -835,7 +827,7 @@ export class AiSdkModelExecution {
               createPinnedDispatcher,
               // F-5: undici fetch honors `dispatcher`; global spec fetch may drop it.
               // dispatchFetch supplies a plain init carrying the pinned
-              // dispatcher (never a Request); it goes through requestChainFetch
+              // dispatcher (never a Request); it goes through requestTransport
               // (not global fetch), whose default base transport pinAwareFetch
               // sends dispatcher-bearing requests with undici.fetch from the
               // same cached module that built the Agent. An injected transport
@@ -844,15 +836,24 @@ export class AiSdkModelExecution {
             }),
       });
     };
+    // 根因：业务错误检测会读完整个 JSON body；放在 dispatch 里时处于逐跳 30s 期限内，
+    // 早回响应头、晚收完 body 的非流式请求会被中止。套在 guardedFetch 外层，期限只约束到响应头。
+    // 链路：业务错误 → 出口校验/钉住 → 请求安全 → 路由 → 观测 → 代理 → 底层 transport。
+    const businessCheckedFetch = createProviderBusinessErrorFetch({
+      fetch: guardedFetch,
+      providerId,
+      providerKind: providerConfig.kind,
+      streamTiming,
+    });
     const optionFetch =
       optionMaps && optionValues
         ? createModelOptionMapFetch({
             capture: rawRequestBodyCapture,
-            fetch: guardedFetch,
+            fetch: businessCheckedFetch,
             maps: optionMaps,
             values: optionValues,
           })
-        : guardedFetch;
+        : businessCheckedFetch;
 
     switch (providerConfig.kind) {
       case "openai": {
@@ -920,13 +921,15 @@ export class AiSdkModelExecution {
     return providerConfig.apiKey;
   }
 
-  private resolveProviderTransport(providerId: string): ProviderFetch {
-    const current = this.providerTransports.get(providerId);
+  private resolveProviderTransport(providerId: string, directOrigin?: string): ProviderFetch {
+    const cacheKey = `${providerId}\n${directOrigin ?? ""}`;
+    const current = this.providerTransports.get(cacheKey);
     if (current) {
       return current;
     }
     const networkTransport = createProviderProxyFetch({
       caCertFile: this.network.caCertFile,
+      directOrigin,
       env: this.env,
       fetch: this.baseTransport ?? pinAwareFetch,
       httpProxy: this.network.httpProxy,
@@ -934,7 +937,7 @@ export class AiSdkModelExecution {
     });
     // 观测若放在底层 fetch 注入点，配置代理或 CA 时会被网络适配器绕过。
     const observedTransport = this.observeTransport?.(networkTransport) ?? networkTransport;
-    this.providerTransports.set(providerId, observedTransport);
+    this.providerTransports.set(cacheKey, observedTransport);
     return observedTransport;
   }
 }
@@ -1266,8 +1269,21 @@ async function consumeBusinessErrorResponseBodyBestEffort(response: Response): P
   }
 }
 
+/**
+ * 配置的 baseURL 属于本地供应商（loopback / 私网字面量 / localhost 名称）时返回其 origin。
+ * 本地供应商一律直连：代理到不了本机，私网地址也无法经代理兑现出口校验，还会把提示词和密钥交给代理。
+ */
+function localProviderOrigin(baseURL: string | undefined): string | undefined {
+  try {
+    return assertValidPersistedLocalBaseUrl(baseURL?.trim() ?? "").origin;
+  } catch {
+    return undefined;
+  }
+}
+
 interface ProviderProxyFetchOptions {
   caCertFile?: string;
+  directOrigin?: string;
   env?: EnvRecord;
   fetch?: ProviderFetch;
   httpProxy?: string;

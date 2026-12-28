@@ -23,32 +23,35 @@ it("CLI 原有 proxy/noProxy 路由与响应不变，目标只记一条，MCP �
   const proxy = createServer((req, res) =>
     withoutNetworkCapture(() => {
       forwarded++;
-      const outgoing = request(req.url!, { method: req.method }, (response) => response.pipe(res));
+      const forwardUrl = req.url!.replace("upstream.example", "127.0.0.1");
+      const outgoing = request(forwardUrl, { method: req.method }, (response) => response.pipe(res));
       outgoing.on("error", () => res.destroy());
       req.pipe(outgoing);
     }),
   );
   const httpProxy = await listen(proxy);
+  // loopback 总是直连，经代理的请求用占位域名，由测试代理转回本地上游。
+  const proxied = target.replace("127.0.0.1", "upstream.example");
   const original = globalThis.fetch;
   const batches: NetworkCaptureBatch[] = [];
   const capture = createNodeNetworkCapture("cli", (batch) => batches.push(batch));
   capture.setCaptureId("cli-proxy");
   try {
     const proxyFetch = createNetworkProxyFetch({ env: {}, httpProxy });
-    expect(await (await proxyFetch(`${target}/proxy?key=secret`)).text()).toBe("unchanged");
+    expect(await (await proxyFetch(`${proxied}/proxy?key=secret`)).text()).toBe("unchanged");
     expect(forwarded).toBe(1);
     const bypass = createNetworkProxyFetch({ env: {}, httpProxy, noProxy: "127.0.0.1" });
     expect(await (await bypass(`${target}/bypass`)).text()).toBe("unchanged");
     expect(forwarded).toBe(1);
     await (await createMcpTransportFetch({ env: {} })(`${target}/mcp-direct`)).text();
     await (
-      await createMcpTransportFetch({ env: {}, network: { httpProxy } })(`${target}/mcp-proxy`)
+      await createMcpTransportFetch({ env: {}, network: { httpProxy } })(`${proxied}/mcp-proxy`)
     ).text();
     expect(forwarded).toBe(2);
     await vi.waitFor(() => expect(batches.flatMap((batch) => batch.records)).toHaveLength(2));
     const records = batches.flatMap((batch) => batch.records);
     expect(records.map((record) => record.url)).toEqual([
-      `${target}/proxy?key=%5Bredacted%5D`,
+      `${proxied}/proxy?key=%5Bredacted%5D`,
       `${target}/bypass`,
     ]);
     expect(globalThis.fetch).toBe(original);

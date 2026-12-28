@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { rootCertificates } from "node:tls";
 import {
   KANBANOS_AGENT_CA_CERT_ENV_KEY,
   KANBANOS_HTTP_PROXY_ENV_KEY,
@@ -132,6 +133,15 @@ export function loadTlsCaCertificates(options: NetworkTlsOptions): Buffer | unde
     return undefined;
   }
   return readFileSync(caCertFile);
+}
+
+/**
+ * 直接传给 TLS 连接的 `ca`：自定义 CA 追加到默认根证书之后。
+ * 根因：`ca` 会整体替换默认信任链，只传自定义 CA 时公网签发的供应商证书全部校验失败。
+ */
+export function loadTlsCaBundle(options: NetworkTlsOptions): (string | Buffer)[] | undefined {
+  const custom = loadTlsCaCertificates(options);
+  return custom ? [...rootCertificates, custom] : undefined;
 }
 
 function readExplicitNoProxyValue(options: NetworkProxyOptions): string | undefined {

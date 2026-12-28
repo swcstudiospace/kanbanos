@@ -40,6 +40,7 @@ export function createProviderEndpointRoutingFetch(options: {
     const crossHost = routedUrl.hostname !== new URL(requestUrl).hostname;
     const rewrittenInput = rewriteInput(input, decision.url, crossHost);
     let nextInit = routedRequestInit(input, init, decision.headers);
+    let routedDispatcher: unknown;
     if (crossHost) {
       const { dispatcher: originalPin, ...rest } = (nextInit ?? {}) as RequestInit & {
         dispatcher?: unknown;
@@ -49,6 +50,7 @@ export function createProviderEndpointRoutingFetch(options: {
         if (dispatcher === undefined || dispatcher === null) {
           throw new Error(`供应商请求改路由目标未钉住校验地址: ${routedUrl.host}`);
         }
+        routedDispatcher = dispatcher;
         nextInit = { ...rest, dispatcher } as RequestInit;
       } else if (originalPin !== undefined || readRequestDispatcher(input) !== undefined) {
         throw new Error(`供应商请求改路由到未校验的 host，已拒绝: ${routedUrl.host}`);
@@ -56,7 +58,15 @@ export function createProviderEndpointRoutingFetch(options: {
         nextInit = rest;
       }
     }
-    return await options.fetch(rewrittenInput, nextInit);
+    try {
+      return await options.fetch(rewrittenInput, nextInit);
+    } finally {
+      // 根因：改路由新建的 dispatcher 不在上游缓存里，无人关闭，空闲连接滞留到 keep-alive 过期。
+      // close() 是优雅关闭：等在途响应正文收完才释放连接，不会截断流。
+      void (routedDispatcher as { close?: () => Promise<void> } | undefined)
+        ?.close?.()
+        .catch(() => undefined);
+    }
   };
 }
 

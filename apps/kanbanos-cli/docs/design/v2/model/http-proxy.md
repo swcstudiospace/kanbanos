@@ -49,8 +49,12 @@ No Proxy 对以上代理来源都生效，支持 `*`、精确 host、host:port�
   [`provider-endpoint-routing.md`](./provider-endpoint-routing.md) 解析最终 URL，再执行 Proxy/No Proxy
   匹配；配置接口自身使用独立 `HttpClientPort`，不得进入 routing 形成递归。
 - 无代理配置或命中显式 No Proxy 时继续使用原生 `fetch`。
+- loopback 目标（`localhost`、`*.localhost`、127.0.0.0/8、`::1`）总是直连，不受任何代理配置影响，无需写进 No Proxy；模型与 MCP HTTP transport 同样适用。
+- 本地模型供应商（配置的 `baseURL` 是 loopback、私网字面量 IP 或 localhost 名称）的 origin 一律直连，包括私网 LAN 地址：代理到不了本机，且会拿到提示词和密钥。
+- 带 DNS 钉住的请求经代理时只连到出口校验过的地址（优先 IPv4）。`pac+*` 代理、以及非 SOCKS 代理上的明文 `http:` 请求无法兑现钉住，失败关闭。
 - 启用代理时通过 adapter 层统一 fetch 转发，保留响应流，避免破坏 streaming。
-- 当命中了自定义 CA 配置时，adapter 必须确保直连 HTTPS、HTTPS proxy 和 HTTP CONNECT 路径都使用同一份额外信任链。
+- 当命中了自定义 CA 配置时，adapter 必须确保直连 HTTPS、HTTPS proxy 和 HTTP CONNECT 路径都使用同一份额外信任链；自定义 CA 追加到默认根证书之后，不替换它们。
+- 供应商请求逐跳的 30s 期限只约束建连到响应头；业务错误检测读取响应正文发生在期限之外。
 - Desktop main 必须在创建首个窗口前把 Electron 网络策略独立应用到 `defaultSession` 与 `persist:kanbanos-embedded-browser`：设置页存在 `httpProxy` 时两个 Session 都使用 `session.setProxy({ mode: "fixed_servers", proxyRules, proxyBypassRules })`，其中 `proxyBypassRules` 来自 `httpProxyNoProxy`；留空时 `defaultSession` 使用 `mode: "direct"`，`persist:kanbanos-embedded-browser` 使用 `mode: "system"`，并在更新策略后关闭旧连接池。留空时不下发 `proxyBypassRules`——bypass 规则只对 `fixed_servers` 有意义，`system` 模式的例外列表由 OS 自己维护。两个 Session 中任意一个应用失败都不得阻止另一个继续配置；配置变更只保证下次应用启动生效，设置页必须提示用户重启。
 - Desktop Window Host 必须把其托管的 proxy-aware transport 作为 `RemoteAssetNetworkPort` 注入 desktop-attached remote 部署。manifest、组件归档和进度 `HEAD` 不得在 transport 缺失或失败时回退裸 `fetch`；standalone server 未注入该 port 时保持原有直连合同。
 - Chromium Session 的自定义 CA 不读取 `NODE_EXTRA_CA_CERTS`。仅当设置页存在 `httpProxyCaCertPath` 时，main 进程读取 PEM bundle，并分别用两个 Session 的 `setCertificateVerifyProc` 对链路中包含该 CA 的证书放行；留空时恢复 Chromium 默认校验。
