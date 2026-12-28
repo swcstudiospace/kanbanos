@@ -5,9 +5,10 @@
  * relays MCP Streamable HTTP from the recorded CLI process to Main's proxy. It never sees
  * `SUBSTRATE_TOKEN`, and it exits when Main closes its stdin.
  */
+import { once } from "node:events";
 import { chmod } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
-import { Socket } from "node:net";
+import { connect, Socket } from "node:net";
 import { loadPeerPidLookup, processStartTime } from "./peer-credentials.js";
 
 /** Non-secret configuration; the only variables Main puts in the client's environment. */
@@ -107,13 +108,22 @@ export async function runSubstrateClient(env: Record<string, string | undefined>
       fail(response, 401, "substrate-client-unauthorized");
       return;
     }
+    // Only Main may receive the secret: whoever replaced its socket file is not our parent.
+    const socket = connect(proxySocket);
+    response.once("close", () => socket.destroy());
+    await once(socket, "connect");
+    if (lookup?.(socket) !== process.ppid) {
+      socket.destroy();
+      fail(response, 502, "substrate-proxy-unverified");
+      return;
+    }
+    if (response.destroyed) return;
+    // No agent: one connection per request, on the socket that was just checked.
     const upstream = httpRequest(
       {
-        socketPath: proxySocket,
+        createConnection: () => socket,
         path,
         method: request.method,
-        // One connection per request: a pooled one could be closed by Main between calls.
-        agent: false,
         headers: {
           ...copyHeaders(request.headers, DROPPED_REQUEST_HEADERS),
           authorization: `Bearer ${secret}`,

@@ -190,6 +190,8 @@ export async function createSubstrateProxy(
       notify();
     };
     const socket = await attest(grant, agent);
+    // The caller gave up (or the session was revoked): the aborted challenge says nothing about 7410.
+    if (response.destroyed) return;
     if (typeof socket === "string") {
       reject(503, "substrate-attestation-failed", () =>
         options.onAttestationFailure(proxyId, socket),
@@ -197,7 +199,7 @@ export async function createSubstrateProxy(
       return;
     }
     // The session may have left `attached` while the challenge was in flight.
-    if (options.lookup(proxyId)?.secret !== grant.secret || response.destroyed) {
+    if (options.lookup(proxyId)?.secret !== grant.secret) {
       fail(response, 401, "substrate-proxy-unauthorized");
       return;
     }

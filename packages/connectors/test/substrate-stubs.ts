@@ -8,7 +8,7 @@ afterEach(async () => {
 });
 
 /** Loopback stand-in for 7410; `signer` absent means a squatter with no proof. */
-export async function substrate(signer?: KeyObject, options: { closeOnChallenge?: boolean } = {}) {
+export async function substrate(signer?: KeyObject, options: { closeOnChallenge?: boolean; challengeDelayMs?: number } = {}) {
   const seen: { method: string | undefined; authorization: string | undefined }[] = [];
   const server: Server = createServer((req, res) => {
     seen.push({ method: req.method, authorization: req.headers.authorization });
@@ -30,7 +30,7 @@ export async function substrate(signer?: KeyObject, options: { closeOnChallenge?
           : {}),
         ...(options.closeOnChallenge ? { connection: "close" } : {}),
       });
-      res.end();
+      setTimeout(() => res.end(), options.challengeDelayMs ?? 0);
       return;
     }
     res.writeHead(200, { "content-type": "application/json" });

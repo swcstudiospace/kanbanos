@@ -61,7 +61,10 @@ export const processStartTime: ProcessStartTime = async (pid) => {
     }
   }
   return new Promise((resolve) => {
-    execFile("/bin/ps", ["-o", "lstart=", "-p", String(pid)], (error, stdout) => {
+    // `lstart` is formatted under the caller's locale and TZ; Main and the session client
+    // (whose environment is built from scratch) must produce the same string.
+    const env = { LC_ALL: "C", TZ: "UTC0" };
+    execFile("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { env }, (error, stdout) => {
       resolve(error || stdout.trim() === "" ? undefined : stdout.trim());
     });
   });

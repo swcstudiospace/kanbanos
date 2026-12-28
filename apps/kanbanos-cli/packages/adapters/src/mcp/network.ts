@@ -42,13 +42,16 @@ export function createUnixSocketFetch(socketPath: string): typeof globalThis.fet
   // bodyTimeout 0: the server event stream may stay idle for the whole session.
   const dispatcher = new Agent({ connect: { socketPath }, bodyTimeout: 0 });
   return async (input, init) => {
-    const response = await undiciFetch(String(input), {
-      // Node's global RequestInit and undici's differ only in declared types.
-      ...(init as UndiciRequestInit | undefined),
-      headers: Object.fromEntries(new Headers(init?.headers)),
-      redirect: "error",
-      dispatcher,
-    });
+    // Keeps the proxy URL out of renderer-visible network capture, like other MCP traffic.
+    const response = await withoutNetworkCapture(() =>
+      undiciFetch(String(input), {
+        // Node's global RequestInit and undici's differ only in declared types.
+        ...(init as UndiciRequestInit | undefined),
+        headers: Object.fromEntries(new Headers(init?.headers)),
+        redirect: "error",
+        dispatcher,
+      }),
+    );
     return response as unknown as Response;
   };
 }

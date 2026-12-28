@@ -1,3 +1,4 @@
+import { request } from "node:http";
 import { connect, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,6 +68,28 @@ describe.skipIf(process.platform === "win32")("Main Substrate MCP proxy", () => 
     expect(await call(proxy.socketPath, "a", "secret-a")).toBe(503);
     expect(bearerSeen(upstream.seen)).toEqual([]);
     expect(failures).toEqual(["server-unverified"]);
+  });
+
+  it("does not blame 7410 for a call the caller aborts during attestation", async () => {
+    const { privateKey, fingerprint } = keys();
+    const upstream = await substrate(privateKey, { challengeDelayMs: 300 });
+    const { proxy, failures } = await proxyFor(upstream.url, {
+      a: grant("secret-a", fingerprint),
+    });
+    const aborted = request({
+      socketPath: proxy.socketPath,
+      path: "/substrate-mcp/a",
+      method: "POST",
+      headers: { authorization: "Bearer secret-a" },
+    });
+    aborted.on("error", () => {});
+    aborted.end("{}");
+    await expect.poll(() => upstream.seen.length).toBe(1);
+    aborted.destroy();
+
+    expect(await call(proxy.socketPath, "a", "secret-a")).toBe(200);
+    expect(failures).toEqual([]);
+    expect(bearerSeen(upstream.seen)).toEqual(["Bearer substrate-token"]);
   });
 
   it("reports offline when nothing listens", async () => {

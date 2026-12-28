@@ -49,7 +49,7 @@ async function client(secretLine: string, peerPid = process.pid) {
     });
     void exited.then(() => resolve(false));
   });
-  return { child, socketPath, seen, ready, exited };
+  return { child, socketPath, proxySocket, seen, ready, exited };
 }
 
 describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
@@ -72,6 +72,28 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       expect(await ready).toBe(true);
 
       expect(await call(socketPath, "id", "the-secret")).toBe(401);
+      expect(seen).toEqual([]);
+    });
+
+    it("never sends the secret to a listener that is not its parent", async () => {
+      const { socketPath, proxySocket, seen, ready } = await client("the-secret\n");
+      expect(await ready).toBe(true);
+      // Another same-user process takes over Main's socket path.
+      await rm(proxySocket);
+      const impostor = spawn(process.execPath, [
+        "-e",
+        `require("node:http")
+          .createServer((req, res) => { process.stdout.write("got " + req.headers.authorization); res.end(); })
+          .listen(process.argv[1], () => process.stdout.write("up"))`,
+        proxySocket,
+      ]);
+      cleanups.push(async () => impostor.kill("SIGKILL"));
+      let output = "";
+      impostor.stdout.on("data", (data: Buffer) => (output += data.toString()));
+      await expect.poll(() => output).toBe("up");
+
+      expect(await call(socketPath, "id", "ignored")).toBe(502);
+      expect(output).toBe("up");
       expect(seen).toEqual([]);
     });
 

@@ -1448,9 +1448,17 @@ export function createKanbanOSAgentService(
   options?: CreateKanbanOSAgentServiceOptions,
 ): IKanbanOSAgentService & { disposeAllAndWait(): Promise<void> } {
   const mainOwnedSubstrate = options?.substrateAttach !== undefined;
-  const processManager = new KanbanOSAgentProcessManager({ ...options, mainOwnedSubstrate });
   /** Main 下发的会话绑定按 CLI pid 回送给持有该会话的连接。 */
   const substrateClients = new Map<number, KanbanOSProtocolClient>();
+  const onSubstrateClientExit = (pid: number) => {
+    substrateClients.delete(pid);
+    options?.substrateAttach?.clientExit(pid);
+  };
+  const processManager = new KanbanOSAgentProcessManager({
+    ...options,
+    mainOwnedSubstrate,
+    onSubstrateClientExit,
+  });
   const substrateBindings = options?.substrateAttach?.onBinding(({ clientPid, ...binding }) => {
     void substrateClients
       .get(clientPid)
@@ -1490,6 +1498,7 @@ export function createKanbanOSAgentService(
   const automationTaskIndexRepo = new TaskIndexRepo();
   const pluginProcessManager = new KanbanOSAgentProcessManager({
     mainOwnedSubstrate,
+    onSubstrateClientExit,
     commandResolver: options?.commandResolver,
     presentationSurface: options?.presentationSurface,
     requestTimeoutMs: options?.requestTimeoutMs,
@@ -1500,6 +1509,7 @@ export function createKanbanOSAgentService(
   // 恢复专用控制面进程及空闲回收；共享 workspace 路径，不共享请求队列或 watchdog。
   const mcpStatusProcessManager = new KanbanOSAgentProcessManager({
     mainOwnedSubstrate,
+    onSubstrateClientExit,
     commandResolver: options?.commandResolver,
     presentationSurface: options?.presentationSurface,
     processLifecycleReporter: options?.processLifecycleReporter,
@@ -2760,13 +2770,7 @@ export function createKanbanOSAgentService(
           const parsed = kanbanosSubstrateSessionLifecycleSchema.safeParse(message.params);
           const pid = client.substrateClientPid;
           if (!parsed.success || pid === undefined) return;
-          if (!substrateClients.has(pid)) {
-            substrateClients.set(pid, client);
-            client.onClose(() => {
-              substrateClients.delete(pid);
-              options?.substrateAttach?.clientExit(pid);
-            });
-          }
+          substrateClients.set(pid, client);
           if (parsed.data.event === "start")
             options?.substrateAttach?.sessionStart(parsed.data.sessionId, pid);
           else options?.substrateAttach?.sessionEnd(parsed.data.sessionId);
