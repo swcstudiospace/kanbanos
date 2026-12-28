@@ -2866,3 +2866,7 @@ exceptions:
     rule: max-file-lines
     paths: [apps/kanbanos-cli/packages/adapters/src/mcp/config-source.ts]
     reason: MCP 配置来源解析是单一 owner（文件/环境/动态配置多来源合并与优先级共享解析状态），机械拆分会切断来源优先级逻辑；803 行由本例外接管，后续新增逻辑优先放入同目录 sibling 模块。
+  - id: ui-board-notion-issue-move-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [packages/ui/src/board/notionIssueMove.ts]
+    reason: 看板 Notion 问题移动逻辑，与同目录 linearIssueMove.ts 对称，仅由看板移动控件调用；不新增状态 owner 或协议，ui 整体仍未受管 (SPE-52305)。

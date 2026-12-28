@@ -108,6 +108,19 @@ export const appSetSessionPinnedInputSchema = withSessionTarget(appSessionRefSch
   pinned: z.boolean(),
   requestId: requestIdSchema,
 });
+// 供连接器（如 ultrathink-kickoff）在开工时关联跟踪器 Issue；整体替换，空列表即清空。
+export const appSetSessionLinkedIssuesInputSchema = withSessionTarget(appSessionRefSchema, {
+  issues: z
+    .array(
+      z.strictObject({
+        source: z.enum(["linear", "notion"]),
+        ref: z.string().trim().min(1).max(2048),
+      }),
+    )
+    .max(50)
+    .describe("Issue URL, Linear identifier (SPE-1) or Notion page id. Replaces existing links."),
+  requestId: requestIdSchema,
+});
 export const appSearchScopeSchema = z.strictObject({
   scopes: z.array(appScopeSchema),
   unavailableSources: z.array(
@@ -138,6 +151,7 @@ export type AppRenameSessionInput = Resolved<typeof appRenameSessionInputSchema>
 export type AppOpenSessionInput = Resolved<typeof appOpenSessionInputSchema>;
 export type AppSetSessionArchivedInput = Resolved<typeof appSetSessionArchivedInputSchema>;
 export type AppSetSessionPinnedInput = Resolved<typeof appSetSessionPinnedInputSchema>;
+export type AppSetSessionLinkedIssuesInput = Resolved<typeof appSetSessionLinkedIssuesInputSchema>;
 export type ListProjectsResult = z.infer<typeof listProjectsResultSchema>;
 
 export interface AppSessionQueryPort {
@@ -197,6 +211,11 @@ export interface AppOrganizationPort {
   setSessionPinned(
     ctx: AppTrustedContext,
     input: AppSetSessionPinnedInput,
+    grant: AccessGrant<AppScope>,
+  ): Promise<MutationResult>;
+  setSessionLinkedIssues(
+    ctx: AppTrustedContext,
+    input: AppSetSessionLinkedIssuesInput,
     grant: AccessGrant<AppScope>,
   ): Promise<MutationResult>;
 }
@@ -260,5 +279,9 @@ export interface AppSessionControl {
   setSessionPinned(
     ctx: AppTrustedContext,
     input: z.input<typeof appSetSessionPinnedInputSchema>,
+  ): Promise<MutationResult>;
+  setSessionLinkedIssues(
+    ctx: AppTrustedContext,
+    input: z.input<typeof appSetSessionLinkedIssuesInputSchema>,
   ): Promise<MutationResult>;
 }

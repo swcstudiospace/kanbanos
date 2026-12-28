@@ -1,4 +1,4 @@
-import type { KanbanOSPersistedMessage } from "@kanbanos/shared";
+import type { KanbanOSPersistedMessage, KanbanOSPlanStep } from "@kanbanos/shared";
 
 /** 展开任务窗口内单个会话的时间线条目（由持久化消息派生，不调用模型）。 */
 export interface SessionTimelineEntry {
@@ -46,4 +46,12 @@ export function deriveSessionTimeline(
   });
   entries.sort((a, b) => a.at - b.at);
   return entries.slice(-limit);
+}
+
+/** 会话快照 plan 的完成计数；没有 plan 时缺席。冷会话的 sessions-index 不带进度时由它补上。 */
+export function derivePlanProgress(
+  plan: readonly KanbanOSPlanStep[] | null | undefined,
+): { readonly done: number; readonly total: number } | undefined {
+  if (!plan || plan.length === 0) return undefined;
+  return { done: plan.filter((step) => step.status === "completed").length, total: plan.length };
 }

@@ -49,15 +49,18 @@ export const DEFAULT_BOARD_STALE_AFTER_MS = 15 * 60 * 1000;
 
 /** 单个会话所在列。优先级：failed > blocked > running > done > backlog；未知相位进入 unclassified。 */
 export function classifyBoardColumn(session: BoardSessionInput): BoardColumnId {
-  if (session.phase === "error" || session.goalStatus === "failed") return "failed";
+  const inTurn = session.phase === "running" || session.phase === "prewarming";
+  // 修根因：lastOutcome 是上一轮的持久结果，冷恢复的会话 phase 不是 error 时只有它记得失败；
+  // 但新一轮在跑时它只是历史，不能把正在运行的会话钉在 Failed 列。
+  if (
+    session.phase === "error" ||
+    session.goalStatus === "failed" ||
+    (session.lastOutcome === "error" && !inTurn)
+  )
+    return "failed";
   if (session.pendingInteraction !== undefined || session.pendingInteractionSummary !== undefined)
     return "blocked";
-  if (
-    session.phase === "running" ||
-    session.phase === "prewarming" ||
-    session.hasBackgroundWork === true ||
-    session.hasCompactWork === true
-  ) {
+  if (inTurn || session.hasBackgroundWork === true || session.hasCompactWork === true) {
     return "running";
   }
   if (session.phase === "completedSuccess" || session.phase === "completedInterrupted")

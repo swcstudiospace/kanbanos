@@ -1199,8 +1199,8 @@ export class TaskIndexRepo {
         const current = rowToMeta(row);
         const linkedIssues = normalizeLinkedIssues(params.linkedIssues);
         const nextMeta: KanbanOSTaskMeta = { ...current };
-        if (linkedIssues.length > 0) nextMeta.linkedIssues = linkedIssues;
-        else delete nextMeta.linkedIssues;
+        // 清空也存 []：字段缺席才表示从未设置，开工自动关联不得把用户删掉的链接加回来。
+        nextMeta.linkedIssues = linkedIssues;
         db.prepare("UPDATE tasks SET meta_json = ? WHERE workspace_key = ? AND task_id = ?").run(
           serializeMetaJson(nextMeta),
           workspaceKey(params),
@@ -1212,6 +1212,32 @@ export class TaskIndexRepo {
         if (db.isTransaction) db.exec("ROLLBACK");
         throw error;
       }
+    });
+  }
+
+  /**
+   * 开工自动关联：只在任务从未设置过关联时写入，手动关联（含清空）永不被覆盖。
+   * 返回 null 表示没有写入。
+   */
+  async linkKickoffIssues(params: {
+    workspacePath: string;
+    workspaceIdentity?: string;
+    taskId: string;
+    linkedIssues: readonly KanbanOSTaskLinkedIssue[];
+  }): Promise<KanbanOSTaskMeta | null> {
+    await this.ensureReady();
+    return this.enqueueWrite(params, () => {
+      // 单条 UPDATE 自带原子性：判断"从未设置"与写入不会被其他 Host 的手动关联插队。
+      const changed = this.getDatabase()
+        .prepare(
+          "UPDATE tasks SET meta_json=json_set(meta_json,'$.linkedIssues',json(?)) WHERE workspace_key=? AND task_id=? AND deleted=0 AND json_type(meta_json,'$.linkedIssues') IS NULL",
+        )
+        .run(
+          JSON.stringify(normalizeLinkedIssues(params.linkedIssues)),
+          workspaceKey(params),
+          params.taskId,
+        ).changes;
+      return changed ? rowToMeta(this.getTaskRow(params)!) : null;
     });
   }
 

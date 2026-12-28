@@ -806,3 +806,27 @@ describe("SessionsIndexPublisher 单测（帧记账）", () => {
     expect(pub.subscriptionIds()).toEqual([replaced.subscriptionId]);
   });
 });
+
+describe("sessions-index planProgress", () => {
+  it("只下发 plan 完成计数；plan 为空时缺席，进度变化产生 upsert", () => {
+    const snapshot = projectionFor("s-plan", []).getSnapshot();
+    const extra = { createdAt: 1, lastActivityAt: 2 };
+    const withPlan = (statuses: ("pending" | "completed")[]) => ({
+      ...snapshot,
+      plan: {
+        items: statuses.map((status, index) => ({ id: `t${index}`, content: "step", status })),
+        updatedAt: 2,
+      },
+    });
+    const projection = new SessionsIndexProjection("ws", "epoch");
+
+    projection.upsertFromConversation(withPlan([]), extra);
+    expect(projection.getSnapshot().sessions[0]?.planProgress).toBeUndefined();
+    projection.upsertFromConversation(withPlan(["pending", "pending"]), extra);
+    expect(projection.upsertFromConversation(withPlan(["completed", "pending"]), extra)).toEqual([
+      expect.objectContaining({
+        session: expect.objectContaining({ planProgress: { done: 1, total: 2 } }),
+      }),
+    ]);
+  });
+});

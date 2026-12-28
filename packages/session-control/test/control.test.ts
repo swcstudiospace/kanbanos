@@ -31,7 +31,7 @@ function appFixture() {
 }
 
 describe("strict schemas and independent facades", () => {
-  it("has only the eight CLI and twelve App application actions", () => {
+  it("has only the eight CLI and thirteen App application actions", () => {
     const { control } = cliFixture();
     expect(Object.keys(control).sort()).toEqual([
       "createSession",
@@ -43,7 +43,7 @@ describe("strict schemas and independent facades", () => {
       "sendToSession",
       "waitSessions",
     ]);
-    expect(Object.keys(appFixture().control)).toHaveLength(12);
+    expect(Object.keys(appFixture().control)).toHaveLength(13);
   });
   it("rejects unknown fields, blank input and spoofed context", async () => {
     const { control, ctx, ports } = cliFixture();
