@@ -80,6 +80,8 @@ function fakeFiles(): Map<string, string> {
   const at = (relative: string, text = ""): void => {
     files.set(join(ROOT, relative), text);
   };
+  // 只有自带 `.git` 的检出才按 `git rev-parse` 校验 pin（fakeExec 的 git 应答）。
+  for (const id of ["core", "swarm", "substrate", "ultrathink", "realm"]) at(`connectors/${id}/.git`);
   at("connectors/core/omp-plugin/commands/gsd-poteto.md", "---\ndescription: Run GSD poteto\n---\n");
   at("connectors/core/gsd-core/commands/gsd/add-tests.md", "---\ndescription: Add tests\n---\n");
   at("connectors/swarm/marker.txt");

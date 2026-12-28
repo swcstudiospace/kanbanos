@@ -1,6 +1,7 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
+import { CONNECTORS_BUNDLE_RECEIPT_RELATIVE_PATH } from "./connectors-root.js";
 import type {
   ConnectorAdapter,
   ConnectorManifest,
@@ -42,6 +43,7 @@ export const defaultAdapterDeps: AdapterDeps = {
 };
 
 const CHECKOUT_REMEDIATION = "Run `git submodule update --init --recursive` in the KanbanOS checkout.";
+const REINSTALL_REMEDIATION = "Reinstall KanbanOS.";
 
 interface Frontmatter {
   readonly name?: string;
@@ -108,12 +110,19 @@ export function createConnectorAdapter(
   async function probe(ctx: ProbeContext): Promise<ConnectorStatus> {
     const checkedAt = deps.now().toISOString();
     const dir = root(ctx);
+    // 根因：打包副本不是 git 仓库，`git -C` 会向上采用任意外层仓库的 HEAD（装在 git 管理的目录，
+    // 或直接从 dist/ 运行时，五个 connector 全部误报 version_mismatch）。只有目录自带 `.git`
+    // 时才问 git，打包副本以随包回执为准。
+    const checkout = await deps.exists(join(dir, ".git"));
+    const receiptPath = join(ctx.repoRoot, CONNECTORS_BUNDLE_RECEIPT_RELATIVE_PATH);
+    const bundled = !checkout && (await deps.exists(receiptPath));
+    const restore = bundled ? REINSTALL_REMEDIATION : CHECKOUT_REMEDIATION;
     if (!(await deps.exists(join(dir, manifest.checkoutMarker)))) {
       return {
         state: "unavailable",
         code: "not-checked-out",
         reasons: [`${manifest.submodulePath} is not checked out`],
-        remediation: CHECKOUT_REMEDIATION,
+        remediation: restore,
         checkedAt,
       };
     }
@@ -126,20 +135,28 @@ export function createConnectorAdapter(
         state: "unavailable",
         code: "incomplete-checkout",
         reasons: [`${manifest.submodulePath} is incomplete; missing ${missing.join(", ")} (nested submodule not initialised?)`],
-        remediation: CHECKOUT_REMEDIATION,
+        remediation: restore,
         checkedAt,
       };
     }
 
-    const head = await deps.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeoutMs: 5000, signal: ctx.signal });
-    const checkedOut = head.code === 0 ? head.stdout.trim() : undefined;
-    if (checkedOut !== undefined && checkedOut !== manifest.pinnedSha) {
+    let actual: string | undefined;
+    if (checkout) {
+      const head = await deps.exec("git", ["-C", dir, "rev-parse", "HEAD"], { timeoutMs: 5000, signal: ctx.signal });
+      if (head.code === 0) actual = head.stdout.trim();
+    } else if (bundled) {
+      const receipt = JSON.parse(await deps.readText(receiptPath)) as {
+        readonly connectors?: Readonly<Record<string, { readonly sha?: string } | undefined>>;
+      };
+      actual = receipt.connectors?.[manifest.id]?.sha ?? "unrecorded";
+    }
+    if (actual !== undefined && actual !== manifest.pinnedSha) {
       return {
         state: "version_mismatch",
         code: "pin-mismatch",
-        version: checkedOut.slice(0, 12),
-        reasons: [`checked out ${checkedOut.slice(0, 12)} but KanbanOS pins ${manifest.pinnedSha.slice(0, 12)}`],
-        remediation: "Run `git submodule update --init --recursive` to restore the pinned commit.",
+        version: actual.slice(0, 12),
+        reasons: [`${bundled ? "bundled" : "checked out"} ${actual.slice(0, 12)} but KanbanOS pins ${manifest.pinnedSha.slice(0, 12)}`],
+        remediation: bundled ? REINSTALL_REMEDIATION : "Run `git submodule update --init --recursive` to restore the pinned commit.",
         checkedAt,
       };
     }

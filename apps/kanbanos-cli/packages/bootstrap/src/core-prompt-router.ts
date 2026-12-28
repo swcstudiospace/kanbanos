@@ -5,6 +5,7 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { RUNTIME_REQUIREMENTS } from "@kanbanos/connectors";
 import { HookEventName } from "@kanbanos/contracts";
 import type { HookRegistration } from "@kanbanos/core";
 
@@ -36,19 +37,26 @@ export interface CorePromptRouterOptions {
   readonly run?: CoreRouteRunner;
 }
 
+// 根因：Windows 的 Python 安装通常只有 `python`（`python3` 缺失或是应用商店占位别名），写死
+// `python3` 时健康探测显示可用而路由静默失效。候选顺序与探测一致。
 const defaultRun: CoreRouteRunner = async (script, prompt, signal) => {
-  try {
-    const { stdout } = await execFileAsync("python3", [script, `--explain=${prompt}`], {
-      timeout: ROUTER_TIMEOUT_MS,
-      windowsHide: true,
-      ...(signal ? { signal } : {}),
-    });
-    return stdout;
-  } catch (error) {
-    // 退出码 1 = fallback（仍带 JSON），按未路由处理；其它错误没有可用输出。
-    const stdout = (error as { stdout?: unknown }).stdout;
-    return typeof stdout === "string" ? stdout : "";
+  for (const command of RUNTIME_REQUIREMENTS.python.commands) {
+    try {
+      const { stdout } = await execFileAsync(command, [script, `--explain=${prompt}`], {
+        timeout: ROUTER_TIMEOUT_MS,
+        windowsHide: true,
+        ...(signal ? { signal } : {}),
+      });
+      return stdout;
+    } catch (error) {
+      // 退出码 1 = fallback（仍带 JSON），按未路由处理。
+      const { stdout, killed } = error as { stdout?: unknown; killed?: boolean };
+      if (typeof stdout === "string" && stdout !== "") return stdout;
+      // 超时或取消不再换解释器重跑；没有输出则说明这个候选没能运行脚本。
+      if (killed === true || signal?.aborted === true) break;
+    }
   }
+  return "";
 };
 
 /** 只有明确胜出（autonomous）或显式点名（explicit）才算路由；ambiguous/fallback/畸形输出都不算。 */

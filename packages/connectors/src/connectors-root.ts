@@ -2,6 +2,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const CONNECTORS_ROOT_ENV = "KANBANOS_CONNECTORS_ROOT";
 export const CONNECTORS_LOCK_RELATIVE_PATH = "connectors/connectors.lock.json";
+/** 桌面包随附的回执（packages/desktop/scripts/connectors-package-assets.mjs 写入）。 */
+export const CONNECTORS_BUNDLE_RECEIPT_RELATIVE_PATH = "connectors/connectors.bundle.json";
 
 /** Children of an Electron install's `resources` directory that hold our modules. */
 const PACKAGED_RESOURCE_ENTRIES: Readonly<Record<string, true>> = {
@@ -24,7 +26,7 @@ function trustedWalkCeiling(startDir: string): string {
   const segments = resolved.split(sep);
   const nodeModulesIndex = segments.lastIndexOf("node_modules");
   if (nodeModulesIndex === -1) {
-    // 根因：打包产物不带 `connectors/`，一路走到 `/`（AppImage 挂在 /tmp 下）或 `C:\\`
+    // 根因：缺 `connectors/` 的打包产物若一路走到 `/`（AppImage 挂在 /tmp 下）或 `C:\\`
     // 会采信任何本地用户种下的锁，进而执行其中的 Phoenix 二进制。安装目录以上一律不看。
     let resourcesIndex = segments.length - 2;
     while (

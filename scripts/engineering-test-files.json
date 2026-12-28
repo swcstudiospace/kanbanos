@@ -13,6 +13,7 @@
   "packages/desktop/test/codingPlanE2EMockEnv.test.ts",
   "packages/desktop/test/codingPlanUpgradeMockServer.test.ts",
   "packages/desktop/test/confirmedProcess.test.ts",
+  "packages/desktop/test/connectors-package-assets.test.ts",
   "packages/desktop/test/conversationSessionChatRootSnapshot.test.ts",
   "packages/desktop/test/conversationSessionNetwork.test.ts",
   "packages/desktop/test/conversationShareMockRoute.test.ts",
