@@ -45,14 +45,14 @@ dual-harness W7 remainder work, still riding the Omp-side builds.
   (ActiveEnterTimestamp 2026-12-29T20:56:11Z).
 - Descriptor served live at census time: `tools/host.py provider` →
   HTTP 200, `{provider_id: "muse-session-provider", kind: "session",
-  async: true, semantics: "store-and-forward", contract_version: "1.0.0"}`.
+async: true, semantics: "store-and-forward", contract_version: "1.0.0"}`.
 - **The contract** (`contracts/provider-manifest.json`, id
   `muse-session-provider`, v1.0.0): exactly one invocable tool,
   `session.dispatch` (pinned; capabilities mode `discovered`, on drift
   `refuse-and-rediscover`, TTL 900 s); async jobs with
   `report-stage-state` timeout semantics; receipts required on every call
   with fields `correlation_id, caller, plugin_id, tool, outcome,
-  duration_ms, error_code, detail`; emits `health.changed`,
+duration_ms, error_code, detail`; emits `health.changed`,
   `invocation.receipt`, `job.stage`; identity is the **bridge-token
   principal** (token-derived server-side, never caller-supplied);
   degraded modes declared (either data plane unreachable → DEGRADED,
@@ -64,7 +64,7 @@ dual-harness W7 remainder work, still riding the Omp-side builds.
 - **Single-writer enforcement** (adapter gates, CONFORMANCE C-08): kill
   switch (dispatch + claim), in-flight bound 3, hourly bound 10,
   wonder-without-reason refusal, **first-claim-wins**, claimant-only event
-  posting — all refused *before* any session work, all receipted
+  posting — all refused _before_ any session work, all receipted
   `GATE_REFUSAL`.
 - **Conformance** vs the dual-harness `CONTRACT.md` §13 checklist
   (C-01..C-16), run 2026-12-21, recorded in `contracts/CONFORMANCE.md`:
@@ -84,9 +84,9 @@ LIVE in main (phase 03, PR #64, merged 2026-12-20):
 - Shared protocol: `packages/shared/src/kanbanos-protocol/muse-bridge.ts`
   — wire methods `museBridge/status | connect | verify | disconnect`;
   status shape `KanbanOSMuseBridgeStatus {connected, endpoint?,
-  verifiedAt?}` (strict, no token field); failure reasons
+verifiedAt?}` (strict, no token field); failure reasons
   `token_rejected, unreachable, timeout, not_configured, not_connected,
-  invalid_endpoint, unexpected_response`. Spec: `specs/muse-bridge.md`.
+invalid_endpoint, unexpected_response`. Spec: `specs/muse-bridge.md`.
 - CLI port: `apps/kanbanos-cli/packages/bootstrap/src/muse-bridge-port.ts`
   — `createMuseBridgePort(...)`; active verification only (an endpoint
   must accept the token before anything is saved); credential keys
@@ -133,7 +133,7 @@ Also in-repo, and not to be confused with the Session Provider:
 
 - `packages/provider` — the model-provider registry/config layer
   (`registry.ts`, `registry-service.ts`, `resolver.ts`,
-  `account-provider-*`, config schemas). It manages *model* providers.
+  `account-provider-*`, config schemas). It manages _model_ providers.
 - `packages/session-control` — KanbanOS's own session-control contract
   (`@kanbanos/session-control`, `src/CONTRACT.md`): factories returning
   CLI 8 / App 13 methods, all `(trustedContext, input)`, wait feeds with
@@ -164,136 +164,132 @@ event), **KEEP-TRANSPORT** (transport/engine mechanics, named reason), or
 **REMOVE**. W3 re-verifies each REPLACE/EVENT site's event source before
 converting it; a classification here is a census verdict, not a proof the
 event source exists today.
+
 ### 2.1 Counts (measured, this census)
 
-| Construct | Sites | REPLACE-WITH-CONTINUUM | EVENT-DRIVEN | KEEP-TRANSPORT | REMOVE |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| setInterval | 95 | 11 | 37 | 47 | 0 |
-| setTimeout | 579 | 5 | 8 | 566 | 0 |
-| requestAnimationFrame | 118 | 0 | 6 | 112 | 0 |
-| while-loop | 84 | 4 | 15 | 64 | 1 |
-| for-loop | 61 | 2 | 3 | 56 | 0 |
-| **Total** | **937** | **22** | **69** | **845** | **1** |
+| Construct             |   Sites | REPLACE-WITH-CONTINUUM | EVENT-DRIVEN | KEEP-TRANSPORT | REMOVE |
+| --------------------- | ------: | ---------------------: | -----------: | -------------: | -----: |
+| setInterval           |      95 |                     11 |           37 |             47 |      0 |
+| setTimeout            |     579 |                      5 |            8 |            566 |      0 |
+| requestAnimationFrame |     118 |                      0 |            6 |            112 |      0 |
+| while-loop            |      84 |                      4 |           15 |             64 |      1 |
+| for-loop              |      61 |                      2 |            3 |             56 |      0 |
+| **Total**             | **937** |                 **22** |       **69** |        **845** |  **1** |
 
 By scope: packages 728, cli-workspace 204, apps 5.
 
 `setInterval` + `requestAnimationFrame` = 213 sites in this scope — the scaffold baseline of 270 (unstated scope) is superseded by this measured count.
 
-
 ### 2.2 REPLACE-WITH-CONTINUUM — the W3 work queue (22 sites)
 
-| Site | Construct | Enclosing symbol | Reason |
-| --- | --- | --- | --- |
-| `apps/kanbanos-cli/packages/adapters/src/mcp/oauth-interactive.ts:225` | while-loop | `followAuthorization` | followAuthorization deadline poll — OAuth/login chain wait (W4 FSM target) |
-| `apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-v4/commands/handlers/session-flow.ts:414` | setTimeout | `while` | IDLE_POLL loop waits for session idle inside a while — the session-control wait feed is the event source for exactly this |
-| `apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/mcp.ts:216` | while-loop | `waitForOAuthAuthorizationSnapshot` | waitForOAuthAuthorizationSnapshot deadline poll — login chain wait (W4 FSM target) |
-| `apps/kanbanos-cli/packages/core/src/tool/executor/background-tasks.ts:374` | setInterval | `if` | background-task timer — task lifecycle supervision belongs to the continuum/session feed |
-| `apps/kanbanos-cli/packages/core/src/tool/handlers/task-output.ts:271` | while-loop | `waitForTask` | waitForTask deadline poll over task state — task lifecycle; the session-control wait feed is the event source |
-| `apps/kanbanos-cli/packages/core/src/workflow/scheduler.ts:72` | while-loop | `while` | workflow scheduler main loop — workflow run state advancement; W3/W4 continuum target |
-| `packages/auth/src/oauth/device.ts:157` | for-loop | `for` | device-code flow polling loop — provider login chain (W4 FSM target) |
-| `packages/auth/src/provider-login-credential-entry.ts:174` | for-loop | `for` | credential-entry retry loop in the provider login chain (W4 FSM target) |
-| `packages/connectors/src/swarm-supervision.ts:160` | setInterval | `if` | periodic recheck of swarm supervision state — supervision state belongs to the continuum record, not a timer recheck |
-| `packages/desktop/src/scheduler/index.ts:431` | setInterval | `if` | scheduler poll tick: polls for due scheduled work — state advancement by polling; W3 converts the scheduler to continuum transitions |
-| `packages/services/src/bots/botsService.ts:9983` | setInterval | `if` | privateRecoveryTimer — bot service recovery cycle over connection state |
-| `packages/services/src/project/autoArchiveScheduler.ts:101` | setInterval | `start` | periodic scan for archivable projects — lifecycle scan over project state |
-| `packages/ui/src/BotsDialog.tsx:188` | setInterval | `pollBindResult` | pollBindResult — polls bot bind operation state (operation lifecycle) |
-| `packages/ui/src/BotsDialog.tsx:227` | setTimeout | `pollStatus` | pollStatus self-rescheduling poll (2 s) over bot status — operation lifecycle state |
-| `packages/ui/src/BotsDialog.tsx:294` | setInterval | `pollActivationState` | pollActivationState — polls bot activation state (operation lifecycle) |
-| `packages/ui/src/BotsDialog.tsx:456` | setInterval | `—` | pollRegistration interval — polls bot registration state (operation lifecycle) |
-| `packages/ui/src/hooks/useOffPeakTaskNotifications.ts:76` | setInterval | `tick` | ticks to poll off-peak task state — task lifecycle state |
-| `packages/ui/src/hooks/useSubstrateSession.ts:52` | setTimeout | `if` | poll() chain over substrate session state — session state belongs to the session event feed / continuum |
-| `packages/ui/src/lib/codingPlanQuotaResetCoordinator.ts:221` | setInterval | `if` | status poll coordinator for quota-reset state — provider/account state polling |
-| `packages/ui/src/root/useRootOAuthEffects.ts:247` | setInterval | `if` | OAuth completion poll inside the provider login chain — W4 login-chain FSM owns this wait |
-| `packages/ui/src/settings/McpSettingsSection.tsx:1014` | setTimeout | `scheduleNextRefresh` | scheduleNextRefresh poll while MCP servers start — server lifecycle state |
-| `packages/ui/src/settings/ToolkitSettings.tsx:157` | setTimeout | `ToolkitSettings` | STARTING_POLL_MS poll over toolkit startup state — connector/toolkit lifecycle state |
-
+| Site                                                                                                  | Construct   | Enclosing symbol                    | Reason                                                                                                                               |
+| ----------------------------------------------------------------------------------------------------- | ----------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `apps/kanbanos-cli/packages/adapters/src/mcp/oauth-interactive.ts:225`                                | while-loop  | `followAuthorization`               | followAuthorization deadline poll — OAuth/login chain wait (W4 FSM target)                                                           |
+| `apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol-v4/commands/handlers/session-flow.ts:414` | setTimeout  | `while`                             | IDLE_POLL loop waits for session idle inside a while — the session-control wait feed is the event source for exactly this            |
+| `apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/mcp.ts:216`                               | while-loop  | `waitForOAuthAuthorizationSnapshot` | waitForOAuthAuthorizationSnapshot deadline poll — login chain wait (W4 FSM target)                                                   |
+| `apps/kanbanos-cli/packages/core/src/tool/executor/background-tasks.ts:374`                           | setInterval | `if`                                | background-task timer — task lifecycle supervision belongs to the continuum/session feed                                             |
+| `apps/kanbanos-cli/packages/core/src/tool/handlers/task-output.ts:271`                                | while-loop  | `waitForTask`                       | waitForTask deadline poll over task state — task lifecycle; the session-control wait feed is the event source                        |
+| `apps/kanbanos-cli/packages/core/src/workflow/scheduler.ts:72`                                        | while-loop  | `while`                             | workflow scheduler main loop — workflow run state advancement; W3/W4 continuum target                                                |
+| `packages/auth/src/oauth/device.ts:157`                                                               | for-loop    | `for`                               | device-code flow polling loop — provider login chain (W4 FSM target)                                                                 |
+| `packages/auth/src/provider-login-credential-entry.ts:174`                                            | for-loop    | `for`                               | credential-entry retry loop in the provider login chain (W4 FSM target)                                                              |
+| `packages/connectors/src/swarm-supervision.ts:160`                                                    | setInterval | `if`                                | periodic recheck of swarm supervision state — supervision state belongs to the continuum record, not a timer recheck                 |
+| `packages/desktop/src/scheduler/index.ts:431`                                                         | setInterval | `if`                                | scheduler poll tick: polls for due scheduled work — state advancement by polling; W3 converts the scheduler to continuum transitions |
+| `packages/services/src/bots/botsService.ts:9983`                                                      | setInterval | `if`                                | privateRecoveryTimer — bot service recovery cycle over connection state                                                              |
+| `packages/services/src/project/autoArchiveScheduler.ts:101`                                           | setInterval | `start`                             | periodic scan for archivable projects — lifecycle scan over project state                                                            |
+| `packages/ui/src/BotsDialog.tsx:188`                                                                  | setInterval | `pollBindResult`                    | pollBindResult — polls bot bind operation state (operation lifecycle)                                                                |
+| `packages/ui/src/BotsDialog.tsx:227`                                                                  | setTimeout  | `pollStatus`                        | pollStatus self-rescheduling poll (2 s) over bot status — operation lifecycle state                                                  |
+| `packages/ui/src/BotsDialog.tsx:294`                                                                  | setInterval | `pollActivationState`               | pollActivationState — polls bot activation state (operation lifecycle)                                                               |
+| `packages/ui/src/BotsDialog.tsx:456`                                                                  | setInterval | `—`                                 | pollRegistration interval — polls bot registration state (operation lifecycle)                                                       |
+| `packages/ui/src/hooks/useOffPeakTaskNotifications.ts:76`                                             | setInterval | `tick`                              | ticks to poll off-peak task state — task lifecycle state                                                                             |
+| `packages/ui/src/hooks/useSubstrateSession.ts:52`                                                     | setTimeout  | `if`                                | poll() chain over substrate session state — session state belongs to the session event feed / continuum                              |
+| `packages/ui/src/lib/codingPlanQuotaResetCoordinator.ts:221`                                          | setInterval | `if`                                | status poll coordinator for quota-reset state — provider/account state polling                                                       |
+| `packages/ui/src/root/useRootOAuthEffects.ts:247`                                                     | setInterval | `if`                                | OAuth completion poll inside the provider login chain — W4 login-chain FSM owns this wait                                            |
+| `packages/ui/src/settings/McpSettingsSection.tsx:1014`                                                | setTimeout  | `scheduleNextRefresh`               | scheduleNextRefresh poll while MCP servers start — server lifecycle state                                                            |
+| `packages/ui/src/settings/ToolkitSettings.tsx:157`                                                    | setTimeout  | `ToolkitSettings`                   | STARTING_POLL_MS poll over toolkit startup state — connector/toolkit lifecycle state                                                 |
 
 ### 2.2 EVENT-DRIVEN — the W3 work queue (69 sites)
 
-| Site | Construct | Enclosing symbol | Reason |
-| --- | --- | --- | --- |
-| `apps/dev-docs/src/App.tsx:1110` | setInterval | `if` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `apps/dev-docs/src/App.tsx:1142` | setInterval | `if` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `apps/kanbanos-cli/packages/adapters/src/mcp/official-auth.ts:391` | while-loop | `while` | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site) |
-| `apps/kanbanos-cli/packages/android-emulator-plugin/src/providers/avd.ts:139` | while-loop | `waitForStartedDevice` | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site) |
-| `apps/kanbanos-cli/packages/android-emulator-plugin/src/providers/avd.ts:163` | while-loop | `waitForReadyTarget` | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site) |
-| `apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts:343` | setTimeout | `scheduleNextRefresh` | scheduleNextRefresh chain over connector boot rounds — a probe round completes as an event |
-| `apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server.ts:400` | while-loop | `isTrustedNow` | polls substrate attachStatus until trusted — attach state is emitted by the substrate client |
-| `apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server.ts:602` | while-loop | `reloadBounded` | waits out substrate reverify-in-flight by polling — reverify completion is an event |
-| `apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server.ts:630` | while-loop | `if` | waits out substrate reverify-in-flight by polling — reverify completion is an event |
-| `apps/kanbanos-cli/packages/debug/src/App.tsx:1060` | setTimeout | `scheduleRefresh` | scheduleRefresh poll in the debug surface — state refresh on events |
-| `apps/kanbanos-cli/packages/tui/src/app-mcp-status.ts:27` | setTimeout | `scheduleRefresh` | scheduleRefresh poll over MCP status — status changes are events |
-| `packages/desktop/src/renderer/src/performanceTimelineCleanup.ts:13` | setInterval | `if` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `packages/kanbanos-server-cli/src/cli.ts:866` | while-loop | `facts` | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site) |
-| `packages/kanbanos-server-cli/src/cli.ts:943` | while-loop | `waitForControlReady` | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site) |
-| `packages/kanbanos-server-cli/src/cli.ts:960` | while-loop | `waitForSupervisorReady` | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site) |
-| `packages/kanbanos-server-cli/src/runtime/shutdownWait.ts:36` | while-loop | `waitForServerStopped` | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site) |
-| `packages/kanbanos-server-cli/src/runtime/updateReadiness.ts:14` | while-loop | `waitForUpdateReady` | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site) |
-| `packages/provider-node/src/personal-provider-config-repository.ts:192` | setTimeout | `write` | #pollingTimer polls the personal provider config file — filesystem watch is the event source |
-| `packages/provider-node/src/provider-config-runtime.ts:121` | setInterval | `—` | polls provider config for changes — filesystem watch is the event source |
-| `packages/services/src/bots/botsService.ts:3261` | setInterval | `if` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `packages/services/src/subagents/subagentRuntimeConfig.ts:143` | while-loop | `completed` | do-while spin until no config scope is busy — scope-idle is an event |
-| `packages/ui/src/BotsDialog.tsx:160` | setInterval | `—` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/LexicalChatInput.tsx:1320` | setInterval | `if` | retry loop waiting for the editor bridge to attach — attach is an event, not a 100 ms poll |
-| `packages/ui/src/WorkspaceHeaderSections/WorkspaceLastActivity.tsx:11` | setInterval | `WorkspaceLastActivity` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/app-shell/SidePaneTabOverview.tsx:130` | setInterval | `if` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/app-shell/WorkflowRunPhaseList.tsx:186` | setInterval | `—` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/board/BoardMainView.tsx:41` | setInterval | `useNowMs` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/browser-use/useBrowserScreenshotSurfaceReady.ts:149` | requestAnimationFrame | `run` | frame-retry until the screenshot surface is ready — readiness is an event |
-| `packages/ui/src/chat-input-toolbar/contextUsage.tsx:416` | setInterval | `expired` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `packages/ui/src/components/ai-elements/chat-loading.tsx:200` | setInterval | `tick` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `packages/ui/src/components/ai-elements/markdown-table.tsx:784` | requestAnimationFrame | `if` | per-frame rect-watch poll — ResizeObserver is the event source |
-| `packages/ui/src/components/ai-elements/markdown-table.tsx:791` | requestAnimationFrame | `if` | per-frame rect-watch poll — ResizeObserver is the event source |
-| `packages/ui/src/components/ai-elements/reasoning.tsx:140` | setInterval | `updateDuration` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `packages/ui/src/components/coding-plan-quota-reset/CodingPlanQuotaResetDialog.tsx:165` | setInterval | `if` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/components/coding-plan-quota-reset/CodingPlanQuotaResetOpportunity.tsx:51` | setInterval | `if` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `packages/ui/src/components/marketing-touch/marketingTouchPoller.ts:56` | setTimeout | `if` | self-rescheduling refresh poll — marketing-touch state arrives as service events |
-| `packages/ui/src/components/ui/code-viewer.tsx:769` | requestAnimationFrame | `if` | frame-retry until the focused line can scroll — layout event replaces the retry |
-| `packages/ui/src/components/ui/code-viewer.tsx:775` | requestAnimationFrame | `if` | frame-retry until the focused line can scroll — layout event replaces the retry |
-| `packages/ui/src/components/workflow-graph/use-now-ticker.ts:19` | setInterval | `useNowTicker` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/hooks/useBackgroundBashOutput.ts:59` | setTimeout | `request` | poll() while a background bash run is 'running' — run output/completion is a stream event |
-| `packages/ui/src/hooks/useBotGroupMemberNames.ts:36` | setInterval | `refresh` | 60 s refresh of bot group membership — membership changes are service events |
-| `packages/ui/src/hooks/useBuiltinAgentCli.ts:296` | while-loop | `while` | waits on built-in agent CLI install state — install completion is an event |
-| `packages/ui/src/hooks/useBuiltinAgentCli.ts:330` | while-loop | `while` | progress<100 poll over CLI download/install progress — progress is emitted by the installer |
-| `packages/ui/src/hooks/useCodingPlanQuotaResetUi.ts:711` | setInterval | `if` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/hooks/useDeveloperToolsVisibility.ts:29` | setInterval | `handleStorage` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `packages/ui/src/hooks/useRunningBackgroundTaskElapsedClock.ts:13` | setInterval | `if` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `packages/ui/src/hooks/useSessionDebug.ts:53` | setTimeout | `refresh` | self-rescheduling debug refresh — debug state can refresh on session events |
-| `packages/ui/src/hooks/useWebRemoteControlStatus.ts:83` | setInterval | `syncStatus` | polls web-remote-control status — connection state has an event source in the transport |
-| `packages/ui/src/hooks/useWorkflowRunArtifactData.ts:132` | for-loop | `if` | retry loop fetching workflow-run artefact data — fetch completion/retry belongs to the query layer's event model |
-| `packages/ui/src/hooks/useWorkflowRunArtifactData.ts:140` | for-loop | `if` | retry loop fetching workflow-run artefact data — fetch completion/retry belongs to the query layer's event model |
-| `packages/ui/src/project-sidebar/RemoteConnectionProgressSection.tsx:30` | setInterval | `useNow` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/project-sidebar/task-reveal.ts:80` | requestAnimationFrame | `schedule` | frame-retry until the task row exists — render/mutation event replaces the retry |
-| `packages/ui/src/remote-connection/RemoteConnectionConnectingStep.tsx:342` | setInterval | `—` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/resource-manager/NetworkSection.tsx:44` | setTimeout | `refresh` | self-rescheduling refresh (500 ms) over network state — service events are the source |
-| `packages/ui/src/resource-manager/ResourceManagerApp.tsx:89` | setInterval | `refresh` | periodic refresh of resource state — resource manager has service events |
-| `packages/ui/src/root/GlobalDatabaseStartupLoading.tsx:33` | setInterval | `GlobalDatabaseStartupLoading` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/root/useRemoteWorkspaceHistory.ts:1267` | setInterval | `for` | polls remote workspace history — remote session events are the source |
-| `packages/ui/src/settings/AutomationEditView.tsx:1403` | setInterval | `if` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `packages/ui/src/settings/AutomationsSection.tsx:808` | setInterval | `delay` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `packages/ui/src/settings/MemorySettingsViewer.tsx:49` | setInterval | `MemorySettingsViewer` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/settings/SourceServerManagementPanel.tsx:332` | setInterval | `—` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/settings/cuaPermissionRestartVerify.ts:44` | for-loop | `for` | verify-by-retry loop after CUA permission restart — permission state change is an OS event |
-| `packages/ui/src/v4/ConversationStatusPanel.tsx:835` | setInterval | `SubagentStatusSection` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/v4/ConversationTimeline.tsx:709` | setInterval | `if` | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
-| `packages/ui/src/v4/WorkflowNotificationHoleRow.tsx:71` | setInterval | `WorkflowNotificationHoleRow` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/v4/WorkflowNotificationToolRow.tsx:178` | setInterval | `WorkflowNotificationBaseRow` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/v4/composer/V4ComposerToolbar.tsx:140` | setInterval | `HighspeedCountdown` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers |
-| `packages/ui/src/web-remote-control/WebRemoteControlDialog.tsx:248` | setInterval | `pollWebRemoteControlStatus` | pollWebRemoteControlStatus — connection status poll; transport emits state changes |
-| `packages/web/src/auth/webAuthService.ts:303` | while-loop | `while` | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site) |
-
+| Site                                                                                        | Construct             | Enclosing symbol               | Reason                                                                                                                                |
+| ------------------------------------------------------------------------------------------- | --------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/dev-docs/src/App.tsx:1110`                                                            | setInterval           | `if`                           | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `apps/dev-docs/src/App.tsx:1142`                                                            | setInterval           | `if`                           | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `apps/kanbanos-cli/packages/adapters/src/mcp/official-auth.ts:391`                          | while-loop            | `while`                        | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site)                  |
+| `apps/kanbanos-cli/packages/android-emulator-plugin/src/providers/avd.ts:139`               | while-loop            | `waitForStartedDevice`         | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site)                  |
+| `apps/kanbanos-cli/packages/android-emulator-plugin/src/providers/avd.ts:163`               | while-loop            | `waitForReadyTarget`           | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site)                  |
+| `apps/kanbanos-cli/packages/bootstrap/src/connectors-boot/index.ts:343`                     | setTimeout            | `scheduleNextRefresh`          | scheduleNextRefresh chain over connector boot rounds — a probe round completes as an event                                            |
+| `apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server.ts:400`                  | while-loop            | `isTrustedNow`                 | polls substrate attachStatus until trusted — attach state is emitted by the substrate client                                          |
+| `apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server.ts:602`                  | while-loop            | `reloadBounded`                | waits out substrate reverify-in-flight by polling — reverify completion is an event                                                   |
+| `apps/kanbanos-cli/packages/bootstrap/src/kanbanos-protocol/server.ts:630`                  | while-loop            | `if`                           | waits out substrate reverify-in-flight by polling — reverify completion is an event                                                   |
+| `apps/kanbanos-cli/packages/debug/src/App.tsx:1060`                                         | setTimeout            | `scheduleRefresh`              | scheduleRefresh poll in the debug surface — state refresh on events                                                                   |
+| `apps/kanbanos-cli/packages/tui/src/app-mcp-status.ts:27`                                   | setTimeout            | `scheduleRefresh`              | scheduleRefresh poll over MCP status — status changes are events                                                                      |
+| `packages/desktop/src/renderer/src/performanceTimelineCleanup.ts:13`                        | setInterval           | `if`                           | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `packages/kanbanos-server-cli/src/cli.ts:866`                                               | while-loop            | `facts`                        | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site)                  |
+| `packages/kanbanos-server-cli/src/cli.ts:943`                                               | while-loop            | `waitForControlReady`          | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site)                  |
+| `packages/kanbanos-server-cli/src/cli.ts:960`                                               | while-loop            | `waitForSupervisorReady`       | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site)                  |
+| `packages/kanbanos-server-cli/src/runtime/shutdownWait.ts:36`                               | while-loop            | `waitForServerStopped`         | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site)                  |
+| `packages/kanbanos-server-cli/src/runtime/updateReadiness.ts:14`                            | while-loop            | `waitForUpdateReady`           | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site)                  |
+| `packages/provider-node/src/personal-provider-config-repository.ts:192`                     | setTimeout            | `write`                        | #pollingTimer polls the personal provider config file — filesystem watch is the event source                                          |
+| `packages/provider-node/src/provider-config-runtime.ts:121`                                 | setInterval           | `—`                            | polls provider config for changes — filesystem watch is the event source                                                              |
+| `packages/services/src/bots/botsService.ts:3261`                                            | setInterval           | `if`                           | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `packages/services/src/subagents/subagentRuntimeConfig.ts:143`                              | while-loop            | `completed`                    | do-while spin until no config scope is busy — scope-idle is an event                                                                  |
+| `packages/ui/src/BotsDialog.tsx:160`                                                        | setInterval           | `—`                            | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/LexicalChatInput.tsx:1320`                                                 | setInterval           | `if`                           | retry loop waiting for the editor bridge to attach — attach is an event, not a 100 ms poll                                            |
+| `packages/ui/src/WorkspaceHeaderSections/WorkspaceLastActivity.tsx:11`                      | setInterval           | `WorkspaceLastActivity`        | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/app-shell/SidePaneTabOverview.tsx:130`                                     | setInterval           | `if`                           | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/app-shell/WorkflowRunPhaseList.tsx:186`                                    | setInterval           | `—`                            | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/board/BoardMainView.tsx:41`                                                | setInterval           | `useNowMs`                     | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/browser-use/useBrowserScreenshotSurfaceReady.ts:149`                       | requestAnimationFrame | `run`                          | frame-retry until the screenshot surface is ready — readiness is an event                                                             |
+| `packages/ui/src/chat-input-toolbar/contextUsage.tsx:416`                                   | setInterval           | `expired`                      | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `packages/ui/src/components/ai-elements/chat-loading.tsx:200`                               | setInterval           | `tick`                         | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `packages/ui/src/components/ai-elements/markdown-table.tsx:784`                             | requestAnimationFrame | `if`                           | per-frame rect-watch poll — ResizeObserver is the event source                                                                        |
+| `packages/ui/src/components/ai-elements/markdown-table.tsx:791`                             | requestAnimationFrame | `if`                           | per-frame rect-watch poll — ResizeObserver is the event source                                                                        |
+| `packages/ui/src/components/ai-elements/reasoning.tsx:140`                                  | setInterval           | `updateDuration`               | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `packages/ui/src/components/coding-plan-quota-reset/CodingPlanQuotaResetDialog.tsx:165`     | setInterval           | `if`                           | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/components/coding-plan-quota-reset/CodingPlanQuotaResetOpportunity.tsx:51` | setInterval           | `if`                           | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `packages/ui/src/components/marketing-touch/marketingTouchPoller.ts:56`                     | setTimeout            | `if`                           | self-rescheduling refresh poll — marketing-touch state arrives as service events                                                      |
+| `packages/ui/src/components/ui/code-viewer.tsx:769`                                         | requestAnimationFrame | `if`                           | frame-retry until the focused line can scroll — layout event replaces the retry                                                       |
+| `packages/ui/src/components/ui/code-viewer.tsx:775`                                         | requestAnimationFrame | `if`                           | frame-retry until the focused line can scroll — layout event replaces the retry                                                       |
+| `packages/ui/src/components/workflow-graph/use-now-ticker.ts:19`                            | setInterval           | `useNowTicker`                 | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/hooks/useBackgroundBashOutput.ts:59`                                       | setTimeout            | `request`                      | poll() while a background bash run is 'running' — run output/completion is a stream event                                             |
+| `packages/ui/src/hooks/useBotGroupMemberNames.ts:36`                                        | setInterval           | `refresh`                      | 60 s refresh of bot group membership — membership changes are service events                                                          |
+| `packages/ui/src/hooks/useBuiltinAgentCli.ts:296`                                           | while-loop            | `while`                        | waits on built-in agent CLI install state — install completion is an event                                                            |
+| `packages/ui/src/hooks/useBuiltinAgentCli.ts:330`                                           | while-loop            | `while`                        | progress<100 poll over CLI download/install progress — progress is emitted by the installer                                           |
+| `packages/ui/src/hooks/useCodingPlanQuotaResetUi.ts:711`                                    | setInterval           | `if`                           | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/hooks/useDeveloperToolsVisibility.ts:29`                                   | setInterval           | `handleStorage`                | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `packages/ui/src/hooks/useRunningBackgroundTaskElapsedClock.ts:13`                          | setInterval           | `if`                           | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `packages/ui/src/hooks/useSessionDebug.ts:53`                                               | setTimeout            | `refresh`                      | self-rescheduling debug refresh — debug state can refresh on session events                                                           |
+| `packages/ui/src/hooks/useWebRemoteControlStatus.ts:83`                                     | setInterval           | `syncStatus`                   | polls web-remote-control status — connection state has an event source in the transport                                               |
+| `packages/ui/src/hooks/useWorkflowRunArtifactData.ts:132`                                   | for-loop              | `if`                           | retry loop fetching workflow-run artefact data — fetch completion/retry belongs to the query layer's event model                      |
+| `packages/ui/src/hooks/useWorkflowRunArtifactData.ts:140`                                   | for-loop              | `if`                           | retry loop fetching workflow-run artefact data — fetch completion/retry belongs to the query layer's event model                      |
+| `packages/ui/src/project-sidebar/RemoteConnectionProgressSection.tsx:30`                    | setInterval           | `useNow`                       | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/project-sidebar/task-reveal.ts:80`                                         | requestAnimationFrame | `schedule`                     | frame-retry until the task row exists — render/mutation event replaces the retry                                                      |
+| `packages/ui/src/remote-connection/RemoteConnectionConnectingStep.tsx:342`                  | setInterval           | `—`                            | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/resource-manager/NetworkSection.tsx:44`                                    | setTimeout            | `refresh`                      | self-rescheduling refresh (500 ms) over network state — service events are the source                                                 |
+| `packages/ui/src/resource-manager/ResourceManagerApp.tsx:89`                                | setInterval           | `refresh`                      | periodic refresh of resource state — resource manager has service events                                                              |
+| `packages/ui/src/root/GlobalDatabaseStartupLoading.tsx:33`                                  | setInterval           | `GlobalDatabaseStartupLoading` | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/root/useRemoteWorkspaceHistory.ts:1267`                                    | setInterval           | `for`                          | polls remote workspace history — remote session events are the source                                                                 |
+| `packages/ui/src/settings/AutomationEditView.tsx:1403`                                      | setInterval           | `if`                           | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `packages/ui/src/settings/AutomationsSection.tsx:808`                                       | setInterval           | `delay`                        | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `packages/ui/src/settings/MemorySettingsViewer.tsx:49`                                      | setInterval           | `MemorySettingsViewer`         | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/settings/SourceServerManagementPanel.tsx:332`                              | setInterval           | `—`                            | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/settings/cuaPermissionRestartVerify.ts:44`                                 | for-loop              | `for`                          | verify-by-retry loop after CUA permission restart — permission state change is an OS event                                            |
+| `packages/ui/src/v4/ConversationStatusPanel.tsx:835`                                        | setInterval           | `SubagentStatusSection`        | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/v4/ConversationTimeline.tsx:709`                                           | setInterval           | `if`                           | periodic refresh of external/service state — the owning service's events replace the interval (W3 verifies the event source per site) |
+| `packages/ui/src/v4/WorkflowNotificationHoleRow.tsx:71`                                     | setInterval           | `WorkflowNotificationHoleRow`  | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/v4/WorkflowNotificationToolRow.tsx:178`                                    | setInterval           | `WorkflowNotificationBaseRow`  | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/v4/composer/V4ComposerToolbar.tsx:140`                                     | setInterval           | `HighspeedCountdown`           | wall-clock display ticker (setNow(Date.now())) — one shared clock/event source replaces per-component tickers                         |
+| `packages/ui/src/web-remote-control/WebRemoteControlDialog.tsx:248`                         | setInterval           | `pollWebRemoteControlStatus`   | pollWebRemoteControlStatus — connection status poll; transport emits state changes                                                    |
+| `packages/web/src/auth/webAuthService.ts:303`                                               | while-loop            | `while`                        | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site)                  |
 
 ### 2.3 REMOVE (1 site)
 
 - `apps/kanbanos-cli/packages/core/src/repl/executors.ts:55` (while-loop) — comment text describing a while(true) hazard — not a construct; detector false positive, no code to migrate
 
-No other site met the REMOVE bar at census time: removal requires proof of deadness (a dead-code pass is W3's job). Named REMOVE *candidates* for W3 adjudication keep their §2.2 census classification meanwhile (REMOVE candidacy does not reclassify them KEEP): `packages/desktop/src/renderer/src/performanceTimelineCleanup.ts:13` is EVENT-DRIVEN (browser buffer housekeeping); in `packages/ui/src/BotsDialog.tsx`, `:160` is EVENT-DRIVEN (the wall-clock display ticker) and `:188`, `:227`, `:294`, and `:456` are REPLACE-WITH-CONTINUUM (the `pollBindResult`, `pollStatus`, `pollActivationState`, and `pollRegistration` state polls) — all five are W3 work-queue sites in §2.2; only `packages/desktop/src/main/armsBrowserPerfLoadNudge.ts:22,53` (self-rescheduling telemetry nudge) are classified KEEP-TRANSPORT.
-
+No other site met the REMOVE bar at census time: removal requires proof of deadness (a dead-code pass is W3's job). Named REMOVE _candidates_ for W3 adjudication keep their §2.2 census classification meanwhile (REMOVE candidacy does not reclassify them KEEP): `packages/desktop/src/renderer/src/performanceTimelineCleanup.ts:13` is EVENT-DRIVEN (browser buffer housekeeping); in `packages/ui/src/BotsDialog.tsx`, `:160` is EVENT-DRIVEN (the wall-clock display ticker) and `:188`, `:227`, `:294`, and `:456` are REPLACE-WITH-CONTINUUM (the `pollBindResult`, `pollStatus`, `pollActivationState`, and `pollRegistration` state polls) — all five are W3 work-queue sites in §2.2; only `packages/desktop/src/main/armsBrowserPerfLoadNudge.ts:22,53` (self-rescheduling telemetry nudge) are classified KEEP-TRANSPORT.
 
 ### 2.4 KEEP-TRANSPORT — full site listing by surface (845 sites)
 
 Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred work / single backoff step — not a repeat loop) · **K2** frame scheduling or render loop (`requestAnimationFrame`) · **K3** transport heartbeat / keepalive / ack-window timer · **K4** telemetry sampling / flush / diagnostics timer · **K5** stream/message pump or async work loop (iteration is the transport) · **K6** synchronous scan/parse/walk loop (terminates on input; not time-based) · **K7** periodic mechanics (supervision / process / transport upkeep; no app-state lifecycle polled) · **K8** deadline guard / sleep helper / bounded retry-backoff timer (chain-flagged by the detector, one-shot semantics).
-
 
 #### Surface: `auth`
 
@@ -301,7 +297,6 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `packages/auth/src/oauth/http.ts` — L49 for-loop·K5, L91 setTimeout·K1
 - `packages/auth/src/oauth/loopback.ts` — L93 setTimeout·K1, L209 setTimeout·K1
 - `packages/auth/src/util.ts` — L28 setTimeout·K1
-
 
 #### Surface: `cli:adapters`
 
@@ -346,13 +341,11 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `apps/kanbanos-cli/packages/adapters/src/storage/workspace-hook-trust-store.ts` — L324 while-loop·K5, L567 setTimeout·K1
 - `apps/kanbanos-cli/packages/adapters/src/watch/watched-source.ts` — L40 setTimeout·K1, L401 setTimeout·K1
 
-
 #### Surface: `cli:android-emulator-plugin`
 
 - `apps/kanbanos-cli/packages/android-emulator-plugin/src/lib/run.ts` — L47 setTimeout·K1
 - `apps/kanbanos-cli/packages/android-emulator-plugin/src/providers/avd.ts` — L203 setTimeout·K1
 - `apps/kanbanos-cli/packages/android-emulator-plugin/src/providers/screenshot.ts` — L45 setTimeout·K1
-
 
 #### Surface: `cli:bootstrap`
 
@@ -387,7 +380,6 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `apps/kanbanos-cli/packages/bootstrap/src/plugin-startup-budget/module.ts` — L56 setTimeout·K1
 - `apps/kanbanos-cli/packages/bootstrap/src/process-resource-sampler.ts` — L44 setInterval·K3, L80 setInterval·K3, L81 setInterval·K3, L188 setInterval·K3
 
-
 #### Surface: `cli:cli`
 
 - `apps/kanbanos-cli/packages/cli/src/env.ts` — L68 while-loop·K6
@@ -396,7 +388,6 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `apps/kanbanos-cli/packages/cli/src/protocol-lifecycle.ts` — L40 setTimeout·K8, L43 setTimeout·K8
 - `apps/kanbanos-cli/packages/cli/src/shutdown.ts` — L87 setTimeout·K1, L116 setTimeout·K1, L134 setTimeout·K1
 - `apps/kanbanos-cli/packages/cli/src/tui-workspace-git.ts` — L70 setTimeout·K1
-
 
 #### Surface: `cli:core`
 
@@ -426,11 +417,9 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `apps/kanbanos-cli/packages/core/src/tool/handlers/bash-readonly-policy-argv-io.ts` — L77 for-loop·K6
 - `apps/kanbanos-cli/packages/core/src/tool/handlers/task-output.ts` — L283 setTimeout·K1
 
-
 #### Surface: `cli:debug`
 
 - `apps/kanbanos-cli/packages/debug/src/App.tsx` — L506 setTimeout·K1, L686 requestAnimationFrame·K2, L688 requestAnimationFrame·K2, L1128 setTimeout·K1
-
 
 #### Surface: `cli:dynamic-workflow`
 
@@ -439,39 +428,32 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `apps/kanbanos-cli/packages/dynamic-workflow/src/analysis/domain.ts` — L517 while-loop·K6
 - `apps/kanbanos-cli/packages/dynamic-workflow/src/analysis/fanout-cardinality.ts` — L33 for-loop·K6
 
-
 #### Surface: `cli:dynamic-workflow-runtime`
 
 - `apps/kanbanos-cli/packages/dynamic-workflow-runtime/src/harness.ts` — L442 setTimeout·K1
-
 
 #### Surface: `cli:ios-simulator-plugin`
 
 - `apps/kanbanos-cli/packages/ios-simulator-plugin/src/lib/run.ts` — L36 setTimeout·K1
 
-
 #### Surface: `cli:kanbanos-site-plugin`
 
 - `apps/kanbanos-cli/packages/kanbanos-site-plugin/src/ui/main.tsx` — L123 setTimeout·K1, L196 setTimeout·K1, L395 setTimeout·K1
 
-
 #### Surface: `cli:telemetry`
 
 - `apps/kanbanos-cli/packages/telemetry/src/otlp-exporter.ts` — L286 setTimeout·K1
-
 
 #### Surface: `cli:tui`
 
 - `apps/kanbanos-cli/packages/tui/src/app-motion.tsx` — L128 setInterval·K3, L142 setInterval·K3
 - `apps/kanbanos-cli/packages/tui/src/app-shiki-highlighter.ts` — L144 setTimeout·K1
 
-
 #### Surface: `client`
 
 - `packages/client/src/webRemoteControlAcknowledgedRelayDeadline.ts` — L42 setTimeout·K1
 - `packages/client/src/webRemoteControlAcknowledgedRelayProtocol.ts` — L339 setTimeout·K1
 - `packages/client/src/webRemoteControlRelayProtocol.ts` — L85 setTimeout·K1
-
 
 #### Surface: `connectors`
 
@@ -482,11 +464,9 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `packages/connectors/src/substrate-session.ts` — L180 setTimeout·K1
 - `packages/connectors/src/substrate-supervision.ts` — L263 setTimeout·K1, L294 setTimeout·K1, L464 setTimeout·K8
 
-
 #### Surface: `design-runtime`
 
 - `packages/design-runtime/src/pageRuntime.ts` — L188 requestAnimationFrame·K2, L215 while-loop·K6
-
 
 #### Surface: `desktop`
 
@@ -573,18 +553,15 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `packages/desktop/src/shared/armsBrowserInit.ts` — L55 setTimeout·K1
 - `packages/desktop/src/shared/armsRumBridgeForward.ts` — L77 setTimeout·K1
 
-
 #### Surface: `dev-docs`
 
 - `apps/dev-docs/src/capability-map/CapabilityMapView.tsx` — L249 requestAnimationFrame·K2
 - `apps/dev-docs/src/feature-boundary-graph/FeatureBoundaryGraphView.tsx` — L294 requestAnimationFrame·K2, L303 requestAnimationFrame·K2
 
-
 #### Surface: `duet-connector`
 
 - `packages/duet-connector/src/exec.ts` — L60 setTimeout·K8
 - `packages/duet-connector/src/substrate.ts` — L31 setTimeout·K1
-
 
 #### Surface: `kanbanos-server-cli`
 
@@ -604,11 +581,9 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `packages/kanbanos-server-cli/src/server-core/http.ts` — L65 while-loop·K5, L66 setTimeout·K1
 - `packages/kanbanos-server-cli/src/supervisor/supervisor.ts` — L286 setTimeout·K8, L289 setTimeout·K8, L471 setTimeout·K1, L557 setInterval·K3
 
-
 #### Surface: `provider`
 
 - `packages/provider/src/config-service.ts` — L1821 setTimeout·K1
-
 
 #### Surface: `provider-node`
 
@@ -625,11 +600,9 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `packages/provider-node/src/openai-responses-client.ts` — L141 setTimeout·K1
 - `packages/provider-node/src/openrouter-client.ts` — L148 setTimeout·K1
 
-
 #### Surface: `realm-client`
 
 - `packages/realm-client/src/plugin/realm/transport.ts` — L160 setTimeout·K1, L382 for-loop·K5, L432 setTimeout·K1, L554 for-loop·K5
-
 
 #### Surface: `rpc`
 
@@ -637,7 +610,6 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `packages/rpc/src/persistent-protocol.ts` — L167 while-loop·K6, L252 setInterval·K3, L265 setInterval·K3
 - `packages/rpc/src/protocol.ts` — L262 while-loop·K6, L326 setTimeout·K8, L334 setTimeout·K1
 - `packages/rpc/src/remote.ts` — L310 setTimeout·K1
-
 
 #### Surface: `server`
 
@@ -650,7 +622,6 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `packages/server/src/remote/remoteDeployLock.ts` — L175 setTimeout·K1, L216 setTimeout·K1
 - `packages/server/src/remote/wsl-backend.ts` — L520 setTimeout·K1
 - `packages/server/src/stdio-lifecycle.ts` — L61 setTimeout·K1
-
 
 #### Surface: `services`
 
@@ -723,7 +694,6 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `packages/services/src/telemetry/telemetryCore.ts` — L175 setTimeout·K1, L391 setTimeout·K1, L532 setTimeout·K1
 - `packages/services/src/windows-runtime-host/index.ts` — L71 setTimeout·K1
 
-
 #### Surface: `shared`
 
 - `packages/shared/src/conversation-telemetry/conversationTelemetryEngine.ts` — L774 setTimeout·K1
@@ -733,12 +703,10 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `packages/shared/src/web-remote-relay/adapters/heartbeat.ts` — L19 setTimeout·K1, L31 setTimeout·K1
 - `packages/shared/src/workspace-hook-config.ts` — L313 while-loop·K5, L349 while-loop·K5, L539 setTimeout·K1
 
-
 #### Surface: `stream-animate`
 
 - `packages/stream-animate/src/App.tsx` — L53 setInterval·K7
 - `packages/stream-animate/src/server/deepseekRunner.ts` — L93 for-loop·K5, L216 for-loop·K5
-
 
 #### Surface: `ui`
 
@@ -913,7 +881,6 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 - `packages/ui/src/workspace-file-tree/WorkspaceFileTreeStickyFolders.tsx` — L63 requestAnimationFrame·K2
 - `packages/ui/src/workspace-file-tree/useWorkspaceFileTreeData.ts` — L43 setTimeout·K1, L572 setTimeout·K1
 
-
 #### Surface: `web`
 
 - `packages/web/src/auth/webAuthService.ts` — L292 setTimeout·K1
@@ -932,7 +899,7 @@ Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred 
 ## 3. State-machine census — implicit machines and the one explicit FSM
 
 The scaffold assumed no FSM library and no FSM in the repo. Measured
-correction: there is no FSM *library* (no `xstate`/`robot3` in any
+correction: there is no FSM _library_ (no `xstate`/`robot3` in any
 `package.json`), but there **is** one hand-rolled explicit FSM —
 `packages/auth` — and it is the pattern donor for the W2 kernel. Everything
 else below is an implicit machine: states exist as enums, string unions, or
@@ -943,22 +910,22 @@ mutate them.
 
 - Encoding: `packages/auth/src/state-machine.ts` — `AUTH_STATES`
   (`signed_out, signing_in, signed_in, refreshing, refresh_failed,
-  reauth_required, revoked, offline, rate_limited`), `AUTH_EVENTS` (13:
+reauth_required, revoked, offline, rate_limited`), `AUTH_EVENTS` (13:
   `begin_sign_in, sign_in_succeeded, sign_in_failed, token_expiring,
-  refresh_succeeded, refresh_failed_transient,
-  refresh_failed_invalid_grant, revoke, network_lost, network_restored,
-  rate_limited, rate_limit_cleared, sign_out`), an explicit `TRANSITIONS`
+refresh_succeeded, refresh_failed_transient,
+refresh_failed_invalid_grant, revoke, network_lost, network_restored,
+rate_limited, rate_limit_cleared, sign_out`), an explicit `TRANSITIONS`
   table ("anything not listed is an illegal transition"), `transition()`
   throwing on illegal transitions, per-state `AuthStateDescription`s.
 - W4 target note: do not rewrite this machine; the W2 kernel generalises
   its shape (table + illegal-transition refusal + descriptions). W4's
-  login-chain FSM (§3.2) sits *above* it.
+  login-chain FSM (§3.2) sits _above_ it.
 
 ### 3.2 Provider login chain — implicit
 
 - Encoding: `packages/auth/src/provider-login.ts` (791 lines) +
   per-provider flows `provider-login-{codex,cursor,devin,kilo,mistral,
-  muse,openrouter,snowflake,xai}.ts` + declarative rules in
+muse,openrouter,snowflake,xai}.ts` + declarative rules in
   `provider-login-flows.ts` + OAuth machinery in `packages/auth/src/oauth/`
   (`device.ts`, `pkce.ts`, `loopback.ts`, `authorize.ts`, `token.ts`,
   `state.ts`, `http.ts`); the port/materializer at
@@ -972,7 +939,7 @@ mutate them.
   materialized (a `personal` provider appears in the registry), failed.
   The bridge-token sub-chain has the only written state list
   (`specs/muse-bridge.md`): `absent → supplied → validating → valid |
-  token_rejected | unreachable | timeout | unexpected_response`.
+token_rejected | unreachable | timeout | unexpected_response`.
 - W4 target note: one explicit login-chain FSM on the W2 kernel, flows as
   data; the device-code/authorization polls in §2's REPLACE table are its
   wait states.
@@ -998,11 +965,11 @@ mutate them.
   `isWaitSatisfied`); feed discipline (epoch + strictly increasing
   revision, invalidation on gaps) in `src/CONTRACT.md`.
 - States as found: `unknown, idle, accepted, queued, running, completed,
-  interrupted, failed, needs_attention`. Settled = `completed,
-  interrupted, failed, needs_attention`.
+interrupted, failed, needs_attention`. Settled = `completed,
+interrupted, failed, needs_attention`.
 - W4 target note: this is the closest existing thing to a continuum
   record in the app. Alignment map for W2/W4: `accepted/queued ≈
-  proposed`, `running ≈ active`, `needs_attention ≈ gated`, settled
+proposed`, `running ≈ active`, `needs_attention ≈ gated`, settled
   states ≈ `landed` (with the operation receipt as evidence). The §2
   REPLACE sites `session-flow.ts:414` (IDLE_POLL) and
   `task-output.ts:271` (waitForTask) poll against exactly this machine —
@@ -1014,12 +981,12 @@ mutate them.
   (`connected` bool + `verifiedAt`) over the implicit machine; failure
   reasons are the transition labels.
 - Listener side (substrate submodule `standby.py`): `unbound → greeted
-  (link.hello accepted) → live (link.sync + link.ping ~26 s cadence) →
-  dropped → redialling`; `BRIDGE_KILL_SWITCH` is a global refuse state.
+(link.hello accepted) → live (link.sync + link.ping ~26 s cadence) →
+dropped → redialling`; `BRIDGE_KILL_SWITCH` is a global refuse state.
 - Muse side (bridge link manager): three-target rotation over
   `KBRIDGE_LINK_TARGETS` (Texas `baremetal-jxyc`, `vps`,
   `oves-mac-mini`), exactly one live link at a time.
-- W4 target note: one explicit link FSM written against the *landed*
+- W4 target note: one explicit link FSM written against the _landed_
   endpoint behaviour; sequencing constraint R3 (§6) applies — the
   dual-harness bridge remainders land first.
 
@@ -1034,7 +1001,7 @@ mutate them.
   stage `done`) or `CANCELLED` (`cancelled`); release path returns a
   dispatch to `QUEUED` with stage `released`. Version increments give
   optimistic concurrency under the single-writer gates (§1.1).
-- W4 target note: this machine already *is* continuum-shaped (recorded
+- W4 target note: this machine already _is_ continuum-shaped (recorded
   transitions, evidence receipts, a gated state that only the gate owner
   clears). W2's kernel interlocks with it; W4 mirrors its states in-app
   for the board/dispatch views instead of inventing a parallel vocabulary.
@@ -1043,7 +1010,7 @@ mutate them.
 
 - Encoding: `packages/shared/src/board/deriveBoardColumns.ts` —
   `BOARD_COLUMN_IDS = [failed, blocked, running, done, backlog,
-  unclassified]`; `classifyBoardColumn()` priority
+unclassified]`; `classifyBoardColumn()` priority
   failed > blocked > running > done > backlog over `SessionPhase` +
   `lastOutcome` + `pendingInteraction` + `hasBackgroundWork` /
   `hasCompactWork` + `goalStatus`; `deriveBoardColumns()` adds a stale
@@ -1062,7 +1029,7 @@ mutate them.
 - Encoding: `packages/connectors/src/CONTRACT.md` + `registry.ts`
   (`ConnectorRegistry.refresh()` probe rounds, `setEnabled`).
 - States as found: `starting, ready, degraded, unavailable,
-  version_mismatch, disabled`. Health gates capabilities, never boot.
+version_mismatch, disabled`. Health gates capabilities, never boot.
 - W4/W5 target note: W5's Cosmo connector inherits this machine
   unchanged (§5).
 
@@ -1080,7 +1047,7 @@ mutate them.
   (`packages/shared/src/kanbanos-protocol-v4/session-config.ts`,
   re-exported by `snapshot.ts`) — a named transition record already.
 - **Worktree creation:** `ManagedWorktreeCreationPhase = creating |
-  starting-session | failed` (`packages/shared/src/git.ts:302`).
+starting-session | failed` (`packages/shared/src/git.ts:302`).
 - **OAuth session:** `OAuthSessionState = signed-in | signed-out`
   (`packages/shared/src/oauth.ts:192`) — deliberately trivial; the real
   machine is §3.1.
@@ -1098,14 +1065,14 @@ mutate them.
 
 File counts are `src` files (`.ts`/`.tsx`, excl. tests) at the census head.
 
-| Surface | Entry | Size | Notes |
-| --- | --- | ---: | --- |
-| `packages/ui` | `packages/ui/src/App.tsx` | 2183 files, 7 CSS | The product UI. Two generations in one package: the pre-v4 flat layer at `src/*.tsx` root and the `src/v4/` conversation surface (`SessionPane.tsx`, `ConversationTimeline.tsx`, `ConversationComposer.tsx`). Subsurfaces: `board/`, `settings/`, `project-sidebar/`, `app-shell/`, `components/ui/` (primitives), `components/ai-elements/`, `terminal/`, `workspace-file-tree/`, `onboarding/`, `quickpick/`, `resource-manager/`, `web-remote-control/`, `root/`, `hooks/`, `lib/`. |
-| `packages/web` | `packages/web/src/main.tsx` | 69 files, 2 CSS | Browser host: platform stubs (e.g. Tailscale `unsupported`), `web-remote-control/`, `share/`, `auth/`. Plus `packages/web-share` (2 files) and `packages/share-ui` (1 file, 1 CSS). |
-| `packages/desktop` | `packages/desktop/src/main/index.ts` | 441 files | Electron host: `main/`, `host/`, `renderer/` (`desktopPlatform.ts` etc.), `preload/`, `scheduler/`, `extension-host/`. Owns the window chrome the UI renders into (`DesktopWindowFrame.tsx`, `DesktopTopOverlay.tsx` live in `packages/ui`). |
-| `packages/design-runtime` | `src/pageRuntime.ts` | 10 files | Layout runtime (rAF-scheduled layout, §2). |
-| `packages/stream-animate` | `src/App.tsx` | 16 files, 1 CSS | Standalone stream-animation surface + server runners (`src/server/deepseekRunner.ts`). |
-| `apps/dev-docs` | `src/App.tsx` | — | Developer docs app. Not product UI; W6 scope excludes it (its two intervals are counted in §2 for completeness). |
+| Surface                   | Entry                                |              Size | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------- | ------------------------------------ | ----------------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/ui`             | `packages/ui/src/App.tsx`            | 2183 files, 7 CSS | The product UI. Two generations in one package: the pre-v4 flat layer at `src/*.tsx` root and the `src/v4/` conversation surface (`SessionPane.tsx`, `ConversationTimeline.tsx`, `ConversationComposer.tsx`). Subsurfaces: `board/`, `settings/`, `project-sidebar/`, `app-shell/`, `components/ui/` (primitives), `components/ai-elements/`, `terminal/`, `workspace-file-tree/`, `onboarding/`, `quickpick/`, `resource-manager/`, `web-remote-control/`, `root/`, `hooks/`, `lib/`. |
+| `packages/web`            | `packages/web/src/main.tsx`          |   69 files, 2 CSS | Browser host: platform stubs (e.g. Tailscale `unsupported`), `web-remote-control/`, `share/`, `auth/`. Plus `packages/web-share` (2 files) and `packages/share-ui` (1 file, 1 CSS).                                                                                                                                                                                                                                                                                                    |
+| `packages/desktop`        | `packages/desktop/src/main/index.ts` |         441 files | Electron host: `main/`, `host/`, `renderer/` (`desktopPlatform.ts` etc.), `preload/`, `scheduler/`, `extension-host/`. Owns the window chrome the UI renders into (`DesktopWindowFrame.tsx`, `DesktopTopOverlay.tsx` live in `packages/ui`).                                                                                                                                                                                                                                           |
+| `packages/design-runtime` | `src/pageRuntime.ts`                 |          10 files | Layout runtime (rAF-scheduled layout, §2).                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `packages/stream-animate` | `src/App.tsx`                        |   16 files, 1 CSS | Standalone stream-animation surface + server runners (`src/server/deepseekRunner.ts`).                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `apps/dev-docs`           | `src/App.tsx`                        |                 — | Developer docs app. Not product UI; W6 scope excludes it (its two intervals are counted in §2 for completeness).                                                                                                                                                                                                                                                                                                                                                                       |
 
 Design law today: `DESIGN.md` (repo root) + tokens in
 `packages/ui/src/styles.css`, including the mandatory `text-ui-*` type
@@ -1159,8 +1126,8 @@ their files, and their loop census cross-references.
 
 - **Lock + submodule:** `connectors/connectors.lock.json` carries one
   entry per connector — `{id, displayName, submodulePath, url, license,
-  runtimes, checkoutMarker, codeCommands, commandDirs, pinnedSha,
-  runtimeMinimums, requiredPaths}` — mirrored by a git submodule under
+runtimes, checkoutMarker, codeCommands, commandDirs, pinnedSha,
+runtimeMinimums, requiredPaths}` — mirrored by a git submodule under
   `connectors/<id>`. Current five: `core` (gsd-pstack,
   `5a1c401158cbef63bac3915ff0f09791839338d2`), `swarm`
   (`e46402b9972f0f85a5d6f477f64e3d3b93d3c85f`), `substrate`
