@@ -217,8 +217,7 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
       if (!stateSet.has(to)) {
         throw new IllegalTransitionError(snapshot.state, event, states, events);
       }
-      const rawData =
-        def.updateData !== undefined ? def.updateData(snapshot, ctx) : snapshot.data;
+      const rawData = def.updateData !== undefined ? def.updateData(snapshot, ctx) : snapshot.data;
       // Never hand back the input snapshot's own data: mutating the outcome
       // (including array or nested members) would otherwise mutate the
       // snapshot it was derived from. Deep-copy plain data when aliased.
@@ -268,8 +267,7 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
         if (proto !== Object.prototype && proto !== null) {
           return value;
         }
-        const copy: Record<string | symbol, unknown> =
-          proto === null ? Object.create(null) : {};
+        const copy: Record<string | symbol, unknown> = proto === null ? Object.create(null) : {};
         seen.set(value, copy);
         const record = value as Record<string | symbol, unknown>;
         for (const key of Reflect.ownKeys(record)) {

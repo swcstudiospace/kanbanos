@@ -220,12 +220,12 @@ describe("LAND evidence gate", () => {
     const other = newContinuum();
     nodeInPhase(other, "node", "active");
     other.recordArtefact("node", " build-1 ", "ci");
-    expect(() =>
-      other.send("node", "LAND", { actor: " ci ", evidenceRef: "build-1" }),
-    ).toThrow(EvidenceUnresolvedError);
+    expect(() => other.send("node", "LAND", { actor: " ci ", evidenceRef: "build-1" })).toThrow(
+      EvidenceUnresolvedError,
+    );
     expect(continuum.hasNode(" node ")).toBe(true);
     expect(continuum.hasNode("node")).toBe(true);
-    expect(continuum.resolvesEvidence(" node ", ` ${continuum.entries()[0].id} `)).toBe(true);
+    expect(continuum.resolvesEvidence(" node ", ` ${continuum.entries()[0]?.id} `)).toBe(true);
     expect(other.resolvesEvidence(" node ", " build-1 ")).toBe(true);
     const desc = describePhase("active") as unknown as { summary: string };
     desc.summary = "mutated";
@@ -481,7 +481,7 @@ describe("record and replay", () => {
         (entries[1] as unknown as { id: string }).id = "entry-99";
       },
       (entries) => {
-        (entries[1] as unknown as { id: string }).id = entries[0].id;
+        (entries[1] as unknown as { id: string }).id = "entry-1";
       },
       (entries) => {
         (entries[1] as unknown as { kind: string }).kind = "artefact";

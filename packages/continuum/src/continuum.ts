@@ -428,10 +428,7 @@ export class Continuum {
     nodeId = requireNonBlank(nodeId, "nodeId");
     const actor = this.#actor(input.actor);
     if (input.evidenceRef !== undefined && event !== "LAND") {
-      throw new ContinuumError(
-        "invalid_input",
-        `evidenceRef is only accepted on LAND transitions`,
-      );
+      throw new ContinuumError("invalid_input", `evidenceRef is only accepted on LAND transitions`);
     }
     const evidenceRef =
       input.evidenceRef !== undefined ? canonicalId(input.evidenceRef) : undefined;
