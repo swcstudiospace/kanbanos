@@ -30,13 +30,14 @@ import type { Machine, MachineSnapshot } from "#continuum/kernel";
  * resolves only when it names something that already happened in this
  * continuum's own record for the same node — either the id of an earlier
  * record entry (`entry-<seq>`) or the id of an artefact registered earlier
- * with `recordArtefact` — and the entry it names was authored by a different
- * actor than the lander. An actor may not manufacture its own LAND evidence,
- * by registering an artefact or by performing a transition (e.g. ACTIVATE)
- * and citing their own entry. Artefact ids may not collide with the
- * entry-id namespace. A bare assertion string resolves to nothing and is
- * refused with EvidenceUnresolvedError; a missing ref is refused with
- * EvidenceRequiredError.
+ * with `recordArtefact`. One separation applies to artefacts only: an
+ * artefact registered by the lander itself is not independent evidence and
+ * does not resolve for that LAND (whether cited by artefact id or by its
+ * registration entry's id). Entry evidence carries no such separation — an
+ * earlier entry of the same node resolves whoever authored it. Artefact ids
+ * may not collide with the entry-id namespace. A bare assertion string
+ * resolves to nothing and is refused with EvidenceUnresolvedError; a
+ * missing ref is refused with EvidenceRequiredError.
  *
  * Actor identity is a caller-supplied string label. The package cannot
  * authenticate it: callers MUST pass an identity authenticated by their own
@@ -48,14 +49,13 @@ import type { Machine, MachineSnapshot } from "#continuum/kernel";
  * The record is append-only. Every accepted transition appends exactly one
  * entry; node creation and artefact registration are entries too. A node's
  * state is derivable by replaying the record (`replayContinuum`), and replay
- * re-checks every step against the same law. Replay therefore requires the
- * caller to pass `authenticateActor`: actors are otherwise taken from the
- * (forgeable) record itself, and replay could not vouch for self-approval or
- * evidence-separation decisions against a re-attributed record. With an
- * authenticator supplied, each entry's actor is re-authenticated and the
- * replayed actor must equal the recorded one. Timestamps carry no external
- * anchor either: when the caller passes the same `clock` to replay that
- * produced the record, timestamps are compared and a mismatch throws.
+ * re-checks every step against the same law. Replay is not tamper-evidence
+ * for actor/timestamp by itself: actors are fed back in as replay input and
+ * timestamps carry no external anchor, so a re-attribution that stays legal
+ * reconstructs. Callers who need actor assurance pass `authenticateActor`:
+ * each entry's actor is then re-authenticated and the replayed actor must
+ * equal the recorded one. When the caller passes the same `clock` to replay
+ * that produced the record, timestamps are compared and a mismatch throws.
  */
 
 export const CONTINUUM_PHASES = ["proposed", "active", "gated", "held", "landed"] as const;
@@ -99,11 +99,7 @@ function landGuard(
   // Runtime callers can bypass the types: a non-string ref must refuse with
   // a ContinuumError here, never a raw TypeError on `.length`.
   const ref: unknown = ctx.evidenceRef;
-  if (
-    ref === undefined ||
-    ref === null ||
-    (typeof ref === "string" && ref.length === 0)
-  ) {
+  if (ref === undefined || ref === null || (typeof ref === "string" && ref.length === 0)) {
     // The node id is not in scope here; the Continuum wrapper rethrows this
     // as EvidenceRequiredError with the node id attached. Guard-thrown
     // ContinuumErrors propagate through the kernel unchanged, so throw a
@@ -327,17 +323,17 @@ export class Continuum {
   }
 
   /**
-   * The actor of the entry an evidence ref names (by entry id, or by artefact
-   * id for artefact entries), for this node. Undefined when nothing matches.
-   * Applies to transition entries too: an actor who performed ACTIVATE (or any
-   * own transition) cannot then cite that entry as independent LAND evidence.
+   * The actor who registered the artefact an evidence ref names — by artefact
+   * id, or by the registration entry's own id — for this node. Undefined when
+   * the ref names no artefact. Only artefacts are looked up here: the
+   * separation rule applies to registered artefacts, never to record entries.
    */
-  #evidenceActor(nodeId: string, evidenceRef: string): string | undefined {
+  #artefactRegistrar(nodeId: string, evidenceRef: string): string | undefined {
     for (const entry of this.#entries) {
       if (
+        entry.kind === "artefact" &&
         entry.nodeId === nodeId &&
-        (entry.id === evidenceRef ||
-          (entry.kind === "artefact" && entry.artefactId === evidenceRef))
+        (entry.artefactId === evidenceRef || entry.id === evidenceRef)
       ) {
         return entry.actor;
       }
@@ -422,8 +418,8 @@ export class Continuum {
    * Does `evidenceRef` resolve in the record so far for this node? True when
    * it is the id of an earlier entry for the node, or the artefact id of an
    * earlier artefact entry for the node. Nothing else resolves. (Resolution
-   * alone is not LAND eligibility: the entry's actor must also differ from
-   * the lander — see `send`.)
+   * alone is not LAND eligibility for artefacts the lander registered
+   * themselves — see `send`.)
    */
   resolvesEvidence(nodeId: string, evidenceRef: string): boolean {
     nodeId = canonicalId(nodeId);
@@ -461,12 +457,12 @@ export class Continuum {
       outcome = continuumMachine.transition(snapshot, event, {
         actor,
         ...(evidenceRef !== undefined ? { evidenceRef } : {}),
-        // Evidence manufactured by the lander itself is not independent
-        // evidence: neither an artefact they registered (cited by artefact
-        // id or by its registration entry id) nor any entry they authored
-        // (e.g. their own ACTIVATE) resolves for this LAND.
+        // An artefact registered by the lander itself is not independent
+        // evidence (whether cited by artefact id or by its registration
+        // entry id): it resolves to nothing for this LAND. Record entries
+        // carry no such separation.
         resolvesEvidence: (ref) =>
-          this.resolvesEvidence(nodeId, ref) && this.#evidenceActor(nodeId, ref) !== actor,
+          this.resolvesEvidence(nodeId, ref) && this.#artefactRegistrar(nodeId, ref) !== actor,
       });
     } catch (error) {
       // The machine-level guards throw evidence/self-approval errors without
@@ -529,12 +525,6 @@ export function replayContinuum(
   entries: readonly ContinuumEntry[],
   options: ContinuumOptions = {},
 ): ReadonlyMap<string, ContinuumSnapshot> {
-  if (options.authenticateActor === undefined) {
-    throw new ContinuumError(
-      "invalid_input",
-      "replayContinuum requires options.authenticateActor: without it, actors are fed back from the record itself and replay cannot vouch for self-approval or evidence-separation decisions",
-    );
-  }
   const continuum = new Continuum(options);
   for (const [index, entry] of entries.entries()) {
     if (entry.seq !== index + 1 || entry.id !== `entry-${entry.seq}`) {

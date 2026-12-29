@@ -76,12 +76,14 @@ session-control, and `pnpm-lock.yaml` gained the package's importer entry.
 
 ## Proofs
 
-`pnpm --filter @kanbanos/continuum test` — 42 tests, all passing
-(`test/kernel.test.ts` 14, `test/continuum.test.ts` 28; the executor's 28
-plus 14 added by the review fix loop's hardening rounds, kept after
-verification — the loop's commits twice broke typecheck and the executor
-repaired the type errors and formatting; see the programme folder's
-W2-RESULT for the bot-commit disposition): the full 5×9
+`pnpm --filter @kanbanos/continuum test` — 45 tests, all passing
+(`test/kernel.test.ts` 15, `test/continuum.test.ts` 30; the executor's 28
+plus the review fix loop's hardening tests, kept after verification — the
+loop's commits repeatedly broke typecheck/format and the executor repaired
+them; one loop round changed the evidence law itself (entry-level actor
+separation, mandatory replay authenticator) and that round's semantic
+changes were reverted to the PRD rule while its robustness fixes were kept;
+see the programme folder's W2-RESULT for the full bot-commit disposition): the full 5×9
 (phase, event) table (legal targets, and every illegal pair refused with
 state and record unchanged); LAND without evidence / with an unresolvable
 string / citing another node's entry refused, citing an own earlier entry or
