@@ -20,8 +20,10 @@ Repo baseline at scaffold: kanbanos HEAD == origin/main == `8643a1a1a`
 
 - **W1 — Census & baseline (record-only).** Session Provider verification
   (owner's statement: it has been developed into this application — locate it,
-  quote its contract, live vs partial); loop census (270 setInterval+rAF sites
-  at baseline, each classified replace/event-driven/keep-transport/remove);
+  quote its contract, live vs partial); loop census (213 setInterval+rAF sites
+  measured in scope — 95 setInterval + 118 requestAnimationFrame, §2.1 of
+  `04-CENSUS.md`, superseding the scaffold estimate of 270 — each classified
+  replace/event-driven/keep-transport/remove);
   implicit state-machine census; UI inventory (old patterns named for removal);
   Cosmo surface mapping (105-tool served roster → connector subset, following
   the existing connectors/ shape); dual-harness sequencing record. Lands as

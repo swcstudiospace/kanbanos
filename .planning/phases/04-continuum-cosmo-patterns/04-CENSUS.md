@@ -287,7 +287,7 @@ By scope: packages 728, cli-workspace 204, apps 5.
 
 - `apps/kanbanos-cli/packages/core/src/repl/executors.ts:55` (while-loop) — comment text describing a while(true) hazard — not a construct; detector false positive, no code to migrate
 
-No other site met the REMOVE bar at census time: removal requires proof of deadness (a dead-code pass is W3's job). Named REMOVE *candidates* for W3 adjudication, classified KEEP-TRANSPORT meanwhile: the four overlapping intervals in `packages/ui/src/BotsDialog.tsx` (two wall-clock tickers at :160/:456-family alongside two state polls), `packages/desktop/src/renderer/src/performanceTimelineCleanup.ts:13` (browser buffer housekeeping), and `packages/desktop/src/main/armsBrowserPerfLoadNudge.ts:22,53` (self-rescheduling telemetry nudge).
+No other site met the REMOVE bar at census time: removal requires proof of deadness (a dead-code pass is W3's job). Named REMOVE *candidates* for W3 adjudication keep their §2.2 census classification meanwhile (REMOVE candidacy does not reclassify them KEEP): `packages/desktop/src/renderer/src/performanceTimelineCleanup.ts:13` is EVENT-DRIVEN (browser buffer housekeeping); in `packages/ui/src/BotsDialog.tsx`, `:160` is EVENT-DRIVEN (the wall-clock display ticker) and `:188`, `:227`, `:294`, and `:456` are REPLACE-WITH-CONTINUUM (the `pollBindResult`, `pollStatus`, `pollActivationState`, and `pollRegistration` state polls) — all five are W3 work-queue sites in §2.2; only `packages/desktop/src/main/armsBrowserPerfLoadNudge.ts:22,53` (self-rescheduling telemetry nudge) are classified KEEP-TRANSPORT.
 
 
 ### 2.4 KEEP-TRANSPORT — full site listing by surface (845 sites)
@@ -1016,7 +1016,7 @@ mutate them.
 - Listener side (substrate submodule `standby.py`): `unbound → greeted
   (link.hello accepted) → live (link.sync + link.ping ~26 s cadence) →
   dropped → redialling`; `BRIDGE_KILL_SWITCH` is a global refuse state.
-- Muse side (bridge link manager): dual-target rotation over
+- Muse side (bridge link manager): three-target rotation over
   `KBRIDGE_LINK_TARGETS` (Texas `baremetal-jxyc`, `vps`,
   `oves-mac-mini`), exactly one live link at a time.
 - W4 target note: one explicit link FSM written against the *landed*
@@ -1270,6 +1270,20 @@ standing owner rulings, not on the served roster; the connector does not
 reimplement them. The 38 archived Python-host names the Muse-side
 helper also presents (e.g. `swarm_status`, `lead_memory_recall`) refuse
 cleanly as archived — W5 does not surface them at all.
+
+**Remaining 18 served tools — deferred, not exposed in W5 v1:** the
+accounting above names 87 of the 105 served tools (58 read-first +
+26 approval-gated + `ast_edit`/`substrate_solana_anchor_construct`
+second-tranche writes + degraded `web_search`). The other 18 names on
+the `CONNECTOR.md` roster (§5.2) with no family listing above are
+dispositioned **deferred**: no command, panel, or other surface in W5
+v1, deadline-free. The connector allowlists only the tools named in
+this section and fails closed on any other served name (no generic
+proxy-through); before exposing any deferred tool, W5 must re-derive
+the roster diff from `CONNECTOR.md`, enumerate the 18 names, and
+assign each an explicit expose/gated/never-expose disposition in its
+PR. (The two never-expose names and the 38 archived names above are
+not on the served roster and do not count toward the 105.)
 
 **Degraded mapping:** host unreachable / token file absent (the surface
 answers 404 by design) / 401 → connector `unavailable` or `degraded`
