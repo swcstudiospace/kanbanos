@@ -17,7 +17,7 @@ pre-flight for the workspace passed fresh for this lane (receipt
 `apps/kanbanos-cli/packages/*/src` (labelled `cli:` below), excluding
 `dist/`, `node_modules/`, and test files/directories. Detectors were run
 mechanically, then every non-KEEP verdict below was hand-judged against the
-site's code and enclosing symbol; KEEP verdicts carry a reason code (§2.4).
+site's code and enclosing symbol; KEEP verdicts carry a reason code (§2.5).
 Detector notes and exclusions are in the Appendix.
 
 ---
@@ -207,7 +207,7 @@ By scope: packages 728, cli-workspace 204, apps 5.
 | `packages/ui/src/settings/McpSettingsSection.tsx:1014`                                                | setTimeout  | `scheduleNextRefresh`               | scheduleNextRefresh poll while MCP servers start — server lifecycle state                                                            |
 | `packages/ui/src/settings/ToolkitSettings.tsx:157`                                                    | setTimeout  | `ToolkitSettings`                   | STARTING_POLL_MS poll over toolkit startup state — connector/toolkit lifecycle state                                                 |
 
-### 2.2 EVENT-DRIVEN — the W3 work queue (69 sites)
+### 2.3 EVENT-DRIVEN — the W3 work queue (69 sites)
 
 | Site                                                                                        | Construct             | Enclosing symbol               | Reason                                                                                                                                |
 | ------------------------------------------------------------------------------------------- | --------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -281,13 +281,13 @@ By scope: packages 728, cli-workspace 204, apps 5.
 | `packages/ui/src/web-remote-control/WebRemoteControlDialog.tsx:248`                         | setInterval           | `pollWebRemoteControlStatus`   | pollWebRemoteControlStatus — connection status poll; transport emits state changes                                                    |
 | `packages/web/src/auth/webAuthService.ts:303`                                               | while-loop            | `while`                        | deadline poll (await+delay until a condition/deadline) — the condition's owner emits an event (W3 verifies per site)                  |
 
-### 2.3 REMOVE (1 site)
+### 2.4 REMOVE (1 site)
 
 - `apps/kanbanos-cli/packages/core/src/repl/executors.ts:55` (while-loop) — comment text describing a while(true) hazard — not a construct; detector false positive, no code to migrate
 
-No other site met the REMOVE bar at census time: removal requires proof of deadness (a dead-code pass is W3's job). Named REMOVE _candidates_ for W3 adjudication keep their §2.2 census classification meanwhile (REMOVE candidacy does not reclassify them KEEP): `packages/desktop/src/renderer/src/performanceTimelineCleanup.ts:13` is EVENT-DRIVEN (browser buffer housekeeping); in `packages/ui/src/BotsDialog.tsx`, `:160` is EVENT-DRIVEN (the wall-clock display ticker) and `:188`, `:227`, `:294`, and `:456` are REPLACE-WITH-CONTINUUM (the `pollBindResult`, `pollStatus`, `pollActivationState`, and `pollRegistration` state polls) — all five are W3 work-queue sites in §2.2; only `packages/desktop/src/main/armsBrowserPerfLoadNudge.ts:22,53` (self-rescheduling telemetry nudge) are classified KEEP-TRANSPORT.
+No other site met the REMOVE bar at census time: removal requires proof of deadness (a dead-code pass is W3's job). Named REMOVE _candidates_ for W3 adjudication keep their §2.2–§2.3 census classification meanwhile (REMOVE candidacy does not reclassify them KEEP): `packages/desktop/src/renderer/src/performanceTimelineCleanup.ts:13` is EVENT-DRIVEN (browser buffer housekeeping); in `packages/ui/src/BotsDialog.tsx`, `:160` is EVENT-DRIVEN (the wall-clock display ticker) and `:188`, `:227`, `:294`, and `:456` are REPLACE-WITH-CONTINUUM (the `pollBindResult`, `pollStatus`, `pollActivationState`, and `pollRegistration` state polls) — all five are W3 work-queue sites in §2.2–§2.3; only `packages/desktop/src/main/armsBrowserPerfLoadNudge.ts:22,53` (self-rescheduling telemetry nudge) are classified KEEP-TRANSPORT.
 
-### 2.4 KEEP-TRANSPORT — full site listing by surface (845 sites)
+### 2.5 KEEP-TRANSPORT — full site listing by surface (845 sites)
 
 Reason codes: **K1** one-shot `setTimeout` (timeout guard / debounce / deferred work / single backoff step — not a repeat loop) · **K2** frame scheduling or render loop (`requestAnimationFrame`) · **K3** transport heartbeat / keepalive / ack-window timer · **K4** telemetry sampling / flush / diagnostics timer · **K5** stream/message pump or async work loop (iteration is the transport) · **K6** synchronous scan/parse/walk loop (terminates on input; not time-based) · **K7** periodic mechanics (supervision / process / transport upkeep; no app-state lifecycle polled) · **K8** deadline guard / sleep helper / bounded retry-backoff timer (chain-flagged by the detector, one-shot semantics).
 
@@ -1094,8 +1094,8 @@ old patterns to remove:
    `v4/highspeed/HighSpeedDiffusionCanvas.tsx`, `highspeed/highspeed-activation.css`,
    `highspeed/highspeed-share.css` — decorative canvases, each with its
    own rAF loop (§2).
-4. **Wall-clock ticker rendering.** ≥20 `setNow(Date.now())` intervals
-   across `packages/ui` (§2 EVENT table) — elapsed-time displays driven
+4. **Wall-clock ticker rendering.** 17 `setNow(Date.now())` intervals
+   across `packages/ui` (§2.3 EVENT table) — elapsed-time displays driven
    by per-component polling. W6 replaces them with the shared
    clock/continuum-driven rendering the W3 migration leaves behind.
 5. **Phase pills.** `app-shell/WorkflowRunPhasePills.tsx` +
@@ -1370,7 +1370,7 @@ Collision surfaces with this programme: `connectors/`,
   100 raw chain flags, hand-reviewed down to the 13 true self-rescheduling
   polls in the REPLACE/EVENT tables; the rest are deadline guards and
   sleep helpers (KEEP K8). One detector false positive was a comment
-  (`executors.ts:55`) — classified REMOVE, §2.3.
+  (`executors.ts:55`) — classified REMOVE, §2.4.
 - Enclosing symbols were extracted mechanically (nearest preceding
   function/const/method declaration within 60 lines); a symbol shown as
   `if`/`for`/`while` means the site sits in a bare block, and the file:line
@@ -1378,7 +1378,7 @@ Collision surfaces with this programme: `connectors/`,
 - Classifications: rule-based first pass, then hand-judged overrides for
   every REPLACE/EVENT verdict and for the KEEP families whose reason
   differs from their construct default. KEEP reasons are given as codes
-  (§2.4) to keep 845 sites auditable without 845 sentences.
+  (§2.5) to keep 845 sites auditable without 845 sentences.
 - Session Provider evidence was read from the deployed adapter's own
   artefacts (`~/workspace/session-provider/contracts/`,
   `~/workspace/harness/kanbanos-bridge/`) and a live descriptor call at
