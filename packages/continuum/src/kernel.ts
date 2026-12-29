@@ -220,7 +220,7 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
       const rawData = def.updateData !== undefined ? def.updateData(snapshot, ctx) : snapshot.data;
       // Never hand back the input snapshot's own data: mutating the outcome
       // (including array or nested members) would otherwise mutate the
-      // snapshot it was derived from. Deep-copy plain data when aliased.
+      // snapshot it was derived from. Deep-copy the data when aliased.
       const cloneValue = (value: unknown, seen: Map<object, unknown>): unknown => {
         if (value === null || typeof value !== "object") {
           return value;
@@ -263,11 +263,78 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
           }
           return copy;
         }
-        const proto = Object.getPrototypeOf(value) as unknown;
-        if (proto !== Object.prototype && proto !== null) {
+        // Built-ins with internal slots cannot be cloned via
+        // Object.create(proto); clone them through their own constructors
+        // (or, for uncloneable handles, keep the reference). Everything
+        // else — plain objects and class instances alike — is cloned
+        // below with its prototype preserved, so a class-instance datum
+        // is never handed back by reference.
+        if (value instanceof RegExp) {
+          const copy = new RegExp(value.source, value.flags);
+          copy.lastIndex = value.lastIndex;
+          seen.set(value, copy);
+          return copy;
+        }
+        if (ArrayBuffer.isView(value)) {
+          const copy =
+            value instanceof DataView
+              ? new DataView(
+                  (value.buffer as ArrayBuffer).slice(
+                    value.byteOffset,
+                    value.byteOffset + value.byteLength,
+                  ),
+                )
+              : (value as unknown as { slice(): unknown }).slice();
+          seen.set(value, copy);
+          return copy;
+        }
+        if (value instanceof ArrayBuffer) {
+          const copy = value.slice(0);
+          seen.set(value, copy);
+          return copy;
+        }
+        if (value instanceof Error) {
+          const copy = Object.create(Object.getPrototypeOf(value) as object) as Error;
+          seen.set(value, copy);
+          for (const key of Reflect.ownKeys(value)) {
+            const descriptor = Object.getOwnPropertyDescriptor(value, key);
+            if (descriptor !== undefined && "value" in descriptor) {
+              Object.defineProperty(copy, key, {
+                ...descriptor,
+                value: cloneValue(descriptor.value, seen),
+              });
+            } else if (descriptor !== undefined) {
+              Object.defineProperty(copy, key, descriptor);
+            }
+          }
+          return copy;
+        }
+        if (value instanceof String) {
+          const copy = new String(value.valueOf());
+          seen.set(value, copy);
+          return copy;
+        }
+        if (value instanceof Number) {
+          const copy = new Number(value.valueOf());
+          seen.set(value, copy);
+          return copy;
+        }
+        if (value instanceof Boolean) {
+          const copy = new Boolean(value.valueOf());
+          seen.set(value, copy);
+          return copy;
+        }
+        if (
+          value instanceof Promise ||
+          value instanceof WeakMap ||
+          value instanceof WeakSet ||
+          Object.getPrototypeOf(value) === BigInt.prototype ||
+          Object.getPrototypeOf(value) === Symbol.prototype
+        ) {
           return value;
         }
-        const copy: Record<string | symbol, unknown> = proto === null ? Object.create(null) : {};
+        const proto = Object.getPrototypeOf(value) as object | null;
+        const copy = Object.create(proto) as Record<string | symbol, unknown>;
         seen.set(value, copy);
         const record = value as Record<string | symbol, unknown>;
         for (const key of Reflect.ownKeys(record)) {
