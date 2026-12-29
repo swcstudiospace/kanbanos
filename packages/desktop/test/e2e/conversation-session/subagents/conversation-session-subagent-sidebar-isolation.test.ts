@@ -79,6 +79,10 @@ async function openChild() {
 // specs/agentic-kanban-board.md「Subagent child sessions」：卡片与任务窗口列出子代理，但不新增卡片。
 async function assertBoardListsChild(parentId: string) {
   await $('[data-testid="board-sidebar-open"]').click();
+  // 卡片进入视口附近才读取子代理；已完成的任务在右侧的 Done 列，先像用户一样滚过去。
+  const card = $('[data-testid="board-card"]');
+  await card.waitForExist({ timeout: 30000 });
+  await card.scrollIntoView({ block: "center", inline: "center" });
   const subagents = $('[data-testid="board-card-subagents"]');
   await subagents.waitForDisplayed({ timeout: 30000 });
   expect(await $$('[data-testid="board-card"]').length).toBe(1);
