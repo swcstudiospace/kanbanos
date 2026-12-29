@@ -35,16 +35,19 @@ import {
  * 整批启动重连和删除 Profile 都会抛错。保留引用按“没有这条凭据”处理，写入仍由凭据库拒绝。
  */
 function ignoreReservedKeys(service: ICredentialService): ICredentialService {
-  const reserved = (key: string) => key.trim().startsWith(SUBSTRATE_CREDENTIAL_KEY_PREFIX);
   return {
     inspectStore: () => service.inspectStore(),
     recoverStore: (fingerprint) => service.recoverStore(fingerprint),
-    load: async (key) => (reserved(key) ? null : service.load(key)),
+    load: async (key) => (isReservedCredentialKey(key) ? null : service.load(key)),
     save: (key, value) => service.save(key, value),
     delete: async (key) => {
-      if (!reserved(key)) await service.delete(key);
+      if (!isReservedCredentialKey(key)) await service.delete(key);
     },
   };
+}
+
+function isReservedCredentialKey(key: string): boolean {
+  return key.trim().startsWith(SUBSTRATE_CREDENTIAL_KEY_PREFIX);
 }
 
 export interface SourceServerDirectoryOptions {
@@ -1353,6 +1356,8 @@ export class SourceServerDirectory {
     destinationKey: string,
     previousCredentials?: Map<string, string | null>,
   ): Promise<boolean> {
+    // 保留引用读作“没有值”，悬空修复不能往里写：凭据库会拒绝，initialize 随之失败。
+    if (isReservedCredentialKey(destinationKey)) return false;
     for (const sourceKey of sourceKeys) {
       const value = await this.loadUsableCredential(sourceKey);
       if (value === null) continue;
