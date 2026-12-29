@@ -1172,6 +1172,6 @@ export default {
     repo: "kanbanos",
     releaseType: publishReleaseType,
     // 根因：useMultipleRangeRequest 只属于 generic provider，写在 github 下会让 electron-builder
-    // 整体拒绝配置、无法打包；运行时由 autoUpdater.ts 设置同一项。
+    // 整体拒绝配置、无法打包；electron-updater 的 GitHubProvider 本身已关闭 multiple range。
   },
 };
