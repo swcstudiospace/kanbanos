@@ -181,6 +181,49 @@ describe("LAND evidence gate", () => {
     expect(continuum.phaseOf("node")).toBe("landed");
   });
 
+  it("refuses evidenceRef on non-LAND events so the record always replays", () => {
+    const continuum = newContinuum();
+    continuum.addNode("node", "author");
+    const entriesBefore = continuum.entries().length;
+    expect(() =>
+      continuum.send("node", "ACTIVATE", { actor: "author", evidenceRef: "entry-1" }),
+    ).toThrowError(expect.objectContaining({ code: "invalid_input" }));
+    expect(continuum.phaseOf("node")).toBe("proposed");
+    expect(continuum.entries().length).toBe(entriesBefore);
+  });
+
+  it("refuses LAND citing a self-registered artefact by its registration entry id", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "active");
+    const registration = continuum.recordArtefact("node", "self-made", "author");
+    expect(() =>
+      continuum.send("node", "LAND", { actor: "author", evidenceRef: registration.id }),
+    ).toThrow(EvidenceUnresolvedError);
+    continuum.send("node", "LAND", { actor: "reviewer", evidenceRef: registration.id });
+    expect(continuum.phaseOf("node")).toBe("landed");
+  });
+
+  it("canonicalises surrounding whitespace on actors and ids before storage and comparison", () => {
+    const continuum = newContinuum();
+    continuum.addNode(" node ", " author ");
+    expect(continuum.entries()[0]).toMatchObject({ nodeId: "node", actor: "author" });
+    expect(() => continuum.addNode("node", "author")).toThrowError(
+      expect.objectContaining({ code: "duplicate_node" }),
+    );
+    continuum.send("node", "ACTIVATE", { actor: "author" });
+    continuum.send("node", "GATE", { actor: " requester " });
+    expect(continuum.snapshotOf("node").data.gateRequester).toBe("requester");
+    expect(() => continuum.send("node", "GATE_APPROVE", { actor: "requester " })).toThrow(
+      SelfApprovalError,
+    );
+    const other = newContinuum();
+    nodeInPhase(other, "node", "active");
+    other.recordArtefact("node", " build-1 ", "ci");
+    expect(() =>
+      other.send("node", "LAND", { actor: " ci ", evidenceRef: "build-1" }),
+    ).toThrow(EvidenceUnresolvedError);
+  });
+
   it("refuses blank actor/node/artefact ids and entry-namespace artefact ids", () => {
     const continuum = newContinuum();
     expect(() => continuum.addNode("node", "")).toThrowError(

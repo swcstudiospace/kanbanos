@@ -283,7 +283,12 @@ function requireNonBlank(value: string, label: string): string {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new ContinuumError("invalid_input", `${label} must be a non-empty string`);
   }
-  return value;
+  return value.trim();
+}
+
+/** Canonical form for lookup-only paths (no refusal): surrounding whitespace never distinguishes an id. */
+function canonicalId(value: string): string {
+  return typeof value === "string" ? value.trim() : value;
 }
 
 export interface SendInput {
@@ -306,12 +311,12 @@ export class Continuum {
     return requireNonBlank(this.#authenticateActor(requireNonBlank(actor, "actor")), "actor");
   }
 
-  #artefactRegistrar(nodeId: string, artefactId: string): string | undefined {
+  #artefactRegistrar(nodeId: string, evidenceRef: string): string | undefined {
     for (const entry of this.#entries) {
       if (
         entry.kind === "artefact" &&
         entry.nodeId === nodeId &&
-        entry.artefactId === artefactId
+        (entry.artefactId === evidenceRef || entry.id === evidenceRef)
       ) {
         return entry.actor;
       }
@@ -332,7 +337,7 @@ export class Continuum {
   }
 
   #snapshotOf(nodeId: string): ContinuumSnapshot {
-    const snapshot = this.#nodes.get(nodeId);
+    const snapshot = this.#nodes.get(canonicalId(nodeId));
     if (snapshot === undefined) {
       throw new ContinuumError("unknown_node", `unknown continuum node`);
     }
@@ -341,7 +346,7 @@ export class Continuum {
 
   /** Create a node in `proposed`. Appends the creation entry. */
   addNode(nodeId: string, actor: string): ContinuumEntry {
-    requireNonBlank(nodeId, "nodeId");
+    nodeId = requireNonBlank(nodeId, "nodeId");
     actor = this.#actor(actor);
     if (this.#nodes.has(nodeId)) {
       throw new ContinuumError("duplicate_node", `continuum node already exists`);
@@ -364,8 +369,8 @@ export class Continuum {
    * evidence. Appends an artefact entry; the node's phase does not change.
    */
   recordArtefact(nodeId: string, artefactId: string, actor: string): ContinuumEntry {
-    requireNonBlank(nodeId, "nodeId");
-    requireNonBlank(artefactId, "artefactId");
+    nodeId = requireNonBlank(nodeId, "nodeId");
+    artefactId = requireNonBlank(artefactId, "artefactId");
     actor = this.#actor(actor);
     this.#snapshotOf(nodeId);
     // Artefact ids share the evidence-ref namespace with entry ids; a ref
@@ -418,16 +423,25 @@ export class Continuum {
    * nothing changes.
    */
   send(nodeId: string, event: ContinuumEvent, input: SendInput): ContinuumEntry {
-    requireNonBlank(nodeId, "nodeId");
+    nodeId = requireNonBlank(nodeId, "nodeId");
     const actor = this.#actor(input.actor);
+    if (input.evidenceRef !== undefined && event !== "LAND") {
+      throw new ContinuumError(
+        "invalid_input",
+        `evidenceRef is only accepted on LAND transitions`,
+      );
+    }
+    const evidenceRef =
+      input.evidenceRef !== undefined ? canonicalId(input.evidenceRef) : undefined;
     const snapshot = this.#snapshotOf(nodeId);
     let outcome;
     try {
       outcome = continuumMachine.transition(snapshot, event, {
         actor,
-        ...(input.evidenceRef !== undefined ? { evidenceRef: input.evidenceRef } : {}),
+        ...(evidenceRef !== undefined ? { evidenceRef } : {}),
         // An artefact registered by the lander itself is not independent
-        // evidence: it resolves to nothing for this LAND.
+        // evidence (whether cited by artefact id or by its registration
+        // entry id): it resolves to nothing for this LAND.
         resolvesEvidence: (ref) =>
           this.resolvesEvidence(nodeId, ref) && this.#artefactRegistrar(nodeId, ref) !== actor,
       });
@@ -452,7 +466,7 @@ export class Continuum {
       event,
       to: outcome.to,
       actor,
-      ...(input.evidenceRef !== undefined ? { evidenceRef: input.evidenceRef } : {}),
+      ...(evidenceRef !== undefined ? { evidenceRef } : {}),
     });
     this.#nodes.set(nodeId, outcome.snapshot);
     return entry;

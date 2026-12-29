@@ -219,14 +219,67 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
       }
       const rawData =
         def.updateData !== undefined ? def.updateData(snapshot, ctx) : snapshot.data;
-      // Never hand back the input snapshot's own data object: mutating the
-      // outcome would otherwise mutate the snapshot it was derived from.
+      // Never hand back the input snapshot's own data: mutating the outcome
+      // (including array or nested members) would otherwise mutate the
+      // snapshot it was derived from. Deep-copy plain data when aliased.
+      const cloneValue = (value: unknown, seen: Map<object, unknown>): unknown => {
+        if (value === null || typeof value !== "object") {
+          return value;
+        }
+        if (seen.has(value)) {
+          return seen.get(value);
+        }
+        if (Array.isArray(value)) {
+          const copy: unknown[] = [];
+          copy.length = value.length;
+          seen.set(value, copy);
+          for (const key of Object.keys(value)) {
+            (copy as unknown as Record<string, unknown>)[key] = cloneValue(
+              (value as unknown as Record<string, unknown>)[key],
+              seen,
+            );
+          }
+          return copy;
+        }
+        if (value instanceof Date) {
+          const copy = new Date(value.getTime());
+          seen.set(value, copy);
+          return copy;
+        }
+        if (value instanceof Map) {
+          const copy = new Map<unknown, unknown>();
+          seen.set(value, copy);
+          for (const [k, v] of value) {
+            copy.set(cloneValue(k, seen), cloneValue(v, seen));
+          }
+          return copy;
+        }
+        if (value instanceof Set) {
+          const copy = new Set<unknown>();
+          seen.set(value, copy);
+          for (const v of value) {
+            copy.add(cloneValue(v, seen));
+          }
+          return copy;
+        }
+        const proto = Object.getPrototypeOf(value) as unknown;
+        if (proto !== Object.prototype && proto !== null) {
+          return value;
+        }
+        const copy: Record<string | symbol, unknown> =
+          proto === null ? Object.create(null) : {};
+        seen.set(value, copy);
+        const record = value as Record<string | symbol, unknown>;
+        for (const key of Reflect.ownKeys(record)) {
+          if (Object.getOwnPropertyDescriptor(record, key)?.enumerable) {
+            copy[key] = cloneValue(record[key], seen);
+          }
+        }
+        return copy;
+      };
       const data =
-        rawData === snapshot.data &&
-        rawData !== null &&
-        typeof rawData === "object" &&
-        !Array.isArray(rawData)
-          ? { ...(rawData as Record<string, unknown>) }
+        rawData === snapshot.data && rawData !== null && typeof rawData === "object"
+          ? (cloneValue(rawData, new Map()) as D)
           : rawData;
       const actions: string[] = [
         ...actionsFor(exitActions, snapshot.state),
