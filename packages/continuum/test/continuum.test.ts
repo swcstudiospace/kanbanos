@@ -8,6 +8,7 @@ import {
   replayContinuum,
 } from "#continuum/continuum";
 import {
+  ContinuumError,
   EvidenceRequiredError,
   EvidenceUnresolvedError,
   IllegalTransitionError,
@@ -23,6 +24,9 @@ function fakeClock(): () => string {
 function newContinuum(): Continuum {
   return new Continuum({ clock: fakeClock() });
 }
+
+/** Identity authenticator for replay tests that do not exercise authentication itself. */
+const authenticateActor = (actor: string): string => actor;
 
 /** Drive a fresh node into the requested phase using only legal transitions. */
 function nodeInPhase(continuum: Continuum, nodeId: string, phase: ContinuumPhase): void {
@@ -42,12 +46,13 @@ function nodeInPhase(continuum: Continuum, nodeId: string, phase: ContinuumPhase
     continuum.send(nodeId, "HOLD", { actor: "author" });
     return;
   }
-  // landed: cite the node's own ACTIVATE entry as evidence.
+  // landed: cite the node's ACTIVATE entry (authored by "author") as evidence,
+  // landed by a different actor — an actor may not cite their own entry.
   const activateEntry = continuum.entries().find((entry) => entry.event === "ACTIVATE");
   if (activateEntry === undefined) {
     throw new Error("test setup: no ACTIVATE entry");
   }
-  continuum.send(nodeId, "LAND", { actor: "author", evidenceRef: activateEntry.id });
+  continuum.send(nodeId, "LAND", { actor: "reviewer", evidenceRef: activateEntry.id });
 }
 
 /**
@@ -81,6 +86,8 @@ function sendForTable(
     const earlier = continuum.entries().find((entry) => entry.nodeId === nodeId);
     if (earlier !== undefined) {
       input.evidenceRef = earlier.id;
+      // The earlier entry was authored by "author"; the lander must differ.
+      input.actor = "reviewer";
     }
   }
   continuum.send(nodeId, event, input);
@@ -166,7 +173,7 @@ describe("LAND evidence gate", () => {
     if (activate === undefined) {
       throw new Error("test setup: no ACTIVATE entry");
     }
-    const land = continuum.send("node", "LAND", { actor: "author", evidenceRef: activate.id });
+    const land = continuum.send("node", "LAND", { actor: "reviewer", evidenceRef: activate.id });
     expect(land).toMatchObject({ from: "active", to: "landed", evidenceRef: activate.id });
     expect(continuum.phaseOf("node")).toBe("landed");
   });
@@ -202,6 +209,41 @@ describe("LAND evidence gate", () => {
     ).toThrow(EvidenceUnresolvedError);
     continuum.send("node", "LAND", { actor: "reviewer", evidenceRef: registration.id });
     expect(continuum.phaseOf("node")).toBe("landed");
+  });
+
+  it("refuses LAND citing the lander's own transition entry, and accepts it from a different actor", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "active");
+    const activate = continuum.entries().find((entry) => entry.event === "ACTIVATE");
+    if (activate === undefined) {
+      throw new Error("test setup: no ACTIVATE entry");
+    }
+    // "author" performed ACTIVATE, so citing that entry is self-manufactured evidence.
+    expect(() =>
+      continuum.send("node", "LAND", { actor: "author", evidenceRef: activate.id }),
+    ).toThrow(EvidenceUnresolvedError);
+    expect(continuum.phaseOf("node")).toBe("active");
+    continuum.send("node", "LAND", { actor: "reviewer", evidenceRef: activate.id });
+    expect(continuum.phaseOf("node")).toBe("landed");
+  });
+
+  it("refuses non-string evidenceRef with a ContinuumError, not a raw TypeError", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "active");
+    expect(() =>
+      continuum.send("node", "LAND", {
+        actor: "reviewer",
+        evidenceRef: null as unknown as string,
+      }),
+    ).toThrow(EvidenceRequiredError);
+    expect(() =>
+      continuum.send("node", "LAND", {
+        actor: "reviewer",
+        evidenceRef: 42 as unknown as string,
+      }),
+    ).toThrow(EvidenceUnresolvedError);
+    expect(continuum.phaseOf("node")).toBe("active");
+    expect(continuum.resolvesEvidence("node", null as unknown as string)).toBe(false);
   });
 
   it("canonicalises surrounding whitespace on actors and ids before storage and comparison", () => {
@@ -255,7 +297,9 @@ describe("LAND evidence gate", () => {
     continuum.addNode("node", "author");
     const forged = continuum.entries().map((entry) => ({ ...entry }));
     (forged[0] as unknown as { timestamp: string }).timestamp = "1999-01-01T00:00:00.000Z";
-    expect(() => replayContinuum(forged, { clock: fakeClock() })).toThrow();
+    expect(() =>
+      replayContinuum(forged, { clock: fakeClock(), authenticateActor }),
+    ).toThrow();
   });
 
   it("accepts LAND citing a registered artefact id", () => {
@@ -375,6 +419,36 @@ describe("record and replay", () => {
     return continuum;
   }
 
+  it("replay refuses without an authenticator, and refuses a forged approver under one", () => {
+    const continuum = exercisedContinuum();
+    const base = continuum.entries();
+    // Without an authenticator, actors would come from the record itself.
+    expect(() => replayContinuum(base, { clock: fakeClock() })).toThrowError(
+      expect.objectContaining({ code: "invalid_input" }),
+    );
+    // An authenticator that knows only the original actors refuses a record
+    // whose approver was forged to an unknown label.
+    const known = new Set(base.map((entry) => entry.actor));
+    const onlyKnown = (actor: string): string => {
+      if (!known.has(actor)) {
+        throw new ContinuumError("invalid_input", "unknown actor");
+      }
+      return actor;
+    };
+    expect(() =>
+      replayContinuum(base, { clock: fakeClock(), authenticateActor: onlyKnown }),
+    ).not.toThrow();
+    const forged = base.map((entry) => ({ ...entry }));
+    const approve = forged.find((entry) => entry.event === "GATE_APPROVE");
+    if (approve === undefined) {
+      throw new Error("test setup: no GATE_APPROVE entry");
+    }
+    (approve as unknown as { actor: string }).actor = "forged-approver";
+    expect(() =>
+      replayContinuum(forged, { clock: fakeClock(), authenticateActor: onlyKnown }),
+    ).toThrow();
+  });
+
   it("appends one entry per accepted transition, stamped by the injected clock", () => {
     const continuum = exercisedContinuum();
     const entries = continuum.entries();
@@ -401,7 +475,10 @@ describe("record and replay", () => {
 
   it("replay reconstructs every node's state exactly", () => {
     const continuum = exercisedContinuum();
-    const replayed = replayContinuum(continuum.entries(), { clock: fakeClock() });
+    const replayed = replayContinuum(continuum.entries(), {
+      clock: fakeClock(),
+      authenticateActor,
+    });
     expect([...replayed.keys()].sort()).toEqual(["alpha", "beta"]);
     for (const nodeId of continuum.nodeIds()) {
       expect(replayed.get(nodeId)).toEqual(continuum.snapshotOf(nodeId));
@@ -426,7 +503,9 @@ describe("record and replay", () => {
     }
     gate.event = "LAND";
     gate.to = "landed";
-    expect(() => replayContinuum(forged, { clock: fakeClock() })).toThrow(EvidenceRequiredError);
+    expect(() =>
+      replayContinuum(forged, { clock: fakeClock(), authenticateActor }),
+    ).toThrow(EvidenceRequiredError);
   });
 
   it("replay refuses a record whose entries do not match the replayed transitions", () => {
@@ -440,7 +519,9 @@ describe("record and replay", () => {
     }
     // The entry claims ACTIVATE landed in `held`; replay produces `active`.
     activate.to = "held";
-    expect(() => replayContinuum(forged, { clock: fakeClock() })).toThrow();
+    expect(() =>
+      replayContinuum(forged, { clock: fakeClock(), authenticateActor }),
+    ).toThrow();
   });
 
   it("snapshotOf hands out a copy: mutating it cannot bypass the gate law or leak across nodes", () => {
@@ -499,9 +580,13 @@ describe("record and replay", () => {
     for (const forge of forgeries) {
       const forged = base.map((entry) => ({ ...entry }));
       forge(forged);
-      expect(() => replayContinuum(forged, { clock: fakeClock() })).toThrow();
+      expect(() =>
+        replayContinuum(forged, { clock: fakeClock(), authenticateActor }),
+      ).toThrow();
     }
-    expect(() => replayContinuum(base, { clock: fakeClock() })).not.toThrow();
+    expect(() =>
+      replayContinuum(base, { clock: fakeClock(), authenticateActor }),
+    ).not.toThrow();
   });
 
   it("the record handed out is a copy: mutating it changes nothing", () => {
