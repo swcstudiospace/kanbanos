@@ -1,6 +1,6 @@
 # STATE — current position
 
-Last updated: 2026-12-22 (poteto run — see Position (2026-12-22, poteto run) in the Milestone v2.0 section below).
+Last updated: 2026-12-29 (milestone v2.0 shipped — see the last Position section).
 
 ## Takeover (2026-12-17 → 2026-12-18) — see .planning/phases/01-takeover/takeover-summary.md
 
@@ -101,3 +101,10 @@ Position (2026-12-22, poteto run): HITL rulings — provider `wire_kinds_plus_ho
 - **PR #103**: orchestrator deletion of the eval-based source-text smoke was superseded by the actor's rewrite to pure source-text assertions (no `Function` constructor; F-11/F-12 mechanism removed). Lint warn-band per-file `max-lines` overrides for `scripts/spawn-command.mjs` and the behavioral smoke retained (pushed with the deletion commit).
 - **PR #123 parked**: provider streaming redirect replay tests fail 6/53 locally (F-1/F-2/F-5/F-11/F-13/F-22 — dispatcher close, spool-exceed fail-closed, undefined-basePath rejection, credential strip captures); head stale since 2026-12-24T16:42Z, no panel verdict. Actor-owned completion.
 - **Muse bridge live retest**: bridge token re-engaged (`link.hello` accepted, `link.sync` flowing). "Hello World" dispatches `dsp-b044b1794d10` (2026-12-24T20:35:57Z) and `dsp-461677a6732d` (20:48:59Z) accepted QUEUED via contract-v1 invoke (after `GATE_REFUSAL in-flight bound reached (3)` retries); no seat-claim events as of 2026-12-25T03:49Z poll (`/bridge/driver/events/<id>?after_seq=2`). Store-and-forward: caller deadlines report stage, never cancel (CONTRACT §12).
+
+## Position (2026-12-29, milestone v2.0 shipped)
+
+- v2.0 complete: phases 2–8 merged (#13–#142); audit `milestones/v2.0-AUDIT.md` passed with external blockers; archive `milestones/v2.0-ROADMAP.md`, `MILESTONES.md`.
+- Owner rulings 2026-12-28: desktop packages bundle the connectors; GitLab Duo Agent hidden; Substrate credentials built into desktop Settings; milestone closed by manual archive.
+- External: SPE-53913 (Substrate), SPE-53914 (Swarm Phoenix), SPE-53915 (Ultrathink host id). Follow-ups: SPE-53445, SPE-53911, SPE-53912, SPE-53916.
+- Next: no active milestone; start one with `/gsd-new-milestone`.
