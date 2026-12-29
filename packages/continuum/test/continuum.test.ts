@@ -1,0 +1,375 @@
+import { describe, expect, it } from "vitest";
+import {
+  CONTINUUM_EVENTS,
+  CONTINUUM_PHASES,
+  Continuum,
+  continuumMachine,
+  replayContinuum,
+} from "#continuum/continuum";
+import {
+  EvidenceRequiredError,
+  EvidenceUnresolvedError,
+  IllegalTransitionError,
+  SelfApprovalError,
+} from "#continuum/errors";
+import type { ContinuumEvent, ContinuumPhase } from "#continuum/continuum";
+
+function fakeClock(): () => string {
+  let tick = 0;
+  return () => `2026-12-30T00:00:${String(tick++).padStart(2, "0")}.000Z`;
+}
+
+function newContinuum(): Continuum {
+  return new Continuum({ clock: fakeClock() });
+}
+
+/** Drive a fresh node into the requested phase using only legal transitions. */
+function nodeInPhase(continuum: Continuum, nodeId: string, phase: ContinuumPhase): void {
+  continuum.addNode(nodeId, "author");
+  if (phase === "proposed") {
+    return;
+  }
+  continuum.send(nodeId, "ACTIVATE", { actor: "author" });
+  if (phase === "active") {
+    return;
+  }
+  if (phase === "gated") {
+    continuum.send(nodeId, "GATE", { actor: "requester" });
+    return;
+  }
+  if (phase === "held") {
+    continuum.send(nodeId, "HOLD", { actor: "author" });
+    return;
+  }
+  // landed: cite the node's own ACTIVATE entry as evidence.
+  const activateEntry = continuum.entries().find((entry) => entry.event === "ACTIVATE");
+  if (activateEntry === undefined) {
+    throw new Error("test setup: no ACTIVATE entry");
+  }
+  continuum.send(nodeId, "LAND", { actor: "author", evidenceRef: activateEntry.id });
+}
+
+/**
+ * The whole legal-transition table. For `held`, the setup holds from active,
+ * so RESUME targets active. LAND is exercised with resolving evidence and
+ * GATE_APPROVE with a distinct approver.
+ */
+const LEGAL: Readonly<
+  Partial<Record<ContinuumPhase, Readonly<Partial<Record<ContinuumEvent, ContinuumPhase>>>>>
+> = {
+  proposed: { ACTIVATE: "active" },
+  active: { GATE: "gated", LAND: "landed", HOLD: "held", BLOCK: "held" },
+  gated: { GATE_APPROVE: "active", GATE_REJECT: "held", HOLD: "held", BLOCK: "held" },
+  held: { RESUME: "active", REPROPOSE: "proposed" },
+  landed: {},
+};
+
+function sendForTable(
+  continuum: Continuum,
+  nodeId: string,
+  phase: ContinuumPhase,
+  event: ContinuumEvent,
+): void {
+  const input: { actor: string; evidenceRef?: string } = {
+    actor:
+      phase === "gated" && (event === "GATE_APPROVE" || event === "GATE_REJECT")
+        ? "approver"
+        : "author",
+  };
+  if (event === "LAND") {
+    const earlier = continuum.entries().find((entry) => entry.nodeId === nodeId);
+    if (earlier !== undefined) {
+      input.evidenceRef = earlier.id;
+    }
+  }
+  continuum.send(nodeId, event, input);
+}
+
+describe("graph phase continuum — transition table", () => {
+  it("every (phase, event) pair transitions per the table or is refused with state and record unchanged", () => {
+    for (const phase of CONTINUUM_PHASES) {
+      for (const event of CONTINUUM_EVENTS) {
+        const continuum = newContinuum();
+        nodeInPhase(continuum, "node", phase);
+        const entriesBefore = continuum.entries().length;
+        const expected = LEGAL[phase]?.[event];
+        if (expected === undefined) {
+          expect(
+            () => sendForTable(continuum, "node", phase, event),
+            `${phase} + ${event} must be refused`,
+          ).toThrow(IllegalTransitionError);
+          expect(continuum.phaseOf("node")).toBe(phase);
+          expect(continuum.entries().length).toBe(entriesBefore);
+        } else {
+          sendForTable(continuum, "node", phase, event);
+          expect(continuum.phaseOf("node"), `${phase} + ${event}`).toBe(expected);
+          expect(continuum.entries().length).toBe(entriesBefore + 1);
+          const entry = continuum.entries()[entriesBefore];
+          expect(entry).toMatchObject({ nodeId: "node", from: phase, event, to: expected });
+        }
+      }
+    }
+  });
+
+  it("the machine lists exactly the legal events per phase", () => {
+    expect(continuumMachine.legalEvents("proposed")).toEqual(["ACTIVATE"]);
+    expect(continuumMachine.legalEvents("active")).toEqual(["GATE", "LAND", "HOLD", "BLOCK"]);
+    expect(continuumMachine.legalEvents("gated")).toEqual([
+      "HOLD",
+      "BLOCK",
+      "GATE_APPROVE",
+      "GATE_REJECT",
+    ]);
+    expect(continuumMachine.legalEvents("held")).toEqual(["RESUME", "REPROPOSE"]);
+    expect(continuumMachine.legalEvents("landed")).toEqual([]);
+    expect(continuumMachine.terminal).toEqual(["landed"]);
+  });
+});
+
+describe("LAND evidence gate", () => {
+  it("refuses LAND without an evidence reference", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "active");
+    expect(() => continuum.send("node", "LAND", { actor: "author" })).toThrow(
+      EvidenceRequiredError,
+    );
+    expect(continuum.phaseOf("node")).toBe("active");
+  });
+
+  it("refuses LAND with a bare assertion string that resolves to nothing", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "active");
+    expect(() =>
+      continuum.send("node", "LAND", { actor: "author", evidenceRef: "it works, trust me" }),
+    ).toThrow(EvidenceUnresolvedError);
+    expect(continuum.phaseOf("node")).toBe("active");
+  });
+
+  it("refuses LAND citing another node's entry", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "mine", "active");
+    nodeInPhase(continuum, "theirs", "active");
+    const theirEntry = continuum.entries().find((entry) => entry.nodeId === "theirs");
+    if (theirEntry === undefined) {
+      throw new Error("test setup: no entry for theirs");
+    }
+    expect(() =>
+      continuum.send("mine", "LAND", { actor: "author", evidenceRef: theirEntry.id }),
+    ).toThrow(EvidenceUnresolvedError);
+  });
+
+  it("accepts LAND citing an earlier entry of the same node, and records the ref", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "active");
+    const activate = continuum.entries().find((entry) => entry.event === "ACTIVATE");
+    if (activate === undefined) {
+      throw new Error("test setup: no ACTIVATE entry");
+    }
+    const land = continuum.send("node", "LAND", { actor: "author", evidenceRef: activate.id });
+    expect(land).toMatchObject({ from: "active", to: "landed", evidenceRef: activate.id });
+    expect(continuum.phaseOf("node")).toBe("landed");
+  });
+
+  it("accepts LAND citing a registered artefact id", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "active");
+    continuum.recordArtefact("node", "test-run-2026-12-30-001", "ci");
+    const land = continuum.send("node", "LAND", {
+      actor: "author",
+      evidenceRef: "test-run-2026-12-30-001",
+    });
+    expect(land.to).toBe("landed");
+  });
+});
+
+describe("gates are never self-approved", () => {
+  it("refuses GATE_APPROVE and GATE_REJECT by the gate requester", () => {
+    for (const event of ["GATE_APPROVE", "GATE_REJECT"] as const) {
+      const continuum = newContinuum();
+      nodeInPhase(continuum, "node", "gated");
+      expect(() => continuum.send("node", event, { actor: "requester" })).toThrow(
+        SelfApprovalError,
+      );
+      expect(continuum.phaseOf("node")).toBe("gated");
+      expect(continuum.snapshotOf("node").data.gateRequester).toBe("requester");
+    }
+  });
+
+  it("accepts GATE_APPROVE and GATE_REJECT by a distinct approver", () => {
+    const approve = newContinuum();
+    nodeInPhase(approve, "node", "gated");
+    approve.send("node", "GATE_APPROVE", { actor: "approver" });
+    expect(approve.phaseOf("node")).toBe("active");
+    expect(approve.snapshotOf("node").data.gateRequester).toBeUndefined();
+
+    const reject = newContinuum();
+    nodeInPhase(reject, "node", "gated");
+    reject.send("node", "GATE_REJECT", { actor: "approver" });
+    expect(reject.phaseOf("node")).toBe("held");
+    expect(reject.snapshotOf("node").data.heldFrom).toBe("gated");
+  });
+});
+
+describe("held: RESUME returns to the recorded origin; REPROPOSE restarts", () => {
+  it("HOLD from active, then RESUME returns to active", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "active");
+    continuum.send("node", "HOLD", { actor: "author" });
+    expect(continuum.snapshotOf("node").data.heldFrom).toBe("active");
+    continuum.send("node", "RESUME", { actor: "author" });
+    expect(continuum.phaseOf("node")).toBe("active");
+    expect(continuum.snapshotOf("node").data.heldFrom).toBeUndefined();
+  });
+
+  it("BLOCK from gated, then RESUME returns to gated with the gate intact", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "gated");
+    continuum.send("node", "BLOCK", { actor: "author" });
+    expect(continuum.snapshotOf("node").data.heldFrom).toBe("gated");
+    continuum.send("node", "RESUME", { actor: "author" });
+    expect(continuum.phaseOf("node")).toBe("gated");
+    // The gate survived the hold: its requester still cannot self-approve.
+    expect(() => continuum.send("node", "GATE_APPROVE", { actor: "requester" })).toThrow(
+      SelfApprovalError,
+    );
+  });
+
+  it("GATE_REJECT holds from gated, and RESUME returns to gated", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "gated");
+    continuum.send("node", "GATE_REJECT", { actor: "approver" });
+    expect(continuum.phaseOf("node")).toBe("held");
+    continuum.send("node", "RESUME", { actor: "author" });
+    expect(continuum.phaseOf("node")).toBe("gated");
+  });
+
+  it("REPROPOSE from held returns to proposed and clears the hold record", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "held");
+    continuum.send("node", "REPROPOSE", { actor: "author" });
+    expect(continuum.phaseOf("node")).toBe("proposed");
+    expect(continuum.snapshotOf("node").data).toEqual({});
+    continuum.send("node", "ACTIVATE", { actor: "author" });
+    expect(continuum.phaseOf("node")).toBe("active");
+  });
+});
+
+describe("landed is terminal", () => {
+  it("refuses every event from landed, with state and record unchanged", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "landed");
+    const entriesBefore = continuum.entries().length;
+    for (const event of CONTINUUM_EVENTS) {
+      expect(() => sendForTable(continuum, "node", "landed", event)).toThrow(
+        IllegalTransitionError,
+      );
+    }
+    expect(continuum.phaseOf("node")).toBe("landed");
+    expect(continuum.entries().length).toBe(entriesBefore);
+  });
+});
+
+describe("record and replay", () => {
+  function exercisedContinuum(): Continuum {
+    const continuum = newContinuum();
+    continuum.addNode("alpha", "author");
+    continuum.addNode("beta", "author");
+    continuum.send("alpha", "ACTIVATE", { actor: "author" });
+    continuum.send("alpha", "GATE", { actor: "requester" });
+    continuum.send("alpha", "GATE_APPROVE", { actor: "approver" });
+    continuum.send("alpha", "HOLD", { actor: "author" });
+    continuum.send("alpha", "RESUME", { actor: "author" });
+    continuum.recordArtefact("alpha", "build-9049", "ci");
+    continuum.send("alpha", "LAND", { actor: "author", evidenceRef: "build-9049" });
+    continuum.send("beta", "ACTIVATE", { actor: "author" });
+    continuum.send("beta", "GATE", { actor: "requester" });
+    continuum.send("beta", "BLOCK", { actor: "author" });
+    return continuum;
+  }
+
+  it("appends one entry per accepted transition, stamped by the injected clock", () => {
+    const continuum = exercisedContinuum();
+    const entries = continuum.entries();
+    expect(entries.length).toBe(12);
+    expect(entries.map((entry) => entry.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(entries[0]).toMatchObject({
+      id: "entry-1",
+      kind: "transition",
+      nodeId: "alpha",
+      from: null,
+      event: "PROPOSE",
+      to: "proposed",
+      actor: "author",
+      timestamp: "2026-12-30T00:00:00.000Z",
+    });
+    expect(entries[11]).toMatchObject({
+      nodeId: "beta",
+      from: "gated",
+      event: "BLOCK",
+      to: "held",
+      timestamp: "2026-12-30T00:00:11.000Z",
+    });
+  });
+
+  it("replay reconstructs every node's state exactly", () => {
+    const continuum = exercisedContinuum();
+    const replayed = replayContinuum(continuum.entries(), { clock: fakeClock() });
+    expect([...replayed.keys()].sort()).toEqual(["alpha", "beta"]);
+    for (const nodeId of continuum.nodeIds()) {
+      expect(replayed.get(nodeId)).toEqual(continuum.snapshotOf(nodeId));
+    }
+    expect(replayed.get("alpha")).toEqual({ state: "landed", data: {} });
+    expect(replayed.get("beta")).toEqual({
+      state: "held",
+      data: { heldFrom: "gated", gateRequester: "requester" },
+    });
+  });
+
+  it("replay refuses a tampered record (a transition the law does not list)", () => {
+    const continuum = newContinuum();
+    continuum.addNode("node", "author");
+    continuum.send("node", "ACTIVATE", { actor: "author" });
+    continuum.send("node", "GATE", { actor: "requester" });
+    const forged = continuum.entries().map((entry) => ({ ...entry }));
+    // Forge the record: the GATE entry becomes a LAND with no evidence.
+    const gate = forged.find((entry) => entry.event === "GATE");
+    if (gate === undefined) {
+      throw new Error("test setup: no GATE entry");
+    }
+    gate.event = "LAND";
+    gate.to = "landed";
+    expect(() => replayContinuum(forged, { clock: fakeClock() })).toThrow(EvidenceRequiredError);
+  });
+
+  it("replay refuses a record whose entries do not match the replayed transitions", () => {
+    const continuum = newContinuum();
+    continuum.addNode("node", "author");
+    continuum.send("node", "ACTIVATE", { actor: "author" });
+    const forged = continuum.entries().map((entry) => ({ ...entry }));
+    const activate = forged.find((entry) => entry.event === "ACTIVATE");
+    if (activate === undefined) {
+      throw new Error("test setup: no ACTIVATE entry");
+    }
+    // The entry claims ACTIVATE landed in `held`; replay produces `active`.
+    activate.to = "held";
+    expect(() => replayContinuum(forged, { clock: fakeClock() })).toThrow();
+  });
+
+  it("the record handed out is a copy: mutating it changes nothing", () => {
+    const continuum = exercisedContinuum();
+    const entries = continuum.entries() as unknown as unknown[];
+    entries.length = 0;
+    expect(continuum.entries().length).toBe(12);
+  });
+
+  it("refuses duplicate nodes and unknown nodes", () => {
+    const continuum = newContinuum();
+    continuum.addNode("node", "author");
+    expect(() => continuum.addNode("node", "author")).toThrowError(
+      expect.objectContaining({ code: "duplicate_node" }),
+    );
+    expect(() => continuum.send("ghost", "ACTIVATE", { actor: "author" })).toThrowError(
+      expect.objectContaining({ code: "unknown_node" }),
+    );
+  });
+});

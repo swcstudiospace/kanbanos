@@ -34,6 +34,15 @@ modules:
       - packages/auth/src/contract.ts
     layers: { adapters: . }
     owner: platform
+  - id: continuum
+    roots: [packages/continuum/src, packages/continuum/vitest.config.ts]
+    managed: true
+    requires: []
+    publicEntrypoints:
+      - packages/continuum/src/index.ts
+      - packages/continuum/src/contract.ts
+    layers: { domain: . }
+    owner: continuum
   - id: connectors
     roots: [packages/connectors/src, packages/connectors/vitest.config.ts]
     managed: true
