@@ -32,6 +32,9 @@ patchedDependencies:
   '@radix-ui/react-menu@2.1.16':
     hash: 4b05eae73074149ac453ee047d9f48707df7d5c9ddedeab8d514f9b9fa097a6c
     path: patches/@radix-ui__react-menu@2.1.16.patch
+  app-builder-lib@26.17.0:
+    hash: a64ede8f186b554a7ab3e5be82f2038e29e9a1b1a8db8eb851c12202c793160e
+    path: patches/app-builder-lib@26.17.0.patch
   chokidar@4.0.3:
     hash: f3c42aafb24ac5ab412c2aae5ddba7db2048877ebcb859e37708ec6d728e0807
     path: patches/chokidar@4.0.3.patch
@@ -18788,7 +18791,7 @@ snapshots:
 
   anynum@1.0.1: {}
 
-  app-builder-lib@26.17.0(dmg-builder@26.17.0)(electron-builder-squirrel-windows@26.17.0):
+  app-builder-lib@26.17.0(patch_hash=a64ede8f186b554a7ab3e5be82f2038e29e9a1b1a8db8eb851c12202c793160e)(dmg-builder@26.17.0)(electron-builder-squirrel-windows@26.17.0):
     dependencies:
       '@electron/asar': 3.4.1
       '@electron/fuses': 1.8.0
@@ -20050,7 +20053,7 @@ snapshots:
 
   dmg-builder@26.17.0(electron-builder-squirrel-windows@26.17.0):
     dependencies:
-      app-builder-lib: 26.17.0(dmg-builder@26.17.0)(electron-builder-squirrel-windows@26.17.0)
+      app-builder-lib: 26.17.0(patch_hash=a64ede8f186b554a7ab3e5be82f2038e29e9a1b1a8db8eb851c12202c793160e)(dmg-builder@26.17.0)(electron-builder-squirrel-windows@26.17.0)
       builder-util: 26.16.0
       fs-extra: 10.1.0
       js-yaml: 4.1.1
@@ -20156,7 +20159,7 @@ snapshots:
 
   electron-builder-squirrel-windows@26.17.0(dmg-builder@26.17.0):
     dependencies:
-      app-builder-lib: 26.17.0(dmg-builder@26.17.0)(electron-builder-squirrel-windows@26.17.0)
+      app-builder-lib: 26.17.0(patch_hash=a64ede8f186b554a7ab3e5be82f2038e29e9a1b1a8db8eb851c12202c793160e)(dmg-builder@26.17.0)(electron-builder-squirrel-windows@26.17.0)
       builder-util: 26.16.0
       electron-winstaller: 5.4.0
     transitivePeerDependencies:
@@ -20165,7 +20168,7 @@ snapshots:
 
   electron-builder@26.17.0(electron-builder-squirrel-windows@26.17.0):
     dependencies:
-      app-builder-lib: 26.17.0(dmg-builder@26.17.0)(electron-builder-squirrel-windows@26.17.0)
+      app-builder-lib: 26.17.0(patch_hash=a64ede8f186b554a7ab3e5be82f2038e29e9a1b1a8db8eb851c12202c793160e)(dmg-builder@26.17.0)(electron-builder-squirrel-windows@26.17.0)
       builder-util: 26.16.0
       builder-util-runtime: 9.7.0
       chalk: 4.1.2

@@ -1171,9 +1171,7 @@ export default {
     owner: "swcstudiospace",
     repo: "kanbanos",
     releaseType: publishReleaseType,
-    // 当前 OSS/CDN 对多 Range 请求返回 206，但 Content-Type 仍是 application/x-msdownload，
-    // electron-updater 会因缺少 multipart/byteranges 直接回退整包下载。关闭 multiple range 后仍走差分，
-    // 只是按单 Range 顺序拉取差异块，避免 Windows 用户更新时从约 15MB 退化成 300MB+ 全量包。
-    useMultipleRangeRequest: false,
+    // 根因：useMultipleRangeRequest 只属于 generic provider，写在 github 下会让 electron-builder
+    // 整体拒绝配置、无法打包；运行时由 autoUpdater.ts 设置同一项。
   },
 };
