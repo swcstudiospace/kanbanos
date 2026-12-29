@@ -3,6 +3,7 @@ import {
   CONTINUUM_EVENTS,
   CONTINUUM_PHASES,
   Continuum,
+  describePhase,
   continuumMachine,
   replayContinuum,
 } from "#continuum/continuum";
@@ -222,6 +223,14 @@ describe("LAND evidence gate", () => {
     expect(() =>
       other.send("node", "LAND", { actor: " ci ", evidenceRef: "build-1" }),
     ).toThrow(EvidenceUnresolvedError);
+    expect(continuum.hasNode(" node ")).toBe(true);
+    expect(continuum.hasNode("node")).toBe(true);
+    expect(continuum.resolvesEvidence(" node ", ` ${continuum.entries()[0].id} `)).toBe(true);
+    expect(other.resolvesEvidence(" node ", " build-1 ")).toBe(true);
+    const desc = describePhase("active") as unknown as { summary: string };
+    desc.summary = "mutated";
+    expect(describePhase("active").summary).toBe("Being worked.");
+    expect(describePhase("active")).not.toBe(describePhase("active"));
   });
 
   it("refuses blank actor/node/artefact ids and entry-namespace artefact ids", () => {

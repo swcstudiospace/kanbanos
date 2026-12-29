@@ -245,7 +245,7 @@ export function describePhase(phase: ContinuumPhase): ContinuumPhaseDescription 
   if (!Object.hasOwn(PHASE_DESCRIPTIONS, phase)) {
     throw new ContinuumError("illegal_transition", `unknown continuum phase`);
   }
-  return PHASE_DESCRIPTIONS[phase];
+  return { ...PHASE_DESCRIPTIONS[phase] };
 }
 
 /** One append-only record entry. `seq` is 1-based and gap-free; `id` is `entry-<seq>`. */
@@ -403,6 +403,8 @@ export class Continuum {
    * earlier artefact entry for the node. Nothing else resolves.
    */
   resolvesEvidence(nodeId: string, evidenceRef: string): boolean {
+    nodeId = canonicalId(nodeId);
+    evidenceRef = canonicalId(evidenceRef);
     for (const entry of this.#entries) {
       if (entry.nodeId !== nodeId) {
         continue;
@@ -482,7 +484,7 @@ export class Continuum {
   }
 
   hasNode(nodeId: string): boolean {
-    return this.#nodes.has(nodeId);
+    return this.#nodes.has(canonicalId(nodeId));
   }
 
   nodeIds(): readonly string[] {

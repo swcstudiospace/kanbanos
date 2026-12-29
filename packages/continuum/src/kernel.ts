@@ -87,9 +87,9 @@ function copyActions<S extends string>(
   label: string,
 ): Readonly<Partial<Record<S, readonly string[]>>> {
   if (actions === undefined) {
-    return {};
+    return Object.create(null) as Partial<Record<S, readonly string[]>>;
   }
-  const copy: Partial<Record<S, readonly string[]>> = {};
+  const copy: Partial<Record<S, readonly string[]>> = Object.create(null);
   for (const state of Object.keys(actions) as S[]) {
     if (!stateSet.has(state)) {
       throw new ContinuumError("invalid_definition", `${label} key is not in the state list`);
@@ -234,10 +234,12 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
           copy.length = value.length;
           seen.set(value, copy);
           for (const key of Object.keys(value)) {
-            (copy as unknown as Record<string, unknown>)[key] = cloneValue(
-              (value as unknown as Record<string, unknown>)[key],
-              seen,
-            );
+            Object.defineProperty(copy, key, {
+              value: cloneValue((value as unknown as Record<string, unknown>)[key], seen),
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
           }
           return copy;
         }
@@ -272,13 +274,18 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
         const record = value as Record<string | symbol, unknown>;
         for (const key of Reflect.ownKeys(record)) {
           if (Object.getOwnPropertyDescriptor(record, key)?.enumerable) {
-            copy[key] = cloneValue(record[key], seen);
+            Object.defineProperty(copy, key, {
+              value: cloneValue(record[key], seen),
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
           }
         }
         return copy;
       };
       const data =
-        rawData === snapshot.data && rawData !== null && typeof rawData === "object"
+        rawData !== null && typeof rawData === "object"
           ? (cloneValue(rawData, new Map()) as D)
           : rawData;
       const actions: string[] = [
