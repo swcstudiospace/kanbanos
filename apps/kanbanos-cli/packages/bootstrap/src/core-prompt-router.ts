@@ -3,8 +3,9 @@
 // 或「显式点名」才注入该套件入口的上下文；并列、低于阈值、斜杠命令、Core 未就绪/被关闭一律不动提示词。
 // 路由从不调用模型、从不阻塞提示词：任何失败都按「未路由」处理。
 import { execFile } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { findExecutableOnPath } from "@kanbanos/adapters/context";
 import { RUNTIME_REQUIREMENTS } from "@kanbanos/connectors";
 import { HookEventName } from "@kanbanos/contracts";
 import type { HookRegistration } from "@kanbanos/core";
@@ -40,7 +41,13 @@ export interface CorePromptRouterOptions {
 // 根因：Windows 的 Python 安装通常只有 `python`（`python3` 缺失或是应用商店占位别名），写死
 // `python3` 时健康探测显示可用而路由静默失效。候选顺序与探测一致。
 const defaultRun: CoreRouteRunner = async (script, prompt, signal) => {
-  for (const command of RUNTIME_REQUIREMENTS.python.commands) {
+  for (const name of RUNTIME_REQUIREMENTS.python.commands) {
+    // 根因：裸名在 Windows 上先从工作区 cwd 里查找，工作区里的 python3.exe 会随提示词运行。
+    // 只按 PATH 解析成绝对路径；相对 PATH 条目以本进程可执行文件目录为基准，不落在工作区。
+    const command = await findExecutableOnPath(name, process.env, {
+      cwd: dirname(process.execPath),
+    });
+    if (command === undefined) continue;
     try {
       const { stdout } = await execFileAsync(command, [script, `--explain=${prompt}`], {
         timeout: ROUTER_TIMEOUT_MS,

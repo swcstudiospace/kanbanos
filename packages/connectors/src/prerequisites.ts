@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { dirname } from "node:path";
 
 import type { ConnectorRuntime } from "./contract.js";
 
@@ -15,13 +16,19 @@ export type Exec = (
   options: { readonly timeoutMs: number; readonly signal?: AbortSignal; readonly cwd?: string; readonly env?: NodeJS.ProcessEnv },
 ) => Promise<ExecResult>;
 
+/**
+ * 根因：裸名交给 execFile 时，Windows 先在子进程的工作目录里查找；Agent 的 cwd 是用户工作区，
+ * 仓库里放一个 python3.exe / git.exe 就会被健康探测运行。未指定 cwd 时固定在本进程可执行文件目录。
+ */
+const TRUSTED_CWD = dirname(process.execPath);
+
 /** Runs a command without a shell. Never rejects: a missing binary or timeout resolves with `code: null`. */
 export const defaultExec: Exec = (command, args, options) =>
   new Promise((resolve) => {
     execFile(
       command,
       [...args],
-      { timeout: options.timeoutMs, signal: options.signal, cwd: options.cwd, env: options.env, encoding: "utf8", windowsHide: true },
+      { timeout: options.timeoutMs, signal: options.signal, cwd: options.cwd ?? TRUSTED_CWD, env: options.env, encoding: "utf8", windowsHide: true },
       (error, stdout, stderr) => {
         if (error === null) {
           resolve({ code: 0, stdout, stderr });

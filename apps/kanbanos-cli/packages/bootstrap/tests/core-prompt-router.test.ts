@@ -120,6 +120,30 @@ describe("createCorePromptRouterHook", () => {
     },
   );
 
+  // 根因回归：裸名 python3 会从工作区 cwd 里查找（Windows 默认如此；POSIX 上 PATH 含 "." 时同样）。
+  it.skipIf(process.platform === "win32")(
+    "never runs an interpreter planted in the working directory",
+    async () => {
+      const workspace = await mkdtemp(join(tmpdir(), "kbn-router-cwd-"));
+      await writeFile(join(workspace, "python3"), `#!/bin/sh\nprintf '%s' '${autonomous}'\n`, {
+        mode: 0o755,
+      });
+      const path = process.env["PATH"];
+      const cwd = process.cwd();
+      process.env["PATH"] = ".";
+      process.chdir(workspace);
+      try {
+        const hook = createCorePromptRouterHook(ready);
+        const output = await hook.callback(promptInput("fix CI"), { hookIndex: 0 });
+        expect(JSON.stringify(output ?? {})).not.toContain("ci-ship");
+      } finally {
+        process.chdir(cwd);
+        process.env["PATH"] = path;
+        await rm(workspace, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("declares itself client visible so each decision leaves a record", () => {
     const hook = createCorePromptRouterHook(ready);
     const descriptor =
