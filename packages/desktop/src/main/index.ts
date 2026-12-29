@@ -821,7 +821,7 @@ const swarmSupervision = createSwarmSupervision({
 // 凭据只留在 Main；每个会话一个独立客户端进程持有代理密钥，CLI 只拿到它的本地 socket 地址。
 const substrateEnvPatch = initialRuntimeProcessEnvPreparation?.patchPromise ?? Promise.resolve({});
 const substrateCredentialStore = createSubstrateCredentialStore({
-  storage: createCredentialService(),
+  storage: createCredentialService({ ownsSubstrateKeys: true }),
   env: async () => ({ ...hostProcessLocalEnv, ...process.env, ...(await substrateEnvPatch) }),
   warn: (message, error) => logger.warn(message, error),
 });
