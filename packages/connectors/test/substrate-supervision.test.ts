@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  createSubstrateCredentialStore,
   createSubstrateSupervision,
   SubstrateCredentialRejectedError,
   type SubstrateProxyBinding,
@@ -14,9 +15,27 @@ const clientProcess = {
   execArgv: ["--import", "tsx"],
 };
 
+/** A real credential store over memory; `env` stands for Main's environment. */
+function credentialStore(env: Record<string, string> = {}) {
+  const values = new Map<string, string>();
+  return createSubstrateCredentialStore({
+    storage: {
+      load: async (key) => values.get(key) ?? null,
+      updateMany: async (changes) => {
+        for (const [key, value] of Object.entries(changes)) {
+          if (value === null) values.delete(key);
+          else values.set(key, value);
+        }
+        return true;
+      },
+    },
+    env: async () => env,
+  });
+}
+
 function supervise(options: Partial<SubstrateSupervisionOptions>) {
   const supervision = createSubstrateSupervision({
-    env: async () => ({ SUBSTRATE_TOKEN: "substrate-token" }),
+    credentials: credentialStore({ SUBSTRATE_TOKEN: "substrate-token" }),
     probe: async () => true,
     register: async ({ sessionId }) => ({ agentId: `agent:${sessionId}` }),
     clientProcess,
@@ -29,14 +48,18 @@ function supervise(options: Partial<SubstrateSupervisionOptions>) {
 }
 
 /** This test process plays the CLI, so it is the one peer each session client accepts. */
-async function attached(upstreamUrl: string, fingerprint: string) {
+async function attached(
+  upstreamUrl: string,
+  fingerprint: string,
+  store = credentialStore({
+    SUBSTRATE_TOKEN: "substrate-token",
+    SUBSTRATE_SERVER_KEY_FINGERPRINT: fingerprint,
+  }),
+) {
   const bindings = new Map<string, SubstrateProxyBinding | undefined>();
   const supervision = supervise({
     url: upstreamUrl,
-    env: async () => ({
-      SUBSTRATE_TOKEN: "substrate-token",
-      SUBSTRATE_SERVER_KEY_FINGERPRINT: fingerprint,
-    }),
+    credentials: store,
   });
   const owner = {};
   for (const sessionId of ["s1", "s2"]) {
@@ -88,19 +111,24 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       expect(supervision.status("s2")[0]).toMatchObject({ state: "attached", agentId: "agent:s2" });
     });
 
-    it("spawns a fresh client on rotation and stops the old one", async () => {
+    it("revokes at once on a saved token and re-attaches with a fresh client", async () => {
       const { privateKey, fingerprint } = keys();
       const upstream = await substrate(privateKey);
-      const { supervision, bindings, of } = await attached(upstream.url, fingerprint);
+      const store = credentialStore({ SUBSTRATE_SERVER_KEY_FINGERPRINT: fingerprint });
+      await store.save({ token: "substrate-token" });
+      const { supervision, bindings, of } = await attached(upstream.url, fingerprint, store);
       const before = of("s1");
 
-      supervision.credentialsChanged();
+      await store.save({ token: "rotated-token" });
+      expect(supervision.status("s1")[0]?.state).toBe("attaching");
       await expect
         .poll(() => bindings.get("s1")?.url.includes(before.socketPath), { timeout: 10_000 })
         .toBe(false);
 
+      await expect.poll(() => supervision.status("s1")[0]?.state).toBe("attached");
       const after = of("s1");
       expect(await call(after.socketPath, after.proxyId, "none")).toBe(200);
+      expect(bearerSeen(upstream.seen)).toEqual(["Bearer rotated-token"]);
       await expect
         .poll(() => call(before.socketPath, before.proxyId, "none").catch(() => "gone"), {
           timeout: 5_000,
@@ -123,25 +151,48 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       expect(upstream.seen).toEqual([]);
     });
 
-    it("never retries a credential an attested server rejected", async () => {
+    it("retries a rejected credential only after the token is saved again", async () => {
       let registrations = 0;
+      const store = credentialStore({ SUBSTRATE_TOKEN: "bad" });
       const supervision = supervise({
-        env: async () => ({ SUBSTRATE_TOKEN: "bad", SUBSTRATE_SERVER_KEY_FINGERPRINT: "pin" }),
+        credentials: store,
         register: async () => {
           registrations += 1;
           throw new SubstrateCredentialRejectedError();
         },
       });
       const cli = { owner: {}, pid: process.pid, deliver: () => {} };
+      const subreason = () => supervision.status("s1")[0]?.subreason;
+      await store.save({ serverKeyFingerprint: `sha256:${"a".repeat(64)}` });
       supervision.sessionStart("s1", cli);
-      await expect.poll(() => supervision.status("s1")[0]?.subreason).toBe("credentials-rejected");
+      await expect.poll(subreason).toBe("credentials-rejected");
 
       supervision.sessionStart("s1", cli);
-      supervision.credentialsChanged();
+      await store.save({ serverKeyFingerprint: `sha256:${"b".repeat(64)}` });
       supervision.setEnabled(false);
       supervision.setEnabled(true);
-      await expect.poll(() => supervision.status("s1")[0]?.subreason).toBe("credentials-rejected");
+      await expect.poll(subreason).toBe("credentials-rejected");
       expect(registrations).toBe(1);
+
+      await store.save({ token: "bad" });
+      await expect.poll(() => registrations).toBe(2);
+    });
+
+    it("attaches a waiting session when the missing values are saved, without restart", async () => {
+      const store = credentialStore();
+      const supervision = supervise({ credentials: store });
+      supervision.sessionStart("s1", { owner: {}, pid: process.pid, deliver: () => {} });
+      const status = () => supervision.status("s1")[0];
+      await expect.poll(() => status()?.subreason).toBe("missing");
+
+      await store.save({ token: "substrate-token" });
+      await expect.poll(() => status()?.subreason).toBe("server-unverified");
+
+      await store.save({ serverKeyFingerprint: `sha256:${"a".repeat(64)}` });
+      await expect.poll(() => status()?.state, { timeout: 10_000 }).toBe("attached");
+
+      await store.clear("token");
+      await expect.poll(() => status()?.subreason).toBe("missing");
     });
   },
 );

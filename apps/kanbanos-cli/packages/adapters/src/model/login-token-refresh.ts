@@ -57,7 +57,6 @@ const LOGIN_REFRESH_SPECS_BY_TEMPLATE: Readonly<Record<string, LoginRefreshSpec>
   "omp-gitlab-duo-chat": sharedSpec("gitlab-duo", GITLAB_TOKEN_ENDPOINT),
   "omp-gitlab-duo-messages": sharedSpec("gitlab-duo", GITLAB_TOKEN_ENDPOINT),
   "omp-gitlab-duo-responses": sharedSpec("gitlab-duo", GITLAB_TOKEN_ENDPOINT),
-  "omp-gitlab-duo-agent": sharedSpec("gitlab-duo-agent", GITLAB_TOKEN_ENDPOINT),
 };
 
 /** templateId 属于 Registry Provider，不在 RegistryProviderConfig 上，需由调用方补齐。 */

@@ -18,6 +18,7 @@ import {
   type RemoteTarget,
   type SourceServerDeclaredWorkspaceWire,
 } from "@kanbanos/shared";
+import { SUBSTRATE_CREDENTIAL_KEY_PREFIX } from "@kanbanos/shared/kanbanos-protocol-toolkit";
 import type {
   ICredentialService,
   ISettingService,
@@ -28,6 +29,26 @@ import {
   migrateControllerRemoteWorkspaceIdentity,
   type ControllerRemoteIdentityMigrationReport,
 } from "@kanbanos/services/node";
+
+/**
+ * 根因：客户端可把 SSH 密码引用写成保留键（substrate:*，归 Electron Main）；凭据库拒绝读写后，
+ * 整批启动重连和删除 Profile 都会抛错。保留引用按“没有这条凭据”处理，写入仍由凭据库拒绝。
+ */
+function ignoreReservedKeys(service: ICredentialService): ICredentialService {
+  return {
+    inspectStore: () => service.inspectStore(),
+    recoverStore: (fingerprint) => service.recoverStore(fingerprint),
+    load: async (key) => (isReservedCredentialKey(key) ? null : service.load(key)),
+    save: (key, value) => service.save(key, value),
+    delete: async (key) => {
+      if (!isReservedCredentialKey(key)) await service.delete(key);
+    },
+  };
+}
+
+function isReservedCredentialKey(key: string): boolean {
+  return key.trim().startsWith(SUBSTRATE_CREDENTIAL_KEY_PREFIX);
+}
 
 export interface SourceServerDirectoryOptions {
   settingService: ISettingService;
@@ -163,7 +184,10 @@ export class SourceServerDirectory {
     SourceServerDirectoryOptions["migrateControllerIdentity"]
   >;
 
-  public constructor(private readonly options: SourceServerDirectoryOptions) {
+  private readonly options: SourceServerDirectoryOptions;
+
+  public constructor(options: SourceServerDirectoryOptions) {
+    this.options = { ...options, credentialService: ignoreReservedKeys(options.credentialService) };
     this.createProfileId = options.createProfileId ?? randomUUID;
     this.now = options.now ?? Date.now;
     this.migrateControllerIdentity =
@@ -1332,6 +1356,8 @@ export class SourceServerDirectory {
     destinationKey: string,
     previousCredentials?: Map<string, string | null>,
   ): Promise<boolean> {
+    // 保留引用读作“没有值”，悬空修复不能往里写：凭据库会拒绝，initialize 随之失败。
+    if (isReservedCredentialKey(destinationKey)) return false;
     for (const sourceKey of sourceKeys) {
       const value = await this.loadUsableCredential(sourceKey);
       if (value === null) continue;

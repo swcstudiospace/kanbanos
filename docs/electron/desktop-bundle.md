@@ -36,6 +36,12 @@ continuous、手机 replayable 的 owner/恢复边界保持原约定。
 运行时不匹配/损坏、真实 stdio 握手和 EOF。对比记录运行时、bundle 摘要、启动耗时、
 GC 后 heapUsed 和 RSS；用户截图的 Strings 分类不能直接等同于源码占用。
 
+## 内置 connector
+
+打包前必须执行 `git submodule update --init --recursive`。`beforePack` 按 `connectors/connectors.lock.json`
+的 pin 把运行时文件生成到 `bundled-connectors/<platform-arch>/` 并打进 `resources/connectors`；子模块缺失时打包
+直接失败。范围与校验命令见 [connectors 说明](../connectors.md#packaged-builds)。
+
 ## 默认行为
 
 不传参数时，保持现有默认值：`mac` + `arm64`。

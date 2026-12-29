@@ -28,6 +28,8 @@ export const providerLoginRuleEntrySchema = z
     allowsMissingApiKey: z.boolean().optional(),
     /** 覆盖该供应商的 Built-in 模板 id（登录完成后用它们创建 Personal Provider）。 */
     templateIds: z.array(z.string().min(1)).min(1).optional(),
+    /** 裁定不支持（decided-out）的原因；目录据此标为不可用并拒绝登录。 */
+    unsupportedReason: z.string().min(1).optional(),
   })
   .strict();
 export type ProviderLoginRuleEntry = z.infer<typeof providerLoginRuleEntrySchema>;

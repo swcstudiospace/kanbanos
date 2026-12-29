@@ -47,6 +47,8 @@ export function resolveEndedSubagentRefreshTargetCount(options: {
 
 export function useSessionSubagents(options: {
   enabled?: boolean;
+  /** 只取前 N 条已结束项且不随总数扩张（看板卡片只展示几行和总数）。 */
+  endedLimit?: number;
   refreshKey?: string | number | null;
   remoteSessionId?: string;
   sessionId?: string | null;
@@ -109,19 +111,21 @@ export function useSessionSubagents(options: {
     const requestVersion = ++requestVersionRef.current;
     setState((current) => ({ ...current, loading: current.revision === 0, error: null }));
     try {
-      const requestedCount = Math.max(PAGE_SIZE, loadedEndedCountRef.current);
+      const requestedCount = options.endedLimit ?? Math.max(PAGE_SIZE, loadedEndedCountRef.current);
       let response = await requestPage(Math.min(requestedCount, MAX_PAGE_SIZE));
       const previous = stateRef.current;
       // running 只取首页响应；后续分页只补 ended。
       const running = response.running;
       // 新完成项会插入 ended 顶部。多取同样数量的旧项，避免刷新时把用户已经
       // 加载到目录底部的项目挤出当前内存页；浏览器滚动锚点可继续保持可见行。
-      const targetCount = resolveEndedSubagentRefreshTargetCount({
-        loadedItemCount: previous.ended.items.length,
-        nextTotal: response.ended.total,
-        previousTotal: previous.ended.total,
-        requestedCount,
-      });
+      const targetCount =
+        options.endedLimit ??
+        resolveEndedSubagentRefreshTargetCount({
+          loadedItemCount: previous.ended.items.length,
+          nextTotal: response.ended.total,
+          previousTotal: previous.ended.total,
+          requestedCount,
+        });
       let items = response.ended.items;
       let cursor = response.ended.nextCursor;
       while (items.length < targetCount && cursor) {
@@ -161,6 +165,7 @@ export function useSessionSubagents(options: {
     }
   }, [
     enabled,
+    options.endedLimit,
     options.remoteSessionId,
     options.sessionId,
     options.workspaceIdentity,

@@ -1,19 +1,14 @@
-import { readFileSync } from "node:fs";
-
 import { describe, expect, it } from "vitest";
 
 import {
   admittedMajors,
-  defaultRealmManifestPath,
+  DEFAULT_REALM_MANIFEST,
   negotiateContractVersion,
   parseSemver,
   validatePluginManifest,
 } from "../src/plugin/index.js";
 
-const rawManifest = JSON.parse(readFileSync(defaultRealmManifestPath(), "utf8")) as Record<
-  string,
-  unknown
->;
+const rawManifest = DEFAULT_REALM_MANIFEST as Record<string, unknown>;
 
 describe("plugin manifest (copy-exact §3.2)", () => {
   it("validates with zero errors", () => {

@@ -31,7 +31,7 @@ No pinned checkout provides this yet.
 
 macOS and Linux only; Windows support is tracked as SPE-53445 and shows "Unsupported on this platform".
 
-Main reads `SUBSTRATE_TOKEN` and `SUBSTRATE_SERVER_KEY_FINGERPRINT` from its environment. There is no in-app credential store, so changing either needs a restart. Neither value reaches a CLI process or an MCP config.
+Set the token and the server key fingerprint in Settings → Behavior and tools, or as `SUBSTRATE_TOKEN` and `SUBSTRATE_SERVER_KEY_FINGERPRINT` in the desktop app's environment. A value saved in Settings wins; it is kept in the encrypted credential store, and the token is never shown again. Saving or clearing re-attaches live sessions without a restart. Paired phone and web clients cannot read or set it. Neither value reaches a CLI process or an MCP config.
 
 Each session attaches in the background and never waits for it. A tool call travels:
 

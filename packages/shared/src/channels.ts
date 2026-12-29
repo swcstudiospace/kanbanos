@@ -1,3 +1,9 @@
+import type {
+  KanbanOSSubstrateCredentialField,
+  KanbanOSSubstrateCredentialResult,
+  KanbanOSSubstrateCredentialStatus,
+  KanbanOSSubstrateCredentialUpdate,
+} from "./kanbanos-protocol/toolkit.js";
 import type { WebRemoteControlAuthStateChange } from "./web-remote-control.js";
 /* eslint-disable max-lines -- 通信频道和请求响应映射必须集中定义，避免跨进程 channel 字符串散落。 */
 import type {
@@ -509,6 +515,10 @@ export const PlatformChannels = {
   ImportChromeBrowserData: "kanbanos:import-chrome-browser-data",
   /** Renderer → Main：清理内置浏览器缓存或全部站点数据。 */
   ClearEmbeddedBrowserData: "kanbanos:clear-embedded-browser-data",
+  /** Renderer → Main：Substrate 凭据的来源状态（不含 token）、保存与清除。 */
+  GetSubstrateCredentialStatus: "kanbanos:get-substrate-credential-status",
+  SaveSubstrateCredential: "kanbanos:save-substrate-credential",
+  ClearSubstrateCredential: "kanbanos:clear-substrate-credential",
   /** Renderer → Main：读取浏览器扩展连接器状态（设置页「浏览器控制 → 默认浏览器」）。 */
   GetChromeExtensionBridgeStatus: "kanbanos:get-chrome-extension-bridge-status",
   /** Main → Renderer：Chrome 扩展连接或断开后推送最新状态。 */
@@ -910,6 +920,18 @@ export const HostResponseTypes = {
 
 /** 平台频道的请求/响应类型映射 */
 export interface PlatformChannelMap {
+  [PlatformChannels.GetSubstrateCredentialStatus]: {
+    request: void;
+    response: KanbanOSSubstrateCredentialStatus;
+  };
+  [PlatformChannels.SaveSubstrateCredential]: {
+    request: KanbanOSSubstrateCredentialUpdate;
+    response: KanbanOSSubstrateCredentialResult;
+  };
+  [PlatformChannels.ClearSubstrateCredential]: {
+    request: KanbanOSSubstrateCredentialField;
+    response: KanbanOSSubstrateCredentialResult;
+  };
   [PlatformChannels.SelectDirectory]: {
     request: void;
     response: string | null;

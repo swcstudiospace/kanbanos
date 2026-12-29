@@ -53,19 +53,39 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 const CARD_LIMIT = 3;
-/** 运行中任务的活动时间推进很频繁，按桶取值以免每个增量都重读子代理目录。 */
-const REFRESH_BUCKET_MS = 10_000;
+/** 运行中任务的活动时间推进很频繁，节流读取子代理目录。 */
+const REFRESH_INTERVAL_MS = 10_000;
+
+/**
+ * 节流但不丢最后一次变化。根因：按时间桶取值时，同一桶内最后一次变化（如刚派生的子代理
+ * 等待授权）不会再触发读取，卡片一直缺它。
+ */
+function useTrailingThrottle(value: string, intervalMs: number): string {
+  const [throttled, setThrottled] = useState(value);
+  const lastRef = useRef(0);
+  useEffect(() => {
+    const wait = Math.max(0, lastRef.current + intervalMs - Date.now());
+    const timer = setTimeout(() => {
+      lastRef.current = Date.now();
+      setThrottled(value);
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [value, intervalMs]);
+  return throttled;
+}
 
 /** 任务会话的子代理子会话（session/subagents）：运行中的在前，随后是已结束的。 */
-function useTaskSubagents(task: KanbanOSTaskMeta, enabled: boolean) {
+function useTaskSubagents(task: KanbanOSTaskMeta, enabled: boolean, endedLimit?: number) {
   const activity = getTaskListRowActivity(task);
+  const activityKey = useTrailingThrottle(String(task.updatedAt), REFRESH_INTERVAL_MS);
   const directory = useSessionSubagents({
     // 草稿会话还没有跑过任何轮次，不可能有子代理。
     enabled: enabled && activity?.phase !== "draft",
     workspacePath: task.workspacePath,
     workspaceIdentity: task.workspaceIdentity,
     sessionId: task.taskId,
-    refreshKey: `${activity?.phase}|${activity?.hasBackgroundWork}|${Math.floor(task.updatedAt / REFRESH_BUCKET_MS)}`,
+    endedLimit,
+    refreshKey: `${activity?.phase}|${activity?.hasBackgroundWork}|${activityKey}`,
   });
   return {
     ...directory,
@@ -106,7 +126,7 @@ export function CardSubagents({ task }: { task: KanbanOSTaskMeta }) {
     observer.observe(row);
     return () => observer.disconnect();
   }, [seen]);
-  const { items, total } = useTaskSubagents(task, seen);
+  const { items, total } = useTaskSubagents(task, seen, CARD_LIMIT);
   const shown = items.slice(0, CARD_LIMIT);
   return (
     <span ref={anchorRef} className="contents">

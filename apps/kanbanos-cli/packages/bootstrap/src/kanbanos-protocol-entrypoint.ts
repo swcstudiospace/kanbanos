@@ -1769,8 +1769,6 @@ export async function runKanbanOSProtocolAgent(
         refresh: async (sessionId) => {
           await serverForCleanup?.refreshSessionMcpTrust(sessionId);
         },
-        hasCredential:
-          (options.env ?? process.env)["KANBANOS_SUBSTRATE_CREDENTIAL"] === "1",
         requestHost: (method, params, resultSchema, requestOptions) => {
           if (!serverForCleanup) throw new Error("Protocol server is not ready");
           return serverForCleanup.hostRequestContext.requestClient(

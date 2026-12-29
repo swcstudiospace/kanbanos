@@ -19,6 +19,7 @@ import {
   readAssignedCredentialsFile,
   writeCredentialRecordLocked,
 } from "@kanbanos/shared/credential-security";
+import { SUBSTRATE_CREDENTIAL_KEY_PREFIX } from "@kanbanos/shared/kanbanos-protocol-toolkit";
 
 const KANBANOS_DATA_BASE_DIR_ENV_KEY = "KANBANOS_DATA_BASE_DIR";
 const ZAI_PROVIDER_ID = "zai";
@@ -498,6 +499,10 @@ function validateCredentialKey(key: string): string {
   const trimmed = key.trim();
   if (trimmed.length === 0) {
     throw new Error("Credential key must not be empty");
+  }
+  // substrate:* 归桌面 Electron Main 的接入实例；CLI 读写同一凭据文件但永远不碰它们。
+  if (trimmed.startsWith(SUBSTRATE_CREDENTIAL_KEY_PREFIX)) {
+    throw new Error("Credential key is reserved");
   }
   return trimmed;
 }

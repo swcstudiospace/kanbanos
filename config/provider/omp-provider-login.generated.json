@@ -22,7 +22,8 @@
       "login": {
         "kind": "custom",
         "hook": "antigravity-cli"
-      }
+      },
+      "unsupportedReason": "first-party client"
     },
     {
       "id": "azure",
@@ -57,7 +58,8 @@
       "login": {
         "kind": "custom",
         "hook": "cloudflare-workers-ai"
-      }
+      },
+      "unsupportedReason": "workers-ai chat models are not wired"
     },
     {
       "id": "cursor",
@@ -66,7 +68,8 @@
       "login": {
         "kind": "custom",
         "hook": "cursor"
-      }
+      },
+      "unsupportedReason": "protobuf agent wire"
     },
     {
       "id": "devin",
@@ -128,7 +131,8 @@
             "literal": "https://app.devin.ai"
           }
         }
-      }
+      },
+      "unsupportedReason": "protobuf agent wire"
     },
     {
       "id": "github-copilot",
@@ -137,7 +141,8 @@
       "login": {
         "kind": "custom",
         "hook": "github-copilot"
-      }
+      },
+      "unsupportedReason": "models need custom headers"
     },
     {
       "id": "gitlab-duo",
@@ -251,7 +256,7 @@
           }
         }
       },
-      "templateIds": ["omp-gitlab-duo-agent"]
+      "unsupportedReason": "Duo Workflow protocol is not implemented"
     },
     {
       "id": "google-ai-ultra",
@@ -260,7 +265,8 @@
       "login": {
         "kind": "custom",
         "hook": "google-ai-ultra"
-      }
+      },
+      "unsupportedReason": "first-party client"
     },
     {
       "id": "google-vertex",
@@ -698,6 +704,7 @@
       "name": "Web search engines",
       "authKind": "local",
       "login": null,
+      "unsupportedReason": "search-only provider, no chat models",
       "allowsMissingApiKey": true
     },
     {

@@ -87,7 +87,12 @@ import {
   resolveDefaultKanbanOSAgentCommand,
   startupStorage,
 } from "@kanbanos/services/node";
-import { createSubstrateSupervision, createSwarmSupervision } from "@kanbanos/connectors";
+import {
+  createSubstrateCredentialStore,
+  createSubstrateSupervision,
+  createSwarmSupervision,
+} from "@kanbanos/connectors";
+import { registerSubstrateCredentialIpc } from "./substrateAttachCommands.js";
 import {
   desktopMenuMessageIds,
   dataBaseDirRecoveryRequestSchema,
@@ -802,7 +807,7 @@ function takeRuntimeProcessEnvPreparation(): RuntimeProcessEnvPreparation {
 // 设置页与开关打到的往往不是持有单例锁的那一个。首个 Window Host 下发偏好前不启动。
 const swarmSupervision = createSwarmSupervision({
   moduleDir: import.meta.dirname,
-  // 打包产物不带 connectors/：越过安装目录查找会执行别人种下的 Phoenix 二进制。
+  // 打包产物的 connector 在 resources/connectors：越过安装目录查找会执行别人种下的 Phoenix 二进制。
   moduleCeiling: app.isPackaged ? process.resourcesPath : undefined,
   // 打包后的 GUI 进程缺登录 shell 的 PATH，探测运行时与 Phoenix 子进程都用补齐后的环境。
   env: (initialRuntimeProcessEnvPreparation?.patchPromise ?? Promise.resolve({})).then((patch) => ({
@@ -815,8 +820,14 @@ const swarmSupervision = createSwarmSupervision({
 // Substrate 会话接入与 MCP 代理同样全应用唯一一份（specs/phoenix-supervision.md §7）：
 // 凭据只留在 Main；每个会话一个独立客户端进程持有代理密钥，CLI 只拿到它的本地 socket 地址。
 const substrateEnvPatch = initialRuntimeProcessEnvPreparation?.patchPromise ?? Promise.resolve({});
-const substrateSupervision = createSubstrateSupervision({
+const substrateCredentialStore = createSubstrateCredentialStore({
+  storage: createCredentialService({ ownsSubstrateKeys: true }),
   env: async () => ({ ...hostProcessLocalEnv, ...process.env, ...(await substrateEnvPatch) }),
+  warn: (message, error) => logger.warn(message, error),
+});
+registerSubstrateCredentialIpc(substrateCredentialStore);
+const substrateSupervision = createSubstrateSupervision({
+  credentials: substrateCredentialStore,
   clientProcess: { entry: join(import.meta.dirname, "substrate-client.js") },
   // 只存已应用 steering 的 id 哈希；Main 私有，任何会话都读不到。
   steeringStorePath: join(app.getPath("userData"), "substrate-steering-ids.json"),

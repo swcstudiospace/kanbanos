@@ -45,7 +45,7 @@ export type {
   ReceiptOutcome,
   SurfaceCatalogue,
 } from "./contract/types.js";
-export { RealmPlugin, createRealmPlugin, defaultRealmManifestPath } from "./realm/plugin.js";
+export { RealmPlugin, createRealmPlugin, DEFAULT_REALM_MANIFEST } from "./realm/plugin.js";
 export type {
   DaemonProbe,
   RealmPluginOptions,

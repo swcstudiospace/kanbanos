@@ -2101,7 +2101,7 @@ const enUS: Record<string, string> = {
   "login.local.apiKeyLoopbackError":
     "An API key can only be sent to a loopback endpoint (localhost or a loopback IP). Clear the key or use a loopback endpoint.",
   "login.providers.title": "Sign-in providers",
-  "login.providers.unsupported": "Not available yet",
+  "login.providers.unsupported": "Not supported",
   "login.providers.starting": "Starting sign-in…",
   "login.providers.accountLabel": "Snowflake account",
   "login.providers.accountPlaceholder": "orgname-accountname",
@@ -4549,6 +4549,22 @@ const enUS: Record<string, string> = {
   "settings.substrate.senders.loadError": "Could not read the agent registry.",
   "settings.substrate.senders.saveError": "Could not update trusted senders. Try again.",
   "settings.substrate.senders.unknown": "That agent is no longer registered.",
+  "settings.substrate.credential.title": "Substrate credential",
+  "settings.substrate.credential.desktopOnly":
+    "Set this on the computer running KanbanOS (desktop Settings, or SUBSTRATE_TOKEN there).",
+  "settings.substrate.credential.token": "Substrate token",
+  "settings.substrate.credential.fingerprint": "Substrate server key fingerprint",
+  "settings.substrate.credential.stored": "Saved on this computer",
+  "settings.substrate.credential.environment": "From the environment",
+  "settings.substrate.credential.none": "Not set",
+  "settings.substrate.credential.unreadable": "The saved value cannot be read; save it again",
+  "settings.substrate.credential.save": "Save",
+  "settings.substrate.credential.clear": "Clear",
+  "settings.substrate.credential.invalidToken": "Enter a token without spaces or line breaks.",
+  "settings.substrate.credential.invalidFingerprint":
+    "That is not a valid Ed25519 key or sha256 fingerprint.",
+  "settings.substrate.credential.storageUnavailable":
+    "Could not write to secure credential storage.",
   "settings.askUserQuestionAutoResolution": "Automatically continue questions",
   "settings.askUserQuestionAutoResolutionDescription":
     "When enabled, Agent questions automatically continue after 5 minutes without an answer. When disabled, current and future questions wait for your response.",

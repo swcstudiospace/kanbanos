@@ -259,8 +259,10 @@
     {
       "id": "gitlab-duo-agent",
       "name": "GitLab Duo Agent",
-      "disposition": "generated",
+      "disposition": "excluded",
       "authKind": "oauth-code",
+      "reason": "decided-out",
+      "detail": "Duo Workflow protocol is not implemented",
       "loginKind": "oauth-code"
     },
     {

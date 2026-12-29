@@ -45,7 +45,10 @@ describe("首启供应商引导", () => {
     await openProviderStep();
     const search = $('[data-testid="provider-onboarding-search"]');
     await search.setValue("zz-no-such-provider");
-    await expect($('[data-testid="provider-onboarding-no-results"]')).toBeDisplayed();
+    // 空结果要等登录目录加载完（首次要拉起 CLI 进程），默认 5 秒在负载高的机器上不够。
+    await expect($('[data-testid="provider-onboarding-no-results"]')).toBeDisplayed({
+      wait: 60_000,
+    });
     // WebDriver 清空不会触发受控输入的 onChange，直接改成能匹配本地模板的关键词。
     await search.setValue("local");
 

@@ -1048,6 +1048,7 @@ export const hostSubstrateAttachReplyMessageSchema = z
     sessions: z.array(kanbanosSubstrateAttachStatusSchema),
     error: z.enum(["unknown-session", "unknown-sender", "fabric-unavailable"]).optional(),
     supported: z.boolean().optional(),
+    hasCredential: z.boolean().optional(),
     steeringResult: kanbanosSteeringReceiveResultSchema.optional(),
     applications: z.array(kanbanosSteeringApplicationSchema).optional(),
     senders: z.array(kanbanosSteeringSenderSchema).optional(),

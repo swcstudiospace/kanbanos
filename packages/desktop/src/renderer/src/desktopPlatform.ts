@@ -154,6 +154,7 @@ export function createDesktopPlatform(options: {
       window.kanbanos.onEmbeddedBrowserPermissionPrompt?.(handler) ?? (() => {}),
     resolveEmbeddedBrowserPermissionPrompt: (request) =>
       window.kanbanos.resolveEmbeddedBrowserPermissionPrompt?.(request),
+    substrateCredentials: window.kanbanos.substrateCredentials,
     getEmbeddedBrowserSitePermissions: () =>
       window.kanbanos.getEmbeddedBrowserSitePermissions?.() ?? Promise.resolve({}),
     setEmbeddedBrowserSitePermission: (request) =>

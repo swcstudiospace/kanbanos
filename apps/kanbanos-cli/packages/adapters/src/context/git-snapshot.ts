@@ -1,6 +1,6 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { constants } from "node:fs";
-import { access, realpath, stat } from "node:fs/promises";
+import { access, lstat, realpath, stat } from "node:fs/promises";
 import { dirname, join, posix, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { GitContext } from "@kanbanos/contracts";
@@ -592,8 +592,11 @@ function defaultIsExecutableFile(platform: NodeJS.Platform): (path: string) => P
       if (!(await stat(path)).isFile()) return false;
       if (platform !== "win32") await access(path, constants.X_OK);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      // 根因：Windows 应用商店的执行别名（如 WindowsApps\python3.exe）stat 报 EACCES，
+      // 但可以直接启动；只认 PATH 目录里的链接。
+      if (platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EACCES") return false;
+      return (await lstat(path).catch(() => undefined))?.isSymbolicLink() ?? false;
     }
   };
 }

@@ -29,14 +29,17 @@ describe("resolveConnectorsRoot ceiling", () => {
     }
   });
 
-  it("finds a lock bundled at the ceiling itself", async () => {
-    const result = await resolveConnectorsRoot({
-      moduleDir: "/opt/app/resources/glm",
-      ceiling: "/opt/app/resources",
-      pathExists: lockAt("/opt/app/resources"),
-    });
-    expect(result.root).toBe(resolve("/opt/app/resources"));
-  });
+  it.each(["/opt/app/resources/glm", "/opt/app/resources/app.asar/out/main"])(
+    "finds a lock bundled at the ceiling itself (%s)",
+    async (moduleDir) => {
+      const result = await resolveConnectorsRoot({
+        moduleDir,
+        ceiling: "/opt/app/resources",
+        pathExists: lockAt("/opt/app/resources"),
+      });
+      expect(result.root).toBe(resolve("/opt/app/resources"));
+    },
+  );
 
   it.each([
     "/home/u/.kanbanos/server/agents/glm",

@@ -1,5 +1,6 @@
-import { fileURLToPath } from "node:url";
-
+// 根因：agent 打成 CJS 单文件后 import.meta.url 为空，按路径读清单时 new URL 抛 Invalid URL：
+// Realm 插件建不出来，之后每个会话按需建插件又失败关闭，打包版无法新建任何会话。清单静态导入后内联进产物。
+import realmManifest from "../../../plugin-manifest.json" with { type: "json" };
 import type { RealmCliClient, RealmToolCall, RealmToolOutcome } from "../../client.js";
 import { parseDaemonStatusJson } from "../../client.js";
 import { defaultExec, type Exec } from "../../exec.js";
@@ -19,9 +20,7 @@ import {
   type RealmTransportSpawnRecord,
 } from "./transport.js";
 
-export function defaultRealmManifestPath(): string {
-  return fileURLToPath(new URL("../../../plugin-manifest.json", import.meta.url));
-}
+export const DEFAULT_REALM_MANIFEST: unknown = realmManifest;
 
 export interface DaemonProbe {
   readonly kind: "active" | "present" | "absent" | "unreachable";

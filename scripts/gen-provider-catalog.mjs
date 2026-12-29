@@ -110,7 +110,6 @@ const API_TYPE_BY_OMP_API = new Map([
   ["openai-responses", "openai-responses"],
   ["anthropic-messages", "anthropic-messages"],
   ["google-generative-ai", "google-generative-ai"],
-  ["gitlab-duo-agent", "gitlab-duo-agent"],
   ["openai-codex-responses", "openai-codex-responses"],
   // SPE-53329 U2e-1: Azure Responses 与 Ollama 兼容面已在适配器接线（specs/provider-onboarding.md）。
   ["azure-openai-responses", "azure-openai-responses"],
@@ -126,7 +125,6 @@ const API_TYPE_META = Object.freeze({
   "openai-responses": { suffix: "responses", label: "Responses" },
   "anthropic-messages": { suffix: "messages", label: "Anthropic Messages" },
   "google-generative-ai": { suffix: "gemini", label: "Gemini API" },
-  "gitlab-duo-agent": { suffix: "agent", label: "GitLab Duo Agent" },
   "openai-codex-responses": { suffix: "codex", label: "OpenAI Codex Responses" },
   "azure-openai-responses": { suffix: "azure", label: "Azure OpenAI Responses" },
   "ollama-chat": { suffix: "ollama", label: "Ollama Chat" },
@@ -180,7 +178,7 @@ const COVERED_BY_EXISTING = new Map([
 /**
  * Providers that reuse a first-party client id, impersonate a vendor CLI or bridge to an agent runtime.
  * Owner ruling (2026-12-20, import-all): providers whose login KanbanOS implements natively in the auth
- * engine reuse the upstream client id (gitlab-duo, gitlab-duo-agent, muse-code, xai-oauth, openai-codex,
+ * engine reuse the upstream client id (gitlab-duo, muse-code, xai-oauth, openai-codex,
  * github-copilot, cursor, devin) and are therefore NOT listed here; `classifyAuthBlocker` also checks the declarative
  * native-login bypass before this set. google-ai-ultra stays listed: its OAuth client is approved for
  * oh-my-pi only and its license forbids reuse.
@@ -205,6 +203,7 @@ const DECIDED_OUT = new Map([
   ["devin", "protobuf agent wire"],
   ["github-copilot", "models need custom headers"],
   ["cloudflare-workers-ai", "workers-ai chat models are not wired"],
+  ["gitlab-duo-agent", "Duo Workflow protocol is not implemented"],
   ["web", "search-only provider, no chat models"],
 ]);
 
@@ -1434,6 +1433,7 @@ function buildLoginRules(source, coverage, authById, templateIdsByProviderId = n
         name: entry.name,
         authKind: entry.authKind,
         login,
+        ...(entry.reason === "decided-out" ? { unsupportedReason: entry.detail } : {}),
         ...(envHook === undefined ? {} : { envHook }),
         ...(auth?.allowsMissingApiKey === true ? { allowsMissingApiKey: true } : {}),
         ...(templateIds === undefined || templateIds.length === 0 ? {} : { templateIds }),
@@ -1614,7 +1614,7 @@ function renderNotice(source) {
     "",
     "## Not included",
     "",
-    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine reuse the upstream OAuth client id exactly as oh-my-pi does (devin authorizes without a client_id); all other first-party client identifiers are excluded (Tier D above). Copilot, Cursor and Devin are decided out: their login rules are generated but no sign-in is offered (copilot needs custom headers; cursor-agent and devin-agent are protobuf wires). Cloudflare AI Gateway login is supported end to end: its templates keep literal <account>/<gateway> path tokens that are substituted from the login credential at materialization. Cloudflare Workers AI is decided out (its workers-ai-systemone model wire is not implemented). Bedrock Mantle login (bearer token + region credential entry) is supported end to end: its templates keep a literal {region} host token substituted from the login credential at materialization.",
+    "The upstream Google AI Ultra sign-in uses an OAuth client approved for oh-my-pi only; neither that client nor any vendor CLI impersonation logic is used. Per the owner ruling (2026-12-20, import-all), providers whose login KanbanOS implements natively in its auth engine reuse the upstream OAuth client id exactly as oh-my-pi does (devin authorizes without a client_id); all other first-party client identifiers are excluded (Tier D above). Copilot, Cursor, Devin and GitLab Duo Agent are decided out: their login rules are generated but no sign-in is offered (copilot needs custom headers; cursor-agent and devin-agent are protobuf wires; GitLab Duo Agent needs the Duo Workflow protocol, which is not implemented). Cloudflare AI Gateway login is supported end to end: its templates keep literal <account>/<gateway> path tokens that are substituted from the login credential at materialization. Cloudflare Workers AI is decided out (its workers-ai-systemone model wire is not implemented). Bedrock Mantle login (bearer token + region credential entry) is supported end to end: its templates keep a literal {region} host token substituted from the login credential at materialization.",
     "",
     "## License text",
     "",
@@ -1684,12 +1684,6 @@ async function validateRelease(release, label) {
   }
 }
 
-/** 有意不发布模型的 API 类型：缺 option map 使模型保持不完整。一旦它的模型变完整，检查会报错要求移出此表。 */
-const DELIBERATELY_UNPUBLISHED_API_TYPES = new Map([
-  // GitLab Duo Agent 走 Duo Workflow 协议，KanbanOS 尚未实现。
-  ["gitlab-duo-agent", "Duo Workflow protocol is not implemented"],
-]);
-
 /**
  * 模板模型缺任一必填项（例如某个 API 类型没有 maxOutputTokens.map 规则）时，登录后该供应商没有可用模型。
  * 用产品自身的 decoder / resolver 逐个验证，避免另写一套完整性口径。
@@ -1716,15 +1710,6 @@ async function templateModelProblems(release, label) {
       });
       if (model.enabled !== true) continue;
       const result = createRegistryModelConfig(model);
-      const unpublished = DELIBERATELY_UNPUBLISHED_API_TYPES.get(config.api?.type);
-      if (unpublished !== undefined) {
-        if (result.ok) {
-          problems.push(
-            `${label}: ${templateId}: ${modelId} is publishable although ${config.api.type} is listed as unpublished (${unpublished})`,
-          );
-        }
-        continue;
-      }
       if (result.ok) continue;
       const reason = result.issues.map((issue) => issue.path.join(".")).join(", ");
       failed.set(reason, [...(failed.get(reason) ?? []), modelId]);

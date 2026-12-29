@@ -20,7 +20,8 @@ beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "swarm-supervision-"));
   mkdirSync(join(root, "connectors"), { recursive: true });
   copyFileSync(LOCK, join(root, "connectors/connectors.lock.json"));
-  for (const file of [manifest.checkoutMarker, ...manifest.requiredPaths]) {
+  // `.git`：只有自带 `.git` 的检出才按 `git rev-parse` 校验 pin。
+  for (const file of [".git", manifest.checkoutMarker, ...manifest.requiredPaths]) {
     const path = join(root, manifest.submodulePath, file);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, "");

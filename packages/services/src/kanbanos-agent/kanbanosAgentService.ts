@@ -4968,21 +4968,24 @@ export function createKanbanOSAgentService(
         kanbanosToolkitSnapshotSchema,
       );
       const substrate = snapshot.tools.substrate;
-      // 只有 Main 知道本平台能否做对端核对；用户关掉的保持 disabled。
-      if (
-        !options?.substrateAttach ||
-        substrate.status.state === "disabled" ||
-        (await options.substrateAttach.supported())
-      ) {
+      // 只有 Main 知道本平台能否做对端核对、手里有没有凭据；用户关掉的保持 disabled。
+      if (!options?.substrateAttach || substrate.status.state === "disabled") {
         return snapshot;
       }
+      const { supported, hasCredential } = await options.substrateAttach.availability();
+      const reason = !supported
+        ? ("platform-unsupported" as const)
+        : !hasCredential && substrate.status.state === "ready"
+          ? ("credentials-missing" as const)
+          : undefined;
+      if (reason === undefined) return snapshot;
       return {
         ...snapshot,
         tools: {
           ...snapshot.tools,
           substrate: {
             ...substrate,
-            status: { state: "unavailable", reason: "platform-unsupported" },
+            status: { state: "unavailable", reason },
           },
         },
       };

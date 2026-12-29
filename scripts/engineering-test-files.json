@@ -13,6 +13,7 @@
   "packages/desktop/test/codingPlanE2EMockEnv.test.ts",
   "packages/desktop/test/codingPlanUpgradeMockServer.test.ts",
   "packages/desktop/test/confirmedProcess.test.ts",
+  "packages/desktop/test/connectors-package-assets.test.ts",
   "packages/desktop/test/conversationSessionChatRootSnapshot.test.ts",
   "packages/desktop/test/conversationSessionNetwork.test.ts",
   "packages/desktop/test/conversationShareMockRoute.test.ts",
@@ -190,6 +191,7 @@
   "scripts/check-document-python.test.ts",
   "packages/desktop/test/credential-keyring-assets.test.ts",
   "packages/desktop/test/stdioTapCredentialRedaction.test.ts",
+  "packages/desktop/test/substrateCredentialReservation.test.ts",
   "scripts/check-no-token-logging.test.mjs",
   "scripts/preinstalled-tools/catalog.test.ts",
   "scripts/test/audit-conversation-session-json-out.test.mjs"

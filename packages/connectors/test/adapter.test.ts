@@ -22,10 +22,30 @@ describe("connector adapter probe", () => {
   });
 
   it("reports version_mismatch when the checkout differs from the pin", async () => {
-    const deps = fakeDeps({ files: new Map([[marker, ""]]) }, { "git rev-parse": { code: 0, stdout: `${"c".repeat(40)}\n` } });
+    const deps = fakeDeps(
+      { files: new Map([[marker, ""], ["/repo/connectors/core/.git", ""]]) },
+      { "git rev-parse": { code: 0, stdout: `${"c".repeat(40)}\n` } },
+    );
     const status = await adapterFor("core", deps).probe(ctx);
     expect(status.state).toBe("version_mismatch");
     expect(status.reasons[0]).toContain("pins");
+  });
+
+  it("judges a bundled copy by its receipt, never by an enclosing repository's HEAD", async () => {
+    const probe = async (sha: string) => {
+      const files = new Map([
+        [marker, ""],
+        ["/repo/connectors/connectors.bundle.json", JSON.stringify({ connectors: { core: { sha } } })],
+      ]);
+      const deps = fakeDeps(
+        { files },
+        { "git rev-parse": { code: 0, stdout: `${"c".repeat(40)}\n` }, "node --version": { code: 0, stdout: "v24.1.0" } },
+      );
+      return adapterFor("core", deps).probe(ctx);
+    };
+    expect((await probe(SHA)).state).toBe("ready");
+    const stale = await probe("b".repeat(40));
+    expect(stale).toMatchObject({ state: "version_mismatch", remediation: "Reinstall KanbanOS." });
   });
 
   it("is ready when the pin matches and every runtime is present", async () => {

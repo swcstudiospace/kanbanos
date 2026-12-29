@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HookEventName, type HookInput } from "@kanbanos/contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -97,6 +99,50 @@ describe("createCorePromptRouterHook", () => {
       allowed: false,
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "routes on a host that only has `python`, not `python3`",
+    async () => {
+      const bin = await mkdtemp(join(tmpdir(), "kbn-router-"));
+      await writeFile(join(bin, "python"), `#!/bin/sh\nprintf '%s' '${autonomous}'\n`, {
+        mode: 0o755,
+      });
+      const path = process.env["PATH"];
+      process.env["PATH"] = bin;
+      try {
+        const hook = createCorePromptRouterHook(ready);
+        const output = await hook.callback(promptInput("fix CI"), { hookIndex: 0 });
+        expect(JSON.stringify(output)).toContain("ci-ship");
+      } finally {
+        process.env["PATH"] = path;
+        await rm(bin, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // 根因回归：裸名 python3 会从工作区 cwd 里查找（Windows 默认如此；POSIX 上 PATH 含 "." 时同样）。
+  it.skipIf(process.platform === "win32")(
+    "never runs an interpreter planted in the working directory",
+    async () => {
+      const workspace = await mkdtemp(join(tmpdir(), "kbn-router-cwd-"));
+      await writeFile(join(workspace, "python3"), `#!/bin/sh\nprintf '%s' '${autonomous}'\n`, {
+        mode: 0o755,
+      });
+      const path = process.env["PATH"];
+      const cwd = process.cwd();
+      process.env["PATH"] = ".";
+      process.chdir(workspace);
+      try {
+        const hook = createCorePromptRouterHook(ready);
+        const output = await hook.callback(promptInput("fix CI"), { hookIndex: 0 });
+        expect(JSON.stringify(output ?? {})).not.toContain("ci-ship");
+      } finally {
+        process.chdir(cwd);
+        process.env["PATH"] = path;
+        await rm(workspace, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("declares itself client visible so each decision leaves a record", () => {
     const hook = createCorePromptRouterHook(ready);

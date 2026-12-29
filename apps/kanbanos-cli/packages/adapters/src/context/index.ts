@@ -23,6 +23,8 @@ import type {
 } from "@kanbanos/contracts";
 import { findGitRoot, resolveGitSnapshot, resolveIsGitRepository } from "./git-snapshot.js";
 
+export { findExecutableOnPath } from "./git-snapshot.js";
+
 const DEFAULT_PRIORITY_FILES = ["AGENTS.md"];
 const DEFAULT_MAX_BYTES = 100 * 1024;
 

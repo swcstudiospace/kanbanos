@@ -5143,6 +5143,17 @@ function resolveMochaTimeout(specs: string[]): number {
           ms: 25 * 60_000,
         },
         {
+          // 首启引导两次重启应用、子代理冷恢复还要核对看板、开关往返重启两次：用例声明
+          // 3～5 分钟预算，但 this.timeout 改不了外层，负载高时在 120 秒处报 Error: Timeout。
+          matched: specs.some(
+            (spec) =>
+              spec.endsWith("provider-onboarding-first-boot.test.ts") ||
+              spec.endsWith("conversation-session-subagent-sidebar-isolation.test.ts") ||
+              spec.endsWith("toolkit-toggle-round-trip.test.ts"),
+          ),
+          ms: 5 * 60_000,
+        },
+        {
           matched: specs.some((spec) =>
             spec.endsWith("conversation-session-preinstalled-tools-builtin-cdn.test.ts"),
           ),

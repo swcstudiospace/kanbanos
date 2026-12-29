@@ -84,6 +84,9 @@ jobs:
       - uses: ./.github/actions/install
       - run: node scripts/check-connectors-lock.mjs
       - run: pnpm --filter @kanbanos/connectors test
+      # Stages the files desktop packages ship, so a connector bump that moves an included path fails here.
+      - run: node packages/desktop/scripts/connectors-package-assets.mjs stage --out "$RUNNER_TEMP/res/connectors"
+      - run: node packages/desktop/scripts/connectors-package-assets.mjs verify "$RUNNER_TEMP/res"
 
   test:
     name: test

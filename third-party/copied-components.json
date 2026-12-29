@@ -471,5 +471,112 @@
     "modifiedFiles": [
       "apps/kanbanos-cli/packages/design-plugin/skills/design/design-resources/skills/taste-skill/SKILL.md"
     ]
+  },
+  {
+    "id": "connector-core",
+    "referenceRevision": "5a1c401158cbef63bac3915ff0f09791839338d2",
+    "source": "https://github.com/swcstudiospace/gsd-pstack/blob/5a1c401158cbef63bac3915ff0f09791839338d2/LICENSE",
+    "file": "third-party/upstream/56c07bc64cb18740c60f20ae4e7996a8bae47437e863e0851ed373a05c21c016.txt",
+    "sha256": "56c07bc64cb18740c60f20ae4e7996a8bae47437e863e0851ed373a05c21c016",
+    "importRevision": "5a1c401158cbef63bac3915ff0f09791839338d2",
+    "provenance": "Git submodule pinned by commit; desktop packages bundle its runtime files.",
+    "roots": ["connectors/core/LICENSE"],
+    "scope": "Files bundled into resources/connectors by packages/desktop/scripts/connectors-package-assets.mjs; roots list the licence files.",
+    "license": "AGPL-3.0-only"
+  },
+  {
+    "id": "connector-swarm",
+    "referenceRevision": "e46402b9972f0f85a5d6f477f64e3d3b93d3c85f",
+    "source": "https://github.com/swcstudiospace/swarm/blob/e46402b9972f0f85a5d6f477f64e3d3b93d3c85f/LICENSE",
+    "file": "third-party/upstream/0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0.txt",
+    "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+    "importRevision": "e46402b9972f0f85a5d6f477f64e3d3b93d3c85f",
+    "provenance": "Git submodule pinned by commit; desktop packages bundle its runtime files.",
+    "roots": ["connectors/swarm/LICENSE"],
+    "scope": "Files bundled into resources/connectors by packages/desktop/scripts/connectors-package-assets.mjs; roots list the licence files.",
+    "license": "AGPL-3.0"
+  },
+  {
+    "id": "connector-substrate",
+    "referenceRevision": "62fe0c7f0d4f2c9afdaeda603480ce1ecf49abf9",
+    "source": "https://github.com/swcstudiospace/substrate/blob/62fe0c7f0d4f2c9afdaeda603480ce1ecf49abf9/LICENSE",
+    "file": "third-party/upstream/0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0.txt",
+    "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+    "importRevision": "62fe0c7f0d4f2c9afdaeda603480ce1ecf49abf9",
+    "provenance": "Git submodule pinned by commit; desktop packages bundle its runtime files.",
+    "roots": ["connectors/substrate/LICENSE"],
+    "scope": "Files bundled into resources/connectors by packages/desktop/scripts/connectors-package-assets.mjs; roots list the licence files.",
+    "license": "AGPL-3.0"
+  },
+  {
+    "id": "connector-ultrathink",
+    "referenceRevision": "8e5cdc998d8b6d6cf050db1252cd47cdfd71f657",
+    "source": "https://github.com/swcstudiospace/ultrathink/blob/8e5cdc998d8b6d6cf050db1252cd47cdfd71f657/LICENSE",
+    "file": "third-party/upstream/0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0.txt",
+    "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+    "importRevision": "8e5cdc998d8b6d6cf050db1252cd47cdfd71f657",
+    "provenance": "Git submodule pinned by commit; desktop packages bundle its runtime files.",
+    "roots": ["connectors/ultrathink/LICENSE"],
+    "scope": "Files bundled into resources/connectors by packages/desktop/scripts/connectors-package-assets.mjs; roots list the licence files.",
+    "license": "AGPL-3.0-or-later"
+  },
+  {
+    "id": "connector-realm",
+    "referenceRevision": "b9ff3282c163a72d0275b321b01a914af748a2ae",
+    "source": "https://github.com/swcstudiospace/realm/blob/b9ff3282c163a72d0275b321b01a914af748a2ae/LICENSE",
+    "file": "third-party/upstream/8d56b405468aad11f87ab5763f901e276e08d9646ff5c8481b1762b6b789e9ed.txt",
+    "sha256": "8d56b405468aad11f87ab5763f901e276e08d9646ff5c8481b1762b6b789e9ed",
+    "importRevision": "b9ff3282c163a72d0275b321b01a914af748a2ae",
+    "provenance": "Git submodule pinned by commit; desktop packages bundle its runtime files.",
+    "roots": ["connectors/realm/LICENSE"],
+    "scope": "Files bundled into resources/connectors by packages/desktop/scripts/connectors-package-assets.mjs; roots list the licence files.",
+    "license": "AGPL-3.0-only"
+  },
+  {
+    "id": "connector-gsd-core",
+    "referenceRevision": "bc63f5476676e6dcc47cb258aa0ed448715badcc",
+    "source": "https://github.com/open-gsd/gsd-core/blob/bc63f5476676e6dcc47cb258aa0ed448715badcc/LICENSE",
+    "file": "third-party/upstream/3a160aec61eeb28e75e8017346ee190db07986a09c4bd72555cc706f1d99e27e.txt",
+    "sha256": "3a160aec61eeb28e75e8017346ee190db07986a09c4bd72555cc706f1d99e27e",
+    "importRevision": "bc63f5476676e6dcc47cb258aa0ed448715badcc",
+    "provenance": "Git submodule pinned by commit; desktop packages bundle its runtime files.",
+    "roots": ["connectors/core/gsd-core/LICENSE"],
+    "scope": "Files bundled into resources/connectors by packages/desktop/scripts/connectors-package-assets.mjs; roots list the licence files.",
+    "license": "MIT"
+  },
+  {
+    "id": "connector-cursor-plugins",
+    "referenceRevision": "86f7cdeff476dad1196e2edc7137488e68b97788",
+    "source": "https://github.com/cursor/plugins/blob/86f7cdeff476dad1196e2edc7137488e68b97788/advisor/LICENSE",
+    "file": "third-party/upstream/702f5f331b56aff0e33d8c7826df5202559f894145eb70355c6477b55b5bb8a0.txt",
+    "sha256": "702f5f331b56aff0e33d8c7826df5202559f894145eb70355c6477b55b5bb8a0",
+    "importRevision": "86f7cdeff476dad1196e2edc7137488e68b97788",
+    "provenance": "Git submodule pinned by commit; desktop packages bundle its runtime files.",
+    "roots": [
+      "connectors/core/plugins/advisor/LICENSE",
+      "connectors/core/plugins/agent-compatibility/LICENSE",
+      "connectors/core/plugins/cli-for-agent/LICENSE",
+      "connectors/core/plugins/create-plugin/LICENSE",
+      "connectors/core/plugins/cursor-sdk/LICENSE",
+      "connectors/core/plugins/cursor-team-kit/LICENSE",
+      "connectors/core/plugins/docs-canvas/LICENSE",
+      "connectors/core/plugins/orchestrate/LICENSE",
+      "connectors/core/plugins/pr-review-canvas/LICENSE",
+      "connectors/core/plugins/thermos/LICENSE"
+    ],
+    "scope": "Files bundled into resources/connectors by packages/desktop/scripts/connectors-package-assets.mjs; roots list the licence files.",
+    "license": "MIT"
+  },
+  {
+    "id": "connector-pstack",
+    "referenceRevision": "86f7cdeff476dad1196e2edc7137488e68b97788",
+    "source": "https://github.com/cursor/plugins/blob/86f7cdeff476dad1196e2edc7137488e68b97788/pstack/LICENSE",
+    "file": "third-party/upstream/bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e.txt",
+    "sha256": "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e",
+    "importRevision": "86f7cdeff476dad1196e2edc7137488e68b97788",
+    "provenance": "Git submodule pinned by commit; desktop packages bundle its runtime files.",
+    "roots": ["connectors/core/plugins/pstack/LICENSE"],
+    "scope": "Files bundled into resources/connectors by packages/desktop/scripts/connectors-package-assets.mjs; roots list the licence files.",
+    "license": "MIT"
   }
 ]

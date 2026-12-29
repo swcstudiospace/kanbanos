@@ -10,6 +10,12 @@ import type {
   WSLConnectOptions,
 } from "./remoteTarget.js";
 import type { PluginSandboxPlatformPort } from "./mcp-apps/contract.js";
+import type {
+  KanbanOSSubstrateCredentialField,
+  KanbanOSSubstrateCredentialResult,
+  KanbanOSSubstrateCredentialStatus,
+  KanbanOSSubstrateCredentialUpdate,
+} from "./kanbanos-protocol/toolkit.js";
 import type { KanbanOSTailscaleStatus } from "./tailscale.js";
 import type {
   LoadCliMcpFromUserDirectoryRequest,
@@ -860,6 +866,16 @@ export interface IPlatformService {
    * web / 手机远控为 undefined，plugin-ui 据此回退到普通 MCP 工具卡片。
    */
   pluginSandbox?: PluginSandboxPlatformPort;
+
+  /**
+   * Substrate 凭据设置（specs/phoenix-supervision.md §7）。只有桌面端实现；web / 手机远控为
+   * undefined。状态与结果都不含 token。
+   */
+  substrateCredentials?: {
+    status(): Promise<KanbanOSSubstrateCredentialStatus>;
+    save(update: KanbanOSSubstrateCredentialUpdate): Promise<KanbanOSSubstrateCredentialResult>;
+    clear(field: KanbanOSSubstrateCredentialField): Promise<KanbanOSSubstrateCredentialResult>;
+  };
 
   /** 打开系统目录选择框，返回选中路径或 null */
   selectDirectory(): Promise<string | null>;

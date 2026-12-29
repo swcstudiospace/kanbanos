@@ -25,6 +25,7 @@ packages/desktop/.e2e-home
 packages/desktop/bundled-agents
 packages/desktop/bundled-resources
 packages/desktop/bundled-tools
+packages/desktop/bundled-connectors
 packages/desktop/mock-cdn
 
 .DS_Store

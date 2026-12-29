@@ -40,6 +40,7 @@ import {
   resolveMacElectronFrameworkResourcesDir,
 } from "./scripts/mac-electron-locales.mjs";
 import { verifyStagedKoffi } from "./scripts/koffi-package-assets.mjs";
+import { stageConnectors, verifyStagedConnectors } from "./scripts/connectors-package-assets.mjs";
 import {
   finalizePackagedWindowsCuaHelper,
   resolveElectronBuilderWindowsTarget,
@@ -571,6 +572,16 @@ function assertPackagedCuaKoffi(context) {
   }
 }
 
+function assertPackagedConnectors(context) {
+  const problems = verifyStagedConnectors({
+    repoRoot: workspaceRoot,
+    resourcesDir: resolvePackagedResourcesDir(context),
+  });
+  if (problems.length > 0) {
+    throw new Error(`Connectors are incomplete in the packaged app:\n- ${problems.join("\n- ")}`);
+  }
+}
+
 function assertSignedWindowsHelper(context, relativeHelperPath) {
   if (context.electronPlatformName !== "win32" || !shouldEnableWindowsVsign) return;
   const helperPath = resolve(context.appOutDir, "resources", relativeHelperPath);
@@ -710,6 +721,13 @@ export default {
     runTimedSync("beforePack:restoreTargetNodePtyPrebuild", () =>
       restoreTargetNodePtyPrebuild({ desktopPackageRoot, targetPlatform }),
     );
+    // 按平台分目录：mac arm64/x64 job 可能共享同一检出并行打包，不能互删对方的暂存。
+    runTimedSync("beforePack:stageConnectors", () =>
+      stageConnectors({
+        repoRoot: workspaceRoot,
+        outDir: resolve(desktopPackageRoot, "bundled-connectors", targetPlatform.key),
+      }),
+    );
     if (context.electronPlatformName !== "win32" || nsisInstallSectionPatched) {
       return;
     }
@@ -783,6 +801,7 @@ export default {
     );
     runTimedSync("afterPack:assertPackagedCuaSharp", () => assertPackagedCuaSharp(context));
     runTimedSync("afterPack:assertPackagedCuaKoffi", () => assertPackagedCuaKoffi(context));
+    runTimedSync("afterPack:assertPackagedConnectors", () => assertPackagedConnectors(context));
     runTimedSync("afterPack:assertPackagedCuaHelper", () => assertPackagedCuaHelper(context));
     runTimedSync("afterPack:assertPackagedMacElectronLocales", () =>
       assertPackagedMacElectronLocales(context),
@@ -983,6 +1002,13 @@ export default {
       filter: ["**/*", "!**/*.map"],
     },
     {
+      // 内置 connector：beforePack 按锁文件 pin 生成。resources/connectors/connectors.lock.json
+      // 正是 resolveConnectorsRoot 向上查找的布局（docs/connectors.md）。
+      from: `bundled-connectors/${targetPlatform.key}`,
+      to: "connectors",
+      filter: ["**/*"],
+    },
+    {
       // agent shell 之前完全依赖宿主系统 PATH，GUI 启动时经常拿不到用户自己装的 rg。
       // 这里把 ripgrep 作为桌面端内置 runtime tool 打进 resources/tools，
       // 后续 host/server 把该目录追加到 PATH；用户版本优先，缺失时再由随包 rg 兜底。
@@ -1055,6 +1081,8 @@ export default {
       "[/\\\\]Contents[/\\\\]Resources[/\\\\]cua-helper([/\\\\]|$)",
       "[/\\\\]Contents[/\\\\]Resources[/\\\\]glm([/\\\\]|$)",
       "[/\\\\]Contents[/\\\\]Resources[/\\\\]tools([/\\\\]|$)",
+      // connector 树只有脚本与文本（verifyStagedConnectors 拒绝原生二进制），资源封条仍覆盖它。
+      "[/\\\\]Contents[/\\\\]Resources[/\\\\]connectors([/\\\\]|$)",
     ],
   },
   win: {
@@ -1143,9 +1171,7 @@ export default {
     owner: "swcstudiospace",
     repo: "kanbanos",
     releaseType: publishReleaseType,
-    // 当前 OSS/CDN 对多 Range 请求返回 206，但 Content-Type 仍是 application/x-msdownload，
-    // electron-updater 会因缺少 multipart/byteranges 直接回退整包下载。关闭 multiple range 后仍走差分，
-    // 只是按单 Range 顺序拉取差异块，避免 Windows 用户更新时从约 15MB 退化成 300MB+ 全量包。
-    useMultipleRangeRequest: false,
+    // 根因：useMultipleRangeRequest 只属于 generic provider，写在 github 下会让 electron-builder
+    // 整体拒绝配置、无法打包；electron-updater 的 GitHubProvider 本身已关闭 multiple range。
   },
 };

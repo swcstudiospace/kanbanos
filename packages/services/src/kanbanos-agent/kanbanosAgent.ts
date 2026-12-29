@@ -729,8 +729,8 @@ export interface KanbanOSSubstrateAttachPort {
   sessionStart(sessionId: string, clientPid: number): void;
   sessionEnd(sessionId: string): void;
   clientExit(clientPid: number): void;
-  /** 本平台能否给会话下发代理条目；否则 Substrate 工具显示平台不支持。 */
-  supported(): Promise<boolean>;
+  /** 本平台能否给会话下发代理条目、Main 是否持有 token；Substrate 工具状态据此呈现。 */
+  availability(): Promise<{ supported: boolean; hasCredential: boolean }>;
   status(sessionId?: string): Promise<KanbanOSSubstrateAttachStatus[]>;
   setSteeringPaused(sessionId: string, paused: boolean): Promise<KanbanOSSubstrateAttachStatus>;
   /** `substrate/steering` 接收口：验签、名单、幂等都在 Main。 */

@@ -2,14 +2,20 @@ import { useCallback, useEffect, useState } from "react";
 import {
   KANBANOS_TOOLKIT_TOOL_IDS,
   type KanbanOSSteeringSender,
+  type KanbanOSSubstrateCredentialField,
+  type KanbanOSSubstrateCredentialResult,
+  type KanbanOSSubstrateCredentialSource,
+  type KanbanOSSubstrateCredentialStatus,
   type KanbanOSSwarmHealth,
   type KanbanOSToolkitSnapshot,
   type KanbanOSToolkitToolEntry,
   type KanbanOSToolkitToolId,
 } from "@kanbanos/shared";
 import { Button } from "@/components/ui/button.js";
+import { Input } from "@/components/ui/input.js";
 import { Switch } from "@/components/ui/switch.js";
 import { toast } from "@/components/ui/toast.js";
+import { useOptionalPlatform } from "@/hooks/usePlatform.js";
 import { useSettings } from "@/hooks/useSettingService.js";
 import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
@@ -199,9 +205,150 @@ export function ToolkitSettings() {
           />
         );
       })}
+      <SubstrateCredentialRows onChanged={refresh} />
       <SubstrateTrustedSenders />
     </>
   );
+}
+
+const CREDENTIAL_SOURCE_MESSAGE_IDS: Record<KanbanOSSubstrateCredentialSource, string> = {
+  stored: "settings.substrate.credential.stored",
+  environment: "settings.substrate.credential.environment",
+  none: "settings.substrate.credential.none",
+  unreadable: "settings.substrate.credential.unreadable",
+};
+
+const CREDENTIAL_ERROR_MESSAGE_IDS: Record<
+  Extract<KanbanOSSubstrateCredentialResult, { ok: false }>["error"],
+  string
+> = {
+  "invalid-token": "settings.substrate.credential.invalidToken",
+  "invalid-fingerprint": "settings.substrate.credential.invalidFingerprint",
+  "storage-unavailable": "settings.substrate.credential.storageUnavailable",
+};
+
+const CREDENTIAL_FIELDS = [
+  { field: "token", labelId: "settings.substrate.credential.token", inputType: "password" },
+  {
+    field: "serverKeyFingerprint",
+    labelId: "settings.substrate.credential.fingerprint",
+    inputType: "text",
+  },
+] as const;
+
+/**
+ * Substrate token 与服务端指纹（specs/phoenix-supervision.md §7）。凭据归 Electron Main：
+ * token 只写不读，输入框提交后清空；web / 手机远控没有这条平台能力，只显示去哪里设置。
+ */
+function SubstrateCredentialRows({ onChanged }: { onChanged: () => Promise<void> }) {
+  const { intl } = useKanbanOSIntl();
+  const credentials = useOptionalPlatform()?.substrateCredentials;
+  const [status, setStatus] = useState<KanbanOSSubstrateCredentialStatus>();
+  const [drafts, setDrafts] = useState<Record<KanbanOSSubstrateCredentialField, string>>({
+    token: "",
+    serverKeyFingerprint: "",
+  });
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    credentials
+      ?.status()
+      .then(setStatus)
+      .catch((error: unknown) => {
+        logger.warn("[settings] 读取 Substrate 凭据状态失败", { error: String(error) });
+      });
+  }, [credentials]);
+
+  if (!credentials) {
+    return (
+      <SettingsRow
+        controlLayout="wide"
+        label={intl.formatMessage({ id: "settings.substrate.credential.title" })}
+        description={intl.formatMessage({ id: "settings.substrate.credential.desktopOnly" })}
+        control={null}
+      />
+    );
+  }
+
+  const apply = async (
+    field: KanbanOSSubstrateCredentialField,
+    write: () => Promise<KanbanOSSubstrateCredentialResult>,
+  ) => {
+    setSaving(true);
+    try {
+      const result = await write();
+      if (result.ok) {
+        setStatus(result.status);
+        setDrafts((current) => ({ ...current, [field]: "" }));
+        await onChanged();
+      } else {
+        toast(intl.formatMessage({ id: CREDENTIAL_ERROR_MESSAGE_IDS[result.error] }));
+      }
+    } catch (error) {
+      // 只记录错误，不记录凭据。
+      logger.warn("[settings] 保存 Substrate 凭据失败", { field, error: String(error) });
+      toast(intl.formatMessage({ id: "settings.substrate.credential.storageUnavailable" }));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return CREDENTIAL_FIELDS.map(({ field, labelId, inputType }) => {
+    const source = status?.[field].source;
+    const pin = field === "serverKeyFingerprint" ? status?.serverKeyFingerprint.value : undefined;
+    const draft = drafts[field].trim();
+    const label = intl.formatMessage({ id: labelId });
+    return (
+      <SettingsRow
+        key={field}
+        controlLayout="wide"
+        label={label}
+        description={
+          source === undefined
+            ? intl.formatMessage({ id: "settings.toolkit.state.loading" })
+            : [intl.formatMessage({ id: CREDENTIAL_SOURCE_MESSAGE_IDS[source] }), pin]
+                .filter(Boolean)
+                .join(" · ")
+        }
+        control={
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (draft) void apply(field, () => credentials.save({ [field]: draft }));
+            }}
+          >
+            <Input
+              type={inputType}
+              autoComplete="off"
+              spellCheck={false}
+              aria-label={label}
+              data-testid={`settings-substrate-${field}`}
+              value={drafts[field]}
+              disabled={saving}
+              onChange={(event) =>
+                setDrafts((current) => ({ ...current, [field]: event.target.value }))
+              }
+            />
+            <Button type="submit" variant="outline" size="sm" disabled={saving || !draft}>
+              {intl.formatMessage({ id: "settings.substrate.credential.save" })}
+            </Button>
+            {source === "stored" || source === "unreadable" ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={saving}
+                onClick={() => void apply(field, () => credentials.clear(field))}
+              >
+                {intl.formatMessage({ id: "settings.substrate.credential.clear" })}
+              </Button>
+            ) : null}
+          </form>
+        }
+      />
+    );
+  });
 }
 
 interface SessionSenders {

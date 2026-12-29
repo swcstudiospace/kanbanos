@@ -187,6 +187,11 @@ launch the matching KanbanOS.app, and run the kanbanos-cua consumer gates. Produ
 sockets are minted as random `broker-<hex>.sock` files; do not hard-code
 `broker.sock` in new validation scripts.
 
+## 子模块
+
+所有打包 job 必须递归拉取子模块（GitLab `GIT_SUBMODULE_STRATEGY: recursive`，可用浅克隆）。内置
+connector 从 `connectors/` 的 pin 提交生成，缺失时打包直接失败，见 [connectors 说明](./connectors.md#packaged-builds)。
+
 ## Runner 约束
 
 - `build:desktop:app` 需要带 `macos` tag 的 shell runner，产出 `packages/desktop/out/` artifacts 供平台打包 job 复用

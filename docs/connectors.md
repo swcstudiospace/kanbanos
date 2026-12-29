@@ -36,6 +36,17 @@ Never edit files inside `connectors/*`; propose changes upstream.
 
 Minimum versions are declared per connector in `connectors/connectors.lock.json` (`runtimeMinimums`): Core needs Python 3.11 and Node 24, Swarm Python 3.12 and Bun 1.1, Substrate Bun 1.4, Ultrathink Bun 1.2, Realm Node 22.13. A missing or too-old runtime shows the connector as `degraded` (some runtimes missing) or `unavailable` (all missing) with an install hint; it never blocks app start.
 
+## Packaged builds
+
+Desktop installers ship the connectors in `resources/connectors` (macOS: `KanbanOS.app/Contents/Resources/connectors`): the files each connector reads at runtime, at the commits pinned in the lock, with their licence files. Runtimes are not bundled; install Python 3.12+, Node 24+ and Bun 1.4+ to run all five. Realm also needs the `realm` CLI on PATH, Linux and Podman. Swarm's Python scripts need PyYAML and its compiled native extension, which are not included.
+
+Building packages requires the submodules (`git submodule update --init --recursive`). To check the staged files without building an installer:
+
+```sh
+node packages/desktop/scripts/connectors-package-assets.mjs stage --out /tmp/kbn/resources/connectors
+node packages/desktop/scripts/connectors-package-assets.mjs verify /tmp/kbn/resources
+```
+
 ## Boot states and toggles
 
 The five connectors are the five tools under Settings → Behavior and tools. They start with the app without blocking the window: the local window Host reads the persisted switches and requests a toolkit snapshot (skipped in E2E runs). Each tool is probed on its own, so one that fails, is slow or is missing degrades only itself. Rules: `specs/five-tools-boot-runtime.md`, `specs/connectors/boot-wiring.md`.
