@@ -30,7 +30,7 @@ import {
 import { validateToolArguments } from "./arguments.js";
 import {
   commandProbe,
-  defaultRealmManifestPath,
+  DEFAULT_REALM_MANIFEST,
   isRecord,
   normalizeEnvelope,
   toolOutcomeFromSurface,
@@ -77,9 +77,9 @@ export class RealmPlugin {
   constructor(options: RealmPluginOptions) {
     const rawManifest =
       options.manifest ??
-      (JSON.parse(
-        readFileSync(options.manifestPath ?? defaultRealmManifestPath(), "utf8"),
-      ) as unknown);
+      (options.manifestPath === undefined
+        ? DEFAULT_REALM_MANIFEST
+        : (JSON.parse(readFileSync(options.manifestPath, "utf8")) as unknown));
     const validated = validatePluginManifest(rawManifest);
     if (!validated.ok) {
       throw new Error(`Realm plugin manifest is invalid:\n- ${validated.errors.join("\n- ")}`);
@@ -857,5 +857,5 @@ export function createRealmPlugin(options: RealmPluginOptions): RealmPlugin {
   return new RealmPlugin(options);
 }
 
-export { defaultRealmManifestPath };
+export { DEFAULT_REALM_MANIFEST };
 export type { DaemonProbe, RealmPluginOptions, RealmPluginRecord, RealmPluginRefreshRound };

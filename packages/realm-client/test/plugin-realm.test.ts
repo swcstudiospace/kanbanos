@@ -11,7 +11,7 @@ import {
   RealmTransportError,
   computeCatalogueFingerprint,
   createRealmPlugin,
-  defaultRealmManifestPath,
+  DEFAULT_REALM_MANIFEST,
 } from "../src/plugin/index.js";
 import type {
   DiscoveredTool,
@@ -935,8 +935,7 @@ describe("RealmPlugin + real HeldRealmMcpTransport over the fake MCP fixture", (
 
 describe("manifest file", () => {
   it("is valid and includes the required §3.2 fields", () => {
-    const manifest = JSON.parse(readFileSync(defaultRealmManifestPath(), "utf8")) as unknown;
-    const result = validatePluginManifest(manifest);
+    const result = validatePluginManifest(DEFAULT_REALM_MANIFEST);
     expect(result.ok).toBe(true);
   });
 });
