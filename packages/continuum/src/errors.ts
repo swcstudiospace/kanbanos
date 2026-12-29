@@ -13,6 +13,7 @@ export type ContinuumErrorCode =
   | "unknown_node"
   | "duplicate_node"
   | "duplicate_artefact"
+  | "invalid_input"
   | "invalid_definition";
 
 export class ContinuumError extends Error {

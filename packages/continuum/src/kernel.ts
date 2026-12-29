@@ -71,14 +71,49 @@ export interface Machine<S extends string, E extends string, D, Ctx> {
   transition(snapshot: MachineSnapshot<S, D>, event: E, ctx: Ctx): TransitionOutcome<S, E, D>;
 }
 
+function assertNoDuplicates(values: readonly string[], label: string): void {
+  const seen = new Set<string>();
+  for (const value of values) {
+    if (seen.has(value)) {
+      throw new ContinuumError("invalid_definition", `duplicate ${label} in machine definition`);
+    }
+    seen.add(value);
+  }
+}
+
+function copyActions<S extends string>(
+  actions: Readonly<Partial<Record<S, readonly string[]>>> | undefined,
+  stateSet: ReadonlySet<string>,
+  label: string,
+): Readonly<Partial<Record<S, readonly string[]>>> {
+  if (actions === undefined) {
+    return {};
+  }
+  const copy: Partial<Record<S, readonly string[]>> = {};
+  for (const state of Object.keys(actions) as S[]) {
+    if (!stateSet.has(state)) {
+      throw new ContinuumError("invalid_definition", `${label} key is not in the state list`);
+    }
+    copy[state] = Object.freeze([...(actions[state] ?? [])]);
+  }
+  return Object.freeze(copy);
+}
+
 export function defineMachine<S extends string, E extends string, D, Ctx>(
   definition: MachineDefinition<S, E, D, Ctx>,
 ): Machine<S, E, D, Ctx> {
-  const { states, events } = definition;
-  const terminal = definition.terminal ?? [];
+  // Copy (and freeze) everything the caller handed in, so later mutation of
+  // the definition cannot change the machine's law after validation.
+  const states = Object.freeze([...definition.states]) as readonly S[];
+  const events = Object.freeze([...definition.events]) as readonly E[];
+  const terminal = Object.freeze([...(definition.terminal ?? [])]) as readonly S[];
   const stateSet = new Set<string>(states);
   const eventSet = new Set<string>(events);
   const terminalSet = new Set<string>(terminal);
+
+  assertNoDuplicates(states, "state");
+  assertNoDuplicates(events, "event");
+  assertNoDuplicates(terminal, "terminal state");
 
   for (const state of terminal) {
     if (!stateSet.has(state)) {
@@ -86,7 +121,13 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
     }
   }
 
-  const table = new Map<string, TransitionDef<S, E, D, Ctx>>();
+  const enterActions = copyActions(definition.enterActions, stateSet, "enterActions");
+  const exitActions = copyActions(definition.exitActions, stateSet, "exitActions");
+
+  // Nested maps, never a joined string key: separator-joined keys are not
+  // injective for runtime-controlled state/event strings containing the
+  // separator, so a lookup could resolve a transition the caller is not in.
+  const table = new Map<string, Map<string, TransitionDef<S, E, D, Ctx>>>();
   for (const def of definition.transitions) {
     if (!stateSet.has(def.from)) {
       throw new ContinuumError("invalid_definition", `transition source is not in the state list`);
@@ -109,20 +150,24 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
     if (def.to !== undefined && !stateSet.has(def.to)) {
       throw new ContinuumError("invalid_definition", `transition target is not in the state list`);
     }
-    const key = `${def.from}\u0000${def.event}`;
-    if (table.has(key)) {
+    let byEvent = table.get(def.from);
+    if (byEvent === undefined) {
+      byEvent = new Map<string, TransitionDef<S, E, D, Ctx>>();
+      table.set(def.from, byEvent);
+    }
+    if (byEvent.has(def.event)) {
       throw new ContinuumError(
         "invalid_definition",
         `duplicate transition for event "${def.event}" in state "${def.from}"`,
       );
     }
-    table.set(key, def);
+    byEvent.set(def.event, Object.freeze({ ...def }));
   }
 
   function lookup(state: S, event: E): TransitionDef<S, E, D, Ctx> | undefined {
     // Map lookup, not property access: untrusted runtime values such as
     // "__proto__" can never resolve through a prototype chain.
-    return table.get(`${state}\u0000${event}`);
+    return table.get(state)?.get(event);
   }
 
   function actionsFor(
@@ -172,11 +217,21 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
       if (!stateSet.has(to)) {
         throw new IllegalTransitionError(snapshot.state, event, states, events);
       }
-      const data = def.updateData !== undefined ? def.updateData(snapshot, ctx) : snapshot.data;
+      const rawData =
+        def.updateData !== undefined ? def.updateData(snapshot, ctx) : snapshot.data;
+      // Never hand back the input snapshot's own data object: mutating the
+      // outcome would otherwise mutate the snapshot it was derived from.
+      const data =
+        rawData === snapshot.data &&
+        rawData !== null &&
+        typeof rawData === "object" &&
+        !Array.isArray(rawData)
+          ? { ...(rawData as Record<string, unknown>) }
+          : rawData;
       const actions: string[] = [
-        ...actionsFor(definition.exitActions, snapshot.state),
+        ...actionsFor(exitActions, snapshot.state),
         ...(def.action !== undefined ? [def.action] : []),
-        ...actionsFor(definition.enterActions, to),
+        ...actionsFor(enterActions, to),
       ];
       return {
         from: snapshot.state,

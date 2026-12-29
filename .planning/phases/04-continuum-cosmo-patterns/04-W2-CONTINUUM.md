@@ -61,8 +61,18 @@ session-control, and `pnpm-lock.yaml` gained the package's importer entry.
 - Record: append-only; one entry per accepted transition plus creation and
   artefact entries (seq, id, kind, nodeId, from, event, to, actor, evidence
   ref where applicable, timestamp from the injected clock). Refusals append
-  nothing. `replayContinuum` re-checks every entry against the same law, so a
-  tampered record throws instead of reconstructing.
+  nothing. `replayContinuum` re-checks every entry against the same law
+  (transitions, evidence, self-approval, recorded fields), so a record
+  violating the law throws instead of reconstructing. It is not
+  tamper-evidence for actor/timestamp on its own — actors are replay input
+  and timestamps have no external anchor, so a legal re-attribution
+  reconstructs; passing the producing `clock` to replay makes timestamps
+  compare and throw on mismatch. (Review round 1 also added: artefact
+  evidence must be registered by a different actor than the lander,
+  artefact ids cannot collide with the `entry-<seq>` namespace, blank
+  actor/node/artefact ids are refused, and `authenticateActor` lets callers
+  verify/canonicalise actor labels — actor authentication itself remains
+  the caller's layer.)
 
 ## Proofs
 

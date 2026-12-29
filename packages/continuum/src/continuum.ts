@@ -30,15 +30,27 @@ import type { Machine, MachineSnapshot } from "#continuum/kernel";
  * resolves only when it names something that already happened in this
  * continuum's own record for the same node — either the id of an earlier
  * record entry (`entry-<seq>`) or the id of an artefact registered earlier
- * with `recordArtefact`. A bare assertion string resolves to nothing and is
+ * with `recordArtefact` by a different actor than the lander (an actor may
+ * not manufacture its own LAND evidence). Artefact ids may not collide with
+ * the entry-id namespace. A bare assertion string resolves to nothing and is
  * refused with EvidenceUnresolvedError; a missing ref is refused with
  * EvidenceRequiredError.
+ *
+ * Actor identity is a caller-supplied string label. The package cannot
+ * authenticate it: callers MUST pass an identity authenticated by their own
+ * layer (or supply `authenticateActor` in options to canonicalise/verify
+ * it), never raw user input — otherwise self-approval and evidence
+ * separation are only as strong as the label. Empty/blank actors, node ids
+ * and artefact ids are refused.
  *
  * The record is append-only. Every accepted transition appends exactly one
  * entry; node creation and artefact registration are entries too. A node's
  * state is derivable by replaying the record (`replayContinuum`), and replay
- * re-checks every step against the same law, so a tampered record throws
- * instead of reconstructing.
+ * re-checks every step against the same law. Replay is not tamper-evidence
+ * for actor/timestamp by itself: actors are fed back in as replay input and
+ * timestamps carry no external anchor, so a re-attribution that stays legal
+ * reconstructs. When the caller passes the same `clock` to replay that
+ * produced the record, timestamps are compared and a mismatch throws.
  */
 
 export const CONTINUUM_PHASES = ["proposed", "active", "gated", "held", "landed"] as const;
@@ -257,6 +269,21 @@ export interface ContinuumEntry {
 export interface ContinuumOptions {
   /** Injected clock; defaults to the wall clock as ISO strings. */
   readonly clock?: () => string;
+  /**
+   * Verify/canonicalise a caller-supplied actor label into the identity the
+   * record stores and the law compares. Throw to refuse an unauthenticated
+   * actor. Defaults to identity (label taken as-is, must be non-blank).
+   */
+  readonly authenticateActor?: (actor: string) => string;
+}
+
+const ENTRY_ID_PATTERN = /^entry-\d+$/;
+
+function requireNonBlank(value: string, label: string): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new ContinuumError("invalid_input", `${label} must be a non-empty string`);
+  }
+  return value;
 }
 
 export interface SendInput {
@@ -266,11 +293,30 @@ export interface SendInput {
 
 export class Continuum {
   readonly #clock: () => string;
+  readonly #authenticateActor: (actor: string) => string;
   readonly #entries: ContinuumEntry[] = [];
   readonly #nodes = new Map<string, ContinuumSnapshot>();
 
   constructor(options: ContinuumOptions = {}) {
     this.#clock = options.clock ?? (() => new Date().toISOString());
+    this.#authenticateActor = options.authenticateActor ?? ((actor) => actor);
+  }
+
+  #actor(actor: string): string {
+    return requireNonBlank(this.#authenticateActor(requireNonBlank(actor, "actor")), "actor");
+  }
+
+  #artefactRegistrar(nodeId: string, artefactId: string): string | undefined {
+    for (const entry of this.#entries) {
+      if (
+        entry.kind === "artefact" &&
+        entry.nodeId === nodeId &&
+        entry.artefactId === artefactId
+      ) {
+        return entry.actor;
+      }
+    }
+    return undefined;
   }
 
   #append(entry: Omit<ContinuumEntry, "seq" | "id" | "timestamp">): ContinuumEntry {
@@ -295,6 +341,8 @@ export class Continuum {
 
   /** Create a node in `proposed`. Appends the creation entry. */
   addNode(nodeId: string, actor: string): ContinuumEntry {
+    requireNonBlank(nodeId, "nodeId");
+    actor = this.#actor(actor);
     if (this.#nodes.has(nodeId)) {
       throw new ContinuumError("duplicate_node", `continuum node already exists`);
     }
@@ -316,10 +364,21 @@ export class Continuum {
    * evidence. Appends an artefact entry; the node's phase does not change.
    */
   recordArtefact(nodeId: string, artefactId: string, actor: string): ContinuumEntry {
+    requireNonBlank(nodeId, "nodeId");
+    requireNonBlank(artefactId, "artefactId");
+    actor = this.#actor(actor);
     this.#snapshotOf(nodeId);
+    // Artefact ids share the evidence-ref namespace with entry ids; a ref
+    // like `entry-1` must never be ambiguous between the two.
+    if (ENTRY_ID_PATTERN.test(artefactId) || this.#entries.some((e) => e.id === artefactId)) {
+      throw new ContinuumError(
+        "invalid_input",
+        `artefact id collides with the record entry-id namespace`,
+      );
+    }
     for (const entry of this.#entries) {
-      if (entry.kind === "artefact" && entry.nodeId === nodeId && entry.artefactId === artefactId) {
-        throw new ContinuumError("duplicate_artefact", `artefact already registered for this node`);
+      if (entry.kind === "artefact" && entry.artefactId === artefactId) {
+        throw new ContinuumError("duplicate_artefact", `artefact id already registered`);
       }
     }
     return this.#append({
@@ -359,13 +418,18 @@ export class Continuum {
    * nothing changes.
    */
   send(nodeId: string, event: ContinuumEvent, input: SendInput): ContinuumEntry {
+    requireNonBlank(nodeId, "nodeId");
+    const actor = this.#actor(input.actor);
     const snapshot = this.#snapshotOf(nodeId);
     let outcome;
     try {
       outcome = continuumMachine.transition(snapshot, event, {
-        actor: input.actor,
+        actor,
         ...(input.evidenceRef !== undefined ? { evidenceRef: input.evidenceRef } : {}),
-        resolvesEvidence: (ref) => this.resolvesEvidence(nodeId, ref),
+        // An artefact registered by the lander itself is not independent
+        // evidence: it resolves to nothing for this LAND.
+        resolvesEvidence: (ref) =>
+          this.resolvesEvidence(nodeId, ref) && this.#artefactRegistrar(nodeId, ref) !== actor,
       });
     } catch (error) {
       // The machine-level guards throw evidence/self-approval errors without
@@ -387,7 +451,7 @@ export class Continuum {
       from: outcome.from,
       event,
       to: outcome.to,
-      actor: input.actor,
+      actor,
       ...(input.evidenceRef !== undefined ? { evidenceRef: input.evidenceRef } : {}),
     });
     this.#nodes.set(nodeId, outcome.snapshot);
@@ -472,6 +536,8 @@ export function replayContinuum(
       last.to !== entry.to ||
       last.event !== entry.event ||
       last.nodeId !== entry.nodeId ||
+      last.actor !== entry.actor ||
+      (options.clock !== undefined && last.timestamp !== entry.timestamp) ||
       last.artefactId !== entry.artefactId ||
       last.evidenceRef !== entry.evidenceRef
     ) {

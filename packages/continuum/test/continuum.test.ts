@@ -170,6 +170,42 @@ describe("LAND evidence gate", () => {
     expect(continuum.phaseOf("node")).toBe("landed");
   });
 
+  it("refuses LAND citing an artefact the lander registered themselves", () => {
+    const continuum = newContinuum();
+    nodeInPhase(continuum, "node", "active");
+    continuum.recordArtefact("node", "self-made", "author");
+    expect(() =>
+      continuum.send("node", "LAND", { actor: "author", evidenceRef: "self-made" }),
+    ).toThrow(EvidenceUnresolvedError);
+    continuum.send("node", "LAND", { actor: "reviewer", evidenceRef: "self-made" });
+    expect(continuum.phaseOf("node")).toBe("landed");
+  });
+
+  it("refuses blank actor/node/artefact ids and entry-namespace artefact ids", () => {
+    const continuum = newContinuum();
+    expect(() => continuum.addNode("node", "")).toThrowError(
+      expect.objectContaining({ code: "invalid_input" }),
+    );
+    continuum.addNode("node", "author");
+    expect(() => continuum.recordArtefact("node", "entry-1", "ci")).toThrowError(
+      expect.objectContaining({ code: "invalid_input" }),
+    );
+    expect(() => continuum.recordArtefact("node", "", "ci")).toThrowError(
+      expect.objectContaining({ code: "invalid_input" }),
+    );
+    expect(() => continuum.send("node", "ACTIVATE", { actor: "  " })).toThrowError(
+      expect.objectContaining({ code: "invalid_input" }),
+    );
+  });
+
+  it("replay with the producing clock refuses a tampered timestamp", () => {
+    const continuum = newContinuum();
+    continuum.addNode("node", "author");
+    const forged = continuum.entries().map((entry) => ({ ...entry }));
+    (forged[0] as unknown as { timestamp: string }).timestamp = "1999-01-01T00:00:00.000Z";
+    expect(() => replayContinuum(forged, { clock: fakeClock() })).toThrow();
+  });
+
   it("accepts LAND citing a registered artefact id", () => {
     const continuum = newContinuum();
     nodeInPhase(continuum, "node", "active");
