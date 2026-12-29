@@ -355,6 +355,67 @@ describe("record and replay", () => {
     expect(() => replayContinuum(forged, { clock: fakeClock() })).toThrow();
   });
 
+  it("snapshotOf hands out a copy: mutating it cannot bypass the gate law or leak across nodes", () => {
+    const continuum = newContinuum();
+    continuum.addNode("a", "author");
+    continuum.addNode("b", "author");
+    const leaked = continuum.snapshotOf("a") as unknown as {
+      state: string;
+      data: { gateRequester?: string };
+    };
+    leaked.state = "landed";
+    leaked.data.gateRequester = "author";
+    expect(continuum.phaseOf("a")).toBe("proposed");
+    expect(continuum.snapshotOf("a").data.gateRequester).toBeUndefined();
+    expect(continuum.snapshotOf("b").data).toEqual({});
+    continuum.send("a", "ACTIVATE", { actor: "author" });
+    continuum.send("a", "GATE", { actor: "requester" });
+    const gated = continuum.snapshotOf("a") as unknown as {
+      data: { gateRequester?: string };
+    };
+    gated.data.gateRequester = "someone-else";
+    expect(() => continuum.send("a", "GATE_APPROVE", { actor: "requester" })).toThrow(
+      SelfApprovalError,
+    );
+  });
+
+  it("replay refuses forged seq, id, kind, artefactId, and evidenceRef on non-LAND entries", () => {
+    const continuum = newContinuum();
+    continuum.addNode("node", "author");
+    continuum.send("node", "ACTIVATE", { actor: "author" });
+    continuum.recordArtefact("node", "build-1", "ci");
+    const base = continuum.entries();
+    const forgeries: Array<(entries: typeof base) => void> = [
+      (entries) => {
+        (entries[1] as unknown as { seq: number }).seq = 99;
+      },
+      (entries) => {
+        (entries[1] as unknown as { id: string }).id = "entry-99";
+      },
+      (entries) => {
+        (entries[1] as unknown as { id: string }).id = entries[0].id;
+      },
+      (entries) => {
+        (entries[1] as unknown as { kind: string }).kind = "artefact";
+      },
+      (entries) => {
+        (entries[1] as unknown as { artefactId?: string }).artefactId = "forged";
+      },
+      (entries) => {
+        (entries[1] as unknown as { evidenceRef?: string }).evidenceRef = "entry-1";
+      },
+      (entries) => {
+        (entries[2] as unknown as { evidenceRef?: string }).evidenceRef = "entry-1";
+      },
+    ];
+    for (const forge of forgeries) {
+      const forged = base.map((entry) => ({ ...entry }));
+      forge(forged);
+      expect(() => replayContinuum(forged, { clock: fakeClock() })).toThrow();
+    }
+    expect(() => replayContinuum(base, { clock: fakeClock() })).not.toThrow();
+  });
+
   it("the record handed out is a copy: mutating it changes nothing", () => {
     const continuum = exercisedContinuum();
     const entries = continuum.entries() as unknown as unknown[];

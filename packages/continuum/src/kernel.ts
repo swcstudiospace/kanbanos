@@ -125,6 +125,19 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
     return table.get(`${state}\u0000${event}`);
   }
 
+  function actionsFor(
+    actions: Readonly<Partial<Record<S, readonly string[]>>> | undefined,
+    state: S,
+  ): readonly string[] {
+    // Own-property lookup only, like `lookup` above: a state named e.g.
+    // "toString" with no declared actions must not inherit Object.prototype
+    // members (which are not iterable action lists).
+    if (actions === undefined || !Object.hasOwn(actions, state)) {
+      return [];
+    }
+    return actions[state] ?? [];
+  }
+
   return {
     states,
     events,
@@ -161,9 +174,9 @@ export function defineMachine<S extends string, E extends string, D, Ctx>(
       }
       const data = def.updateData !== undefined ? def.updateData(snapshot, ctx) : snapshot.data;
       const actions: string[] = [
-        ...(definition.exitActions?.[snapshot.state] ?? []),
+        ...actionsFor(definition.exitActions, snapshot.state),
         ...(def.action !== undefined ? [def.action] : []),
-        ...(definition.enterActions?.[to] ?? []),
+        ...actionsFor(definition.enterActions, to),
       ];
       return {
         from: snapshot.state,

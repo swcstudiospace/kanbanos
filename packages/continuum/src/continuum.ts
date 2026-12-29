@@ -264,8 +264,6 @@ export interface SendInput {
   readonly evidenceRef?: string;
 }
 
-const INITIAL_DATA: ContinuumNodeData = {};
-
 export class Continuum {
   readonly #clock: () => string;
   readonly #entries: ContinuumEntry[] = [];
@@ -284,7 +282,7 @@ export class Continuum {
       timestamp: this.#clock(),
     };
     this.#entries.push(full);
-    return full;
+    return { ...full };
   }
 
   #snapshotOf(nodeId: string): ContinuumSnapshot {
@@ -308,7 +306,7 @@ export class Continuum {
       to: "proposed",
       actor,
     });
-    this.#nodes.set(nodeId, { state: "proposed", data: INITIAL_DATA });
+    this.#nodes.set(nodeId, { state: "proposed", data: {} });
     return entry;
   }
 
@@ -401,7 +399,8 @@ export class Continuum {
   }
 
   snapshotOf(nodeId: string): ContinuumSnapshot {
-    return this.#snapshotOf(nodeId);
+    const snapshot = this.#snapshotOf(nodeId);
+    return { state: snapshot.state, data: { ...snapshot.data } };
   }
 
   hasNode(nodeId: string): boolean {
@@ -414,7 +413,7 @@ export class Continuum {
 
   /** A copy of the append-only record, in order. Mutating it changes nothing. */
   entries(): readonly ContinuumEntry[] {
-    return [...this.#entries];
+    return this.#entries.map((entry) => ({ ...entry }));
   }
 }
 
@@ -430,7 +429,25 @@ export function replayContinuum(
   options: ContinuumOptions = {},
 ): ReadonlyMap<string, ContinuumSnapshot> {
   const continuum = new Continuum(options);
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
+    if (entry.seq !== index + 1 || entry.id !== `entry-${entry.seq}`) {
+      throw new ContinuumError(
+        "invalid_definition",
+        `record entry at position ${index + 1} does not replay to itself`,
+      );
+    }
+    if (entry.evidenceRef !== undefined && entry.event !== "LAND") {
+      throw new ContinuumError(
+        "invalid_definition",
+        `record entry at position ${index + 1} does not replay to itself`,
+      );
+    }
+    if (entry.artefactId !== undefined && entry.event !== "RECORD_ARTEFACT") {
+      throw new ContinuumError(
+        "invalid_definition",
+        `record entry at position ${index + 1} does not replay to itself`,
+      );
+    }
     if (entry.event === "PROPOSE") {
       continuum.addNode(entry.nodeId, entry.actor);
     } else if (entry.event === "RECORD_ARTEFACT") {
@@ -448,10 +465,15 @@ export function replayContinuum(
     const last = replayed[replayed.length - 1];
     if (
       last === undefined ||
+      last.seq !== entry.seq ||
+      last.id !== entry.id ||
+      last.kind !== entry.kind ||
       last.from !== entry.from ||
       last.to !== entry.to ||
       last.event !== entry.event ||
-      last.nodeId !== entry.nodeId
+      last.nodeId !== entry.nodeId ||
+      last.artefactId !== entry.artefactId ||
+      last.evidenceRef !== entry.evidenceRef
     ) {
       throw new ContinuumError(
         "invalid_definition",

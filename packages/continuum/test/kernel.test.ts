@@ -73,6 +73,29 @@ describe("fsm kernel", () => {
     ).toThrow(IllegalTransitionError);
   });
 
+  it("treats inherited Object.prototype members as no enter/exit actions for states named toString/constructor", () => {
+    const odd = defineMachine<string, string, Data, Ctx>({
+      states: ["toString", "constructor"],
+      events: ["go"],
+      transitions: [{ from: "toString", event: "go", to: "constructor", action: "go" }],
+    });
+    expect(
+      odd.transition({ state: "toString", data: { attempts: 0 } }, "go", { actor: "ove" })
+        .actions,
+    ).toEqual(["go"]);
+    const explicit = defineMachine<string, string, Data, Ctx>({
+      states: ["toString", "constructor"],
+      events: ["go"],
+      transitions: [{ from: "toString", event: "go", to: "constructor" }],
+      enterActions: { constructor: ["enter:constructor"] },
+      exitActions: { toString: ["exit:toString"] },
+    });
+    expect(
+      explicit.transition({ state: "toString", data: { attempts: 0 } }, "go", { actor: "ove" })
+        .actions,
+    ).toEqual(["exit:toString", "enter:constructor"]);
+  });
+
   it("a guard returning a reason string refuses with GuardRefusedError carrying the reason", () => {
     try {
       machine.transition(idle, "start", { actor: "" });
