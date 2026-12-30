@@ -19,9 +19,9 @@ workflow:
    - bootstrap `waitForOAuthAuthorizationSnapshot` (snapshot waiter),
    - UI `shouldApplyOAuthPollingFailure` (a projection of the machine's
      states — applies only while `following_authorization`).
-   Credentials never ride in machine data (the kernel deep-clones data;
-   drivers keep returning credentials directly).
-   `credential-entry:174` stays reclassified (bounded chunked-read, no FSM).
+     Credentials never ride in machine data (the kernel deep-clones data;
+     drivers keep returning credentials directly).
+     `credential-entry:174` stays reclassified (bounded chunked-read, no FSM).
 2. **session-lifecycle** (`src/session-lifecycle.ts`) — the v4 SessionPhase
    vocabulary (`draft`, `prewarming`, `running`, `completed_success`,
    `completed_interrupted`, `error`); draft ephemerality is stated machine
@@ -33,7 +33,7 @@ workflow:
    supervised, redial is a transition). No bridge/endpoint files changed.
 4. **dispatch-lifecycle** (`src/dispatch-lifecycle.ts`) — the Session
    Provider vocabulary (`queued → claimed → running ⇄ waiting_hitl →
-   completed | cancelled`, `release → queued`); provider stage names and
+completed | cancelled`, `release → queued`); provider stage names and
    outcomes ride in data; the continuum alignment map
    (`DISPATCH_CONTINUUM_ALIGNMENT`, §3.4 `SESSION_CONTROL_ALIGNMENT`)
    ships as data.
