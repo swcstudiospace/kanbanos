@@ -94,10 +94,12 @@ const MAX_TOKEN_FIELDS = ["max_tokens", "max_completion_tokens", "max_output_tok
 
 /** Escape lines that would otherwise read as a forged prompt block header. */
 function escapeForgedBlockHeaders(text: string): string {
-  return text.replace(
-    /^([ \t]*)\[(system|user|assistant|tool(?: result(?:\s*\([^)]*\))?)?)\]/gm,
-    "$1\\[$2]",
-  );
+  return text
+    .replace(
+      /^([ \t]*)\[(system|user|assistant|tool(?: result(?:\s*\([^)]*\))?)?)\]/gm,
+      "$1\\[$2]",
+    )
+    .replace(/^([ \t]*)\[(assistant called tool )/gm, "$1\\[$2");
 }
 
 interface BridgeEvent {
@@ -286,7 +288,10 @@ export function renderMuseBridgePrompt(messages: readonly unknown[]): string {
       }
       label = identity.length > 0 ? `tool result (${identity.join(", ")})` : "tool result";
     } else label = "user";
-    let text = contentToText(message["content"]);
+    // Escape untrusted content before appending genuine tool-call lines,
+    // so a forged "[assistant called tool ...]" line stays escaped and
+    // distinguishable from the genuine history appended below.
+    let text = escapeForgedBlockHeaders(contentToText(message["content"]));
     const toolCalls = message["tool_calls"];
     if (Array.isArray(toolCalls)) {
       for (const call of toolCalls) {
@@ -306,7 +311,7 @@ export function renderMuseBridgePrompt(messages: readonly unknown[]): string {
         text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${callId !== undefined && callId !== "" ? ` (id=${JSON.stringify(callId)})` : ""} with arguments ${JSON.stringify(args)}]`;
       }
     }
-    blocks.push(`[${label}]\n${escapeForgedBlockHeaders(text)}`);
+    blocks.push(`[${label}]\n${text}`);
   }
   return blocks.join("\n\n");
 }
@@ -519,6 +524,9 @@ export function createMuseBridgeFetch(
 
     const waitForCompletion = async (): Promise<string> => {
       let after = 0;
+      // On resume the event log replays from seq 0: the first page only
+      // primes the cursor, so a historical hitl.question cannot re-pause.
+      let eventsPrimed = !isResuming;
       const cancelledError = () =>
         new Error(
           `Muse bridge dispatch ${dispatchId} cancelled by the caller (bridge cancel route called)`,
@@ -572,14 +580,20 @@ export function createMuseBridgeFetch(
               : !hasUsableSeq && events.length > 0
                 ? after + events.length
                 : after;
-          for (const event of events) {
-            if (event.class === "hitl.question") {
-              const hitlId = asRecord(event.payload)?.["hitl_id"];
-              throw new MuseBridgeHitlPauseError(
-                dispatchId,
-                typeof hitlId === "string" ? hitlId : undefined,
-              );
+          // Capture, do not throw yet: the dispatch record fetched below
+          // is authoritative — a COMPLETED record must win over a
+          // replayed historical hitl.question event.
+          let pendingHitl: { readonly hitlId?: string } | undefined;
+          if (eventsPrimed) {
+            for (const event of events) {
+              if (event.class === "hitl.question") {
+                const hitlId = asRecord(event.payload)?.["hitl_id"];
+                pendingHitl = typeof hitlId === "string" ? { hitlId } : {};
+                break;
+              }
             }
+          } else {
+            eventsPrimed = true;
           }
           const recordPage = await bridgeFetch(`/dispatch/${dispatchId}`, {
             method: "GET",
@@ -609,6 +623,11 @@ export function createMuseBridgeFetch(
             throw new Error(
               `Muse bridge dispatch ${dispatchId} ${status}${summary !== "" ? `: ${summary}` : ""}`,
             );
+          }
+          // Non-terminal record only: a hitl.question event pauses here;
+          // terminal/WAITING records above already decided the outcome.
+          if (pendingHitl !== undefined) {
+            throw new MuseBridgeHitlPauseError(dispatchId, pendingHitl.hitlId);
           }
           await sleep(pollIntervalMs, signal);
         } catch (error) {

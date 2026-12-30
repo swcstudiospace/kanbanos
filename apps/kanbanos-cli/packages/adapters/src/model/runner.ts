@@ -90,6 +90,8 @@ export interface CreateAiSdkModelOptions {
   providerTemplateId?: string;
   /** 发布内容里的 baseUrl，见 Provider.trustedBaseUrl。 */
   providerTrustedBaseUrl?: string;
+  /** Muse bridge only: resume this HITL-paused dispatch instead of POSTing a new one. */
+  museBridgeResumeDispatchId?: string;
   modelConfig: RegistryModelConfig;
   displayName?: string;
   options?: ModelOptions;
@@ -168,6 +170,7 @@ export class AiSdkModelAdapter {
       modelId: options.modelId,
       providerConfig: options.providerConfig,
       providerTrustedBaseUrl: options.providerTrustedBaseUrl,
+      museBridgeResumeDispatchId: options.museBridgeResumeDispatchId,
       supportsJsonSchemaOutput: options.modelConfig.properties.supportsJsonSchemaOutput,
       optionSpecs: options.modelConfig.optionSpecs,
     });

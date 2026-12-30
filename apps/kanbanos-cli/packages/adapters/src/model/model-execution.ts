@@ -272,6 +272,7 @@ export class AiSdkModelExecution {
     readonly modelId: string;
     readonly providerConfig: RegistryProviderConfig;
     readonly providerTrustedBaseUrl?: string;
+    readonly museBridgeResumeDispatchId?: string;
     readonly supportsJsonSchemaOutput: boolean;
     readonly optionSpecs: {
       readonly reasoningLevel: { readonly map: string };
@@ -293,6 +294,7 @@ export class AiSdkModelExecution {
     readonly modelId: string;
     readonly providerConfig: RegistryProviderConfig;
     readonly providerTrustedBaseUrl?: string;
+    readonly museBridgeResumeDispatchId?: string;
     readonly supportsJsonSchemaOutput: boolean;
   }): AiSdkModelSnapshot {
     const configuredProvider = toAiSdkProviderConfig(input.providerId, input.providerConfig);
@@ -316,6 +318,9 @@ export class AiSdkModelExecution {
       providerId: input.providerId as ModelProviderId,
       modelId: input.modelId as ModelId,
       supportsJsonSchemaOutput: input.supportsJsonSchemaOutput,
+      ...(input.museBridgeResumeDispatchId?.trim()
+        ? { museBridgeResumeDispatchId: input.museBridgeResumeDispatchId.trim() }
+        : {}),
     };
   }
 
@@ -339,6 +344,7 @@ export class AiSdkModelExecution {
       streamTiming,
       snapshot.supportsJsonSchemaOutput,
       snapshot.providerConfig.access?.type === "zhipu-account" ? requestAuth?.apiKeyId : undefined,
+      snapshot.museBridgeResumeDispatchId,
     );
     return {
       baseURL: providerConfig.baseURL,
@@ -363,6 +369,7 @@ export class AiSdkModelExecution {
     streamTiming: NonNullable<AiSdkResolvedModel["streamTiming"]>,
     supportsJsonSchemaOutput: boolean,
     apiKeyId?: string,
+    museBridgeResumeDispatchId?: string,
   ): LanguageModelFactory {
     const apiKey = this.resolveApiKey(providerConfig);
     // F-2: the Duo rewrite exemption is bound to the actual Duo wrapper
@@ -1049,6 +1056,9 @@ export class AiSdkModelExecution {
                           ? { baseUrl: providerConfig.baseURL }
                           : {}),
                         resolveEndpoint: () => this.resolveMuseBridgeEndpoint(),
+                        ...(museBridgeResumeDispatchId
+                          ? { resumeDispatchId: museBridgeResumeDispatchId }
+                          : {}),
                       }),
                     )
                 : withDuoProxyAuth(
@@ -1149,6 +1159,7 @@ export class AiSdkModelExecution {
 
 interface AiSdkModelSnapshot {
   readonly supportsJsonSchemaOutput: boolean;
+  readonly museBridgeResumeDispatchId?: string;
   readonly providerConfig: AiSdkProviderConfig;
   readonly providerId: ModelProviderId;
   readonly modelId: ModelId;
