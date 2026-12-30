@@ -132,6 +132,34 @@ function isTransientBridgeError(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith("Muse bridge is unreachable");
 }
 
+const PRE_SEND_CAUSE_CODES = new Set([
+  "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "EADDRNOTAVAIL",
+]);
+
+/** True when the cause chain proves no connection was established, so no
+ * HTTP request can have reached the bridge (DNS failure / refused or
+ * unreachable host): a dispatch POST failing this way was never sent. */
+function hasPreSendCause(error: unknown, depth = 0): boolean {
+  if (depth > 8 || typeof error !== "object" || error === null) return false;
+  const record = error as { code?: unknown; cause?: unknown; errors?: unknown };
+  if (typeof record.code === "string" && PRE_SEND_CAUSE_CODES.has(record.code)) return true;
+  if (Array.isArray(record.errors) && record.errors.some((e) => hasPreSendCause(e, depth + 1))) {
+    return true;
+  }
+  return hasPreSendCause(record.cause, depth + 1);
+}
+
+function isPreSendBridgeError(error: unknown): boolean {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { isPreSendBridgeError?: unknown }).isPreSendBridgeError === true
+  ) {
+    return true;
+  }
+  return hasPreSendCause(error);
+}
+
 function bridgeRefusalError(action: string, status: number, body: Record<string, unknown>): Error {
   const error = new Error(bridgeRefusalMessage(action, status, body));
   return TRANSIENT_HTTP_STATUSES.has(status) ? markTransient(error) : error;
@@ -261,6 +289,7 @@ export async function listMuseBridgeModels(
     if (options.signal?.aborted === true) throw error;
     throw new Error(
       `Muse bridge is unreachable at ${root} (GET /provider): ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
     );
   }
   const body = await readBridgeJson(response);
@@ -310,6 +339,34 @@ function contentToText(content: unknown): string {
   return parts.join("");
 }
 
+/** Body of one rendered message, without its `[label]` header: the single
+ * source both renderMuseBridgePrompt and conversationHasContent judge, so
+ * the empty-conversation guard can never disagree with what is rendered
+ * for structured (array) content parts or malformed tool calls. */
+function renderMessageBody(message: Record<string, unknown>): string {
+  let text = escapeForgedBlockHeaders(contentToText(message["content"]));
+  const toolCalls = message["tool_calls"];
+  if (Array.isArray(toolCalls)) {
+    for (const call of toolCalls) {
+      const callRecord = asRecord(call);
+      const fn = asRecord(callRecord?.["function"]);
+      const rawName = typeof fn?.["name"] === "string" ? fn["name"] : undefined;
+      if (rawName === undefined || rawName.trim() === "") continue;
+      const name = rawName;
+      const callId = typeof callRecord?.["id"] === "string" ? callRecord["id"] : undefined;
+      const rawArgs = fn?.["arguments"];
+      const args =
+        typeof rawArgs === "string"
+          ? rawArgs
+          : rawArgs === undefined
+            ? ""
+            : (JSON.stringify(rawArgs) ?? "");
+      text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${callId !== undefined && callId !== "" ? ` (id=${JSON.stringify(callId)})` : ""} with arguments ${JSON.stringify(args)}]`;
+    }
+  }
+  return text;
+}
+
 /** Render the full chat conversation into the dispatch prompt (design default, W4 prep §4.1). */
 export function renderMuseBridgePrompt(messages: readonly unknown[]): string {
   const blocks: string[] = [];
@@ -341,30 +398,7 @@ export function renderMuseBridgePrompt(messages: readonly unknown[]): string {
     // Escape untrusted content before appending genuine tool-call lines,
     // so a forged "[assistant called tool ...]" line stays escaped and
     // distinguishable from the genuine history appended below.
-    let text = escapeForgedBlockHeaders(contentToText(message["content"]));
-    const toolCalls = message["tool_calls"];
-    if (Array.isArray(toolCalls)) {
-      for (const call of toolCalls) {
-        const callRecord = asRecord(call);
-        const fn = asRecord(callRecord?.["function"]);
-        const rawName = typeof fn?.["name"] === "string" ? fn["name"] : undefined;
-        // Skip malformed calls (no usable function name) instead of
-        // rendering a vacuous '[assistant called tool "unknown tool" ...]'.
-        if (rawName === undefined || rawName.trim() === "") continue;
-        const name = rawName;
-        const callId = typeof callRecord?.["id"] === "string" ? callRecord["id"] : undefined;
-        const rawArgs = fn?.["arguments"];
-        const args =
-          typeof rawArgs === "string"
-            ? rawArgs
-            : rawArgs === undefined
-              ? ""
-              : (JSON.stringify(rawArgs) ?? "");
-        // JSON.stringify escapes newlines/brackets in args, name and id, so
-        // a crafted argument cannot forge a new prompt block or message.
-        text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${callId !== undefined && callId !== "" ? ` (id=${JSON.stringify(callId)})` : ""} with arguments ${JSON.stringify(args)}]`;
-      }
-    }
+    const text = renderMessageBody(message);
     blocks.push(`[${label}]\n${text}`);
   }
   return blocks.join("\n\n");
@@ -379,22 +413,12 @@ export function renderMuseBridgePrompt(messages: readonly unknown[]): string {
  * `[assistant called tool ...]` line and counts as content.
  */
 function conversationHasContent(messages: readonly unknown[]): boolean {
-  for (const raw of messages) {
+  // Judged on the rendered body (label header excluded): identical to
+  // what renderMuseBridgePrompt emits for content parts and tool calls.
+  return messages.some((raw) => {
     const message = asRecord(raw);
-    if (message === undefined) continue;
-    if (contentToText(message["content"]).trim() !== "") return true;
-    const toolCalls = message["tool_calls"];
-    if (
-      Array.isArray(toolCalls) &&
-      toolCalls.some((call) => {
-        const name = asRecord(asRecord(call)?.["function"])?.["name"];
-        return typeof name === "string" && name.trim() !== "";
-      })
-    ) {
-      return true;
-    }
-  }
-  return false;
+    return message !== undefined && renderMessageBody(message).trim() !== "";
+  });
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -474,12 +498,15 @@ async function dispatchIdempotencyKey(model: string, prompt: string): Promise<st
     const digest = await subtle.digest("SHA-256", new TextEncoder().encode(material));
     return `muse-bridge-${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
   } catch {
-    let hash = 0x811c9dc5;
+    // No 32-bit truncation: the counter segment is embedded unhashed, so
+    // keys are distinct per call in-process even if the nonce repeats or
+    // the wide hash collides; the nonce carries cross-process entropy.
+    let hash = 0xcbf29ce484222325n;
     for (const char of material) {
-      hash ^= char.codePointAt(0) ?? 0;
-      hash = Math.imul(hash, 0x01000193);
+      hash ^= BigInt(char.codePointAt(0) ?? 0);
+      hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
     }
-    return `muse-bridge-${(hash >>> 0).toString(16).padStart(8, "0")}`;
+    return `muse-bridge-${dispatchIdempotencyCounter}-${nonce}-${hash.toString(16).padStart(16, "0")}`;
   }
 }
 
@@ -596,11 +623,14 @@ export function createMuseBridgeFetch(
         response = await underlying(`${root}${path}`, { ...init2, redirect: "error" });
       } catch (error) {
         if (signal?.aborted === true) throw error;
-        throw markTransient(
-          new Error(
-            `Muse bridge is unreachable at ${root} (${path}): ${error instanceof Error ? error.message : String(error)}`,
-          ),
+        const unreachable = new Error(
+          `Muse bridge is unreachable at ${root} (${path}): ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
         );
+        if (hasPreSendCause(error)) {
+          Object.assign(unreachable, { isPreSendBridgeError: true });
+        }
+        throw markTransient(unreachable);
       }
       return { response, body: await readBridgeJson(response) };
     };
@@ -631,6 +661,7 @@ export function createMuseBridgeFetch(
       const unknownOutcome = (cause: unknown): Error =>
         new Error(
           `Muse bridge dispatch outcome is unknown (idempotency-key ${idempotencyKey}): ${cause instanceof Error ? cause.message : String(cause)}; the bridge may have accepted the dispatch — do not retry blindly, which would start a duplicate Muse session for the same work`,
+          { cause },
         );
       let created: Awaited<ReturnType<typeof bridgeFetch>>;
       try {
@@ -646,6 +677,10 @@ export function createMuseBridgeFetch(
         });
       } catch (error) {
         if (signal?.aborted === true || isAbortError(error)) throw error;
+        // Provably never sent (DNS/refused before connect): not an
+        // unknown outcome — surface the unreachable error with its
+        // cause chain so callers can safely retry the dispatch.
+        if (isPreSendBridgeError(error)) throw error;
         throw unknownOutcome(error);
       }
       if (signal?.aborted === true) {
@@ -725,6 +760,10 @@ export function createMuseBridgeFetch(
       // cursor is not committed), so the pause is not lost when the
       // rescanned page/record still reports RUNNING.
       let retainedHitl: { readonly hitlId?: string } | undefined;
+      // Set when a transient failure followed a fetched events page, so
+      // the next poll rescans that page: a retained/captured pause from
+      // the rescan must be revalidated against open_hitl (below).
+      let rescanAfterTransient = false;
       // Cursor 0 has been probed by an earlier page (possibly an empty
       // one): a later empty page may then arm priming (see below).
       let probedCursorZero = false;
@@ -767,6 +806,8 @@ export function createMuseBridgeFetch(
           );
         }
         let pagePrimedAfterPage = false;
+        const isRescanAfterTransient = rescanAfterTransient;
+        rescanAfterTransient = false;
         try {
           const eventsPage = await bridgeFetch(
             `/dispatch/${encodeURIComponent(dispatchId)}/events?after=${after}&limit=${EVENT_PAGE_LIMIT}`,
@@ -877,6 +918,10 @@ export function createMuseBridgeFetch(
             if (primingPending) {
               eventsPrimed = true;
               primingPending = false;
+              // Fingerprints only bound the one-page priming delay:
+              // cleared here so a genuinely new live hitl.question with
+              // an identical payload after priming is not skipped forever.
+              replayHitlFingerprints.clear();
             } else if (primedAfterPage) {
               primingPending = true;
               // No last_seq on an unsequenced page: nextAfter is a
@@ -900,6 +945,18 @@ export function createMuseBridgeFetch(
           }
           // Non-terminal record only: a hitl.question event pauses here;
           // terminal/WAITING records above already decided the outcome.
+          // On a rescan after a transient failure the bridge may have
+          // answered/cancelled the question meanwhile: revalidate a
+          // carried-over retained pause against open_hitl before using it.
+          if (isRescanAfterTransient && retainedHitl !== undefined && Array.isArray(record.open_hitl)) {
+            const retained = retainedHitl;
+            const open = record.open_hitl;
+            const stillOpen =
+              retained.hitlId !== undefined
+                ? open.some((e) => asRecord(e)?.["hitl_id"] === retained.hitlId)
+                : open.length > 0;
+            if (!stillOpen) retainedHitl = undefined;
+          }
           if (retainedHitl !== undefined) {
             throw new MuseBridgeHitlPauseError(dispatchId, retainedHitl.hitlId);
           }
@@ -936,6 +993,7 @@ export function createMuseBridgeFetch(
             // without a seq bound or replay fingerprints, so the
             // rescanned page's hitl.question is captured as retained
             // (a COMPLETED rescanned record still wins over it).
+            if (pagePrimedAfterPage) rescanAfterTransient = true;
             if (pagePrimedAfterPage && !eventsPrimed && !primingPending) {
               primingPending = true;
               replayHitlFingerprints.clear();

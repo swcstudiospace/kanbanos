@@ -817,7 +817,7 @@ describe("muse-bridge wire mapping", () => {
       }
       recordCalls += 1;
       if (recordCalls === 1) return Response.json({ detail: "bad gateway" }, { status: 503 });
-      return Response.json({ dispatch_id: "dsp-f2", status: "RUNNING", summary: "", open_hitl: [] });
+      return Response.json({ dispatch_id: "dsp-f2", status: "RUNNING", summary: "", open_hitl: [{ hitl_id: "h-f2" }] });
     });
     const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-f2" });
     const error = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) }).catch((e: unknown) => e);
@@ -1007,5 +1007,87 @@ describe("muse-bridge wire mapping", () => {
     expect((error as MuseBridgeHitlPauseError).hitlId).toBe("h-f13");
     expect((error as MuseBridgeHitlPauseError).dispatchId).toBe("dsp-f13");
     expect(cancels).toBe(0);
+  });
+
+  it("surfaces a pre-send dispatch failure as unreachable (not unknown-outcome) with its cause (F-32)", async () => {
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname === "/provider") return Response.json({ roster: [{ tier: "ember" }] });
+      if (url.pathname === "/dispatch" && init?.method === "POST") {
+        throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+      }
+      return Response.json({ detail: "unexpected" }, { status: 404 });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
+    const error = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember") }).catch((e: unknown) => e);
+    expect((error as Error).message).toContain("is unreachable");
+    expect((error as Error).message).not.toContain("outcome is unknown");
+    expect((error as { isTransientBridgeError?: boolean }).isTransientBridgeError).toBe(true);
+    expect((error as Error).cause).toBeInstanceOf(TypeError);
+  });
+
+  it("pauses for a live hitl.question reusing a historical payload after priming (F-33)", async () => {
+    let eventCalls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith("/events")) {
+        eventCalls += 1;
+        if (eventCalls === 2) return Response.json({ events: [] });
+        return Response.json({ events: [{ class: "hitl.question", payload: { question: "same?" } }] });
+      }
+      return Response.json({ dispatch_id: "dsp-f33", status: "RUNNING", summary: "", open_hitl: [] });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-f33" });
+    const error = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(MuseBridgeHitlPauseError);
+  });
+
+  it("drops a retained pause answered before the rescan record read (F-34)", async () => {
+    let recordCalls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith("/events")) {
+        const after = Number(url.searchParams.get("after") ?? "0");
+        return Response.json({ events: [{ seq: 1, class: "hitl.question", payload: { hitl_id: "h-f34" } }].filter((e) => e.seq > after), last_seq: 1 });
+      }
+      recordCalls += 1;
+      if (recordCalls === 1) return Response.json({ detail: "bad gateway" }, { status: 503 });
+      if (recordCalls === 2) return Response.json({ dispatch_id: "dsp-f34", status: "RUNNING", summary: "", open_hitl: [] });
+      return Response.json({ dispatch_id: "dsp-f34", status: "COMPLETED", summary: "answered elsewhere", open_hitl: [] });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-f34" });
+    const response = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) });
+    expect(((await response.json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content).toBe("answered elsewhere");
+  });
+
+  it("judges structured content parts by the rendered body (F-35)", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "ok" });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
+    await expect(
+      shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: [{ type: "text", text: "" }] }] }) }),
+    ).rejects.toThrow("empty conversation");
+    const ok = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }) });
+    expect(ok.status).toBe(200);
+  });
+
+  it("keeps fallback idempotency keys distinct without crypto.subtle (F-36)", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "ok" });
+    const keys: (string | null)[] = [];
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith("/dispatch") && init?.method === "POST") keys.push(new Headers(init.headers).get("idempotency-key"));
+      return bridge.fetchFn(input, init);
+    };
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
+    vi.stubGlobal("crypto", { randomUUID: () => "fixed-nonce" });
+    try {
+      await shim(CHAT_URL, { method: "POST", ...chatRequest("ember") });
+      await shim(CHAT_URL, { method: "POST", ...chatRequest("ember") });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).not.toBe(keys[0]);
   });
 });
