@@ -873,6 +873,43 @@ function kiroSeedModels(providerRule) {
   ];
 }
 
+/**
+ * Discovery-default providers (Wave 4 slice W4-1): api-key providers whose
+ * models exist upstream only via live discovery (dynamicModelsAuthoritative
+ * with no bundled rows in the pinned models.json), so the catalog import used
+ * to skip them as no-models. Each row below cites the pinned-source evidence
+ * for its endpoint: the provider login validation URL in the pinned
+ * rules.json (auth.providers[].login.validate.url), which is the provider
+ * OpenAI-compatible /v1/models endpoint; the template baseUrl is that
+ * endpoint's /v1 root. The seed roster is the single defaultModel the
+ * pinned rules declare; users add further models via personal configs, and
+ * live-discovery parity is future work.
+ */
+const DISCOVERY_DEFAULT_PROVIDERS = new Map([
+  // validate: https://api.siliconflow.com/v1/models
+  ["siliconflow", { api: "openai-completions", baseUrl: "https://api.siliconflow.com/v1" }],
+  // validate: https://hyper.charm.land/v1/credits (same /v1 root as the chat API)
+  ["charm-hyper", { api: "openai-completions", baseUrl: "https://hyper.charm.land/v1" }],
+  // validate: https://api.singularityapi.dev/v1/models
+  [
+    "singularityapi-dev",
+    { api: "openai-completions", baseUrl: "https://api.singularityapi.dev/v1" },
+  ],
+  // validate: https://api.singularityapi.tech/v1/models
+  [
+    "singularityapi-tech",
+    { api: "openai-completions", baseUrl: "https://api.singularityapi.tech/v1" },
+  ],
+]);
+
+function discoveryDefaultSeedModels(providerId, providerRule) {
+  const entry = DISCOVERY_DEFAULT_PROVIDERS.get(providerId);
+  if (entry === undefined) return [];
+  const id = providerRule?.defaultModel;
+  if (typeof id !== "string" || id === "") return [];
+  return [{ id, api: entry.api, kind: "chat", baseUrl: entry.baseUrl, input: ["text"] }];
+}
+
 function analyzeProvider({
   providerId,
   auth,
@@ -903,7 +940,11 @@ function analyzeProvider({
   if (DECIDED_OUT.has(providerId)) return skipped("decided-out", DECIDED_OUT.get(providerId));
   if (providerId === LOCAL_TEMPLATE_ID) return localProvider(name);
   const roster =
-    providerId === "kiro" && models.length === 0 ? kiroSeedModels(providerRule) : models;
+    models.length === 0
+      ? providerId === "kiro"
+        ? kiroSeedModels(providerRule)
+        : discoveryDefaultSeedModels(providerId, providerRule)
+      : models;
   if (roster.length === 0) return skipped("no-models");
   const blocker = classifyAuthBlocker(providerId, auth, providerRule);
   if (blocker) return skipped(blocker.reason, blocker.detail);

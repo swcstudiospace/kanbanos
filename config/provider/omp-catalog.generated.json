@@ -5583,6 +5583,78 @@
         },
         "builtinModelIds": []
       }
+    },
+    {
+      "templateId": "omp-charm-hyper",
+      "templateNameMap": {
+        "zh-CN": "Charm Hyper",
+        "en-US": "Charm Hyper"
+      },
+      "config": {
+        "access": {
+          "type": "api-key",
+          "apiKeyManagementUrl": "https://hyper.charm.land/"
+        },
+        "api": {
+          "type": "openai-chat-completions",
+          "baseUrl": "https://hyper.charm.land/v1"
+        },
+        "builtinModelIds": ["glm-5.3"]
+      }
+    },
+    {
+      "templateId": "omp-siliconflow",
+      "templateNameMap": {
+        "zh-CN": "SiliconFlow (Global)",
+        "en-US": "SiliconFlow (Global)"
+      },
+      "config": {
+        "access": {
+          "type": "api-key",
+          "apiKeyManagementUrl": "https://cloud.siliconflow.com/account/ak"
+        },
+        "api": {
+          "type": "openai-chat-completions",
+          "baseUrl": "https://api.siliconflow.com/v1"
+        },
+        "builtinModelIds": ["zai-org/GLM-5.1"]
+      }
+    },
+    {
+      "templateId": "omp-singularityapi-dev",
+      "templateNameMap": {
+        "zh-CN": "SingularityAPI",
+        "en-US": "SingularityAPI"
+      },
+      "config": {
+        "access": {
+          "type": "api-key",
+          "apiKeyManagementUrl": "https://app.singularityapi.dev/"
+        },
+        "api": {
+          "type": "openai-chat-completions",
+          "baseUrl": "https://api.singularityapi.dev/v1"
+        },
+        "builtinModelIds": ["deepseek-v4-flash"]
+      }
+    },
+    {
+      "templateId": "omp-singularityapi-tech",
+      "templateNameMap": {
+        "zh-CN": "SingularityAPI Reserved Lanes",
+        "en-US": "SingularityAPI Reserved Lanes"
+      },
+      "config": {
+        "access": {
+          "type": "api-key",
+          "apiKeyManagementUrl": "https://app.singularityapi.tech/compute/billing"
+        },
+        "api": {
+          "type": "openai-chat-completions",
+          "baseUrl": "https://api.singularityapi.tech/v1"
+        },
+        "builtinModelIds": ["deepseek-ai/DeepSeek-V4.1-Flash"]
+      }
     }
   ],
   "templateModelRules": [
@@ -94858,6 +94930,82 @@
     {
       "templateId": "omp-kiro",
       "modelId": "auto",
+      "config": {
+        "properties": {
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-charm-hyper",
+      "modelId": "glm-5.3",
+      "config": {
+        "properties": {
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-siliconflow",
+      "modelId": "zai-org/GLM-5.1",
+      "config": {
+        "properties": {
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-singularityapi-dev",
+      "modelId": "deepseek-v4-flash",
+      "config": {
+        "properties": {
+          "inputFormat": {
+            "supportsText": true,
+            "supportsImage": false,
+            "supportsAudio": false
+          }
+        },
+        "optionSpecs": {
+          "reasoningLevel": {
+            "values": ["disabled"],
+            "map": "{}"
+          }
+        }
+      }
+    },
+    {
+      "templateId": "omp-singularityapi-tech",
+      "modelId": "deepseek-ai/DeepSeek-V4.1-Flash",
       "config": {
         "properties": {
           "inputFormat": {
