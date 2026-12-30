@@ -18,6 +18,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { subscribeSharedClock } from "@/lib/shared-clock.js";
 import { ArrowDownIcon } from "lucide-react";
 import { TID_V4_TIMELINE, TID_V4_TIMELINE_BOTTOM } from "@kanbanos/shared/test-ids";
 import type {
@@ -705,12 +706,9 @@ function ConversationTimelineImpl({
 
     // 运行中的 assistant work 状态文案要显示“工作中 N 秒”并随时间推进；
     // 完成态耗时由协议事实固定，builder 会拒绝把这个 UI 时钟用于已结束轮次。
-    setLiveNowMs(Date.now());
-    const timer = window.setInterval(() => {
-      setLiveNowMs(Date.now());
-    }, RUNNING_WORK_DURATION_TICK_MS);
-
-    return () => window.clearInterval(timer);
+    return subscribeSharedClock(RUNNING_WORK_DURATION_TICK_MS, (reading) =>
+      setLiveNowMs(reading.nowMs),
+    );
   }, [hasRunningUnit]);
 
   useEffect(() => {

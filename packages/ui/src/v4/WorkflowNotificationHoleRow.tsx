@@ -1,10 +1,11 @@
 import { Pen } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import type {
   WorkflowNotificationMeta,
   WorkflowRunHole,
 } from "@kanbanos/shared/kanbanos-protocol-v4";
 import { ToolLayout } from "@/ToolCallBlocks/ToolLayout.js";
+import { useSharedNow } from "@/hooks/useSharedNow.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { workflowRunQuestionWaitedLabel } from "@/app-shell/workflowRunQuestions.js";
 
@@ -64,13 +65,7 @@ export function WorkflowNotificationHoleRow({
   const state = holeRowState(holes, notification.siteId);
 
   // 等待时长要在没有事件流时也照走（停驻的 run 恰恰不发事件），30 秒喂一次新的「现在」；只在等待时走。
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (state !== "waiting") return undefined;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, [state]);
+  const now = useSharedNow(30_000, state === "waiting");
   const waited =
     state === "waiting"
       ? workflowRunQuestionWaitedLabel(notification.reachedAt, now, (descriptor, values) =>

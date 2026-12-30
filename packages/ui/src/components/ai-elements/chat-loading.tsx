@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import { cn } from "@/components/lib/utils.js";
 import { formatRunningWorkDuration } from "@/lib/workDuration.js";
+import { subscribeSharedClock } from "@/lib/shared-clock.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 
 export interface ChatLoadingProps extends ComponentPropsWithoutRef<"div"> {
@@ -196,9 +197,7 @@ export function ChatLoading({
       const baseline = baselineRef.current;
       if (baseline) setElapsedMs(baseline.elapsedMs + performance.now() - baseline.startedAt);
     };
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => window.clearInterval(timer);
+    return subscribeSharedClock(1000, tick);
   }, [loading]);
   if (!loading) return null;
   return (

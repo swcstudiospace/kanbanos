@@ -5,8 +5,9 @@
  * 根因记录：监管原先挂在每个 CLI 进程里，插件管理 CLI 与会话 CLI 各自抢单例锁，
  * 设置页读到的健康状态来自非持有者，开关也到不了持有者。
  */
+import { watch, type FSWatcher } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { createConnectorAdapter, defaultAdapterDeps } from "./adapter.js";
 import { CONNECTORS_LOCK_RELATIVE_PATH, resolveConnectorsRoot } from "./connectors-root.js";
@@ -63,6 +64,11 @@ export function createSwarmSupervision(options: SwarmSupervisionOptions): SwarmS
   let checkout: SwarmCheckout | undefined;
   let pending: Promise<void> = Promise.resolve();
   let recheck: ReturnType<typeof setInterval> | undefined;
+  let connectorsRoot: string | undefined;
+  let watchers: FSWatcher[] | undefined;
+  let watchFailed = false;
+  let reconcileInFlight = false;
+  let reconcileQueued = false;
 
   const load = async (): Promise<SwarmCheckout | undefined> => {
     const env = await options.env;
@@ -73,6 +79,7 @@ export function createSwarmSupervision(options: SwarmSupervisionOptions): SwarmS
       pathExists: defaultAdapterDeps.exists,
     });
     if (root === undefined) return undefined;
+    connectorsRoot = root;
     const manifests = await loadConnectorManifests(join(root, CONNECTORS_LOCK_RELATIVE_PATH));
     const manifest = manifests.find((candidate) => candidate.id === "swarm");
     if (manifest === undefined) return undefined;
@@ -133,8 +140,68 @@ export function createSwarmSupervision(options: SwarmSupervisionOptions): SwarmS
     );
   };
 
+  const teardownWatching = (): void => {
+    if (watchers === undefined) return;
+    for (const watcher of watchers) watcher.close();
+    watchers = undefined;
+  };
+
+  const armInterval = (): void => {
+    // 检出可能在运行中变成 version_mismatch（或补齐），周期复查。
+    recheck ??= setInterval(() => {
+      triggerReconcile();
+    }, SWARM_RECHECK_INTERVAL_MS);
+    recheck.unref();
+  };
+
+  const ensureWatching = (): void => {
+    if (watchers !== undefined || watchFailed || disposed || connectorsRoot === undefined) return;
+    try {
+      const next: FSWatcher[] = [];
+      // W3: fs.watch 是复查的主触发源——lock 文件所在目录（清单/pin 变化）
+      // 与检出目录（版本变化，递归）。任一 watcher 失效即整体回退周期复查。
+      next.push(watch(dirname(join(connectorsRoot, CONNECTORS_LOCK_RELATIVE_PATH)), () => triggerReconcile()));
+      if (checkout !== undefined) {
+        next.push(watch(checkout.path, { recursive: true }, () => triggerReconcile()));
+      }
+      for (const watcher of next) {
+        watcher.on("error", () => {
+          watchFailed = true;
+          teardownWatching();
+          if (desired === true && !disposed) armInterval();
+        });
+        watcher.unref();
+      }
+      watchers = next;
+      // watch 已接管触发，周期复查只作 watch 失败时的 fallback。
+      clearInterval(recheck);
+      recheck = undefined;
+    } catch {
+      watchFailed = true;
+      armInterval();
+    }
+  };
+
+  const triggerReconcile = (): void => {
+    if (reconcileInFlight) {
+      // reconcile 是状态幂等的（apply 只在 supervising 变化时下发）；
+      // 在飞期间的变化排队一次，飞完立刻补跑，不丢触发也不叠加。
+      reconcileQueued = true;
+      return;
+    }
+    reconcileInFlight = true;
+    pending = reconcile().finally(() => {
+      reconcileInFlight = false;
+      if (reconcileQueued) {
+        reconcileQueued = false;
+        triggerReconcile();
+      }
+    });
+  };
+
   const reconcile = async (): Promise<void> => {
     const current = await loadOnce();
+    ensureWatching();
     if (current === undefined || desired !== true) return;
     const eligible = await current.eligible().catch((error: unknown) => {
       options.warn("Swarm checkout probe failed", error);
@@ -151,16 +218,15 @@ export function createSwarmSupervision(options: SwarmSupervisionOptions): SwarmS
       if (!enabled) {
         clearInterval(recheck);
         recheck = undefined;
+        teardownWatching();
         // 同步下发，保证后来的关闭能撤销 supervisor 里排队的启动。
         if (checkout !== undefined) apply(checkout.supervisor, false);
         return;
       }
-      pending = reconcile();
-      // 检出可能在运行中变成 version_mismatch（或补齐），周期复查。
-      recheck ??= setInterval(() => {
-        pending = reconcile();
-      }, SWARM_RECHECK_INTERVAL_MS);
-      recheck.unref();
+      triggerReconcile();
+      // watch 尚未建立（root 未知或建立失败）时先挂周期复查；
+      // ensureWatching 成功后会自行摘掉它，只留 watch 触发。
+      if (watchers === undefined) armInterval();
     },
     async health() {
       await pending;
@@ -180,6 +246,7 @@ export function createSwarmSupervision(options: SwarmSupervisionOptions): SwarmS
       disposed = true;
       desired = false;
       clearInterval(recheck);
+      teardownWatching();
       if (checkout === undefined) return;
       await checkout.supervisor.drain();
       await checkout.supervisor.stop();

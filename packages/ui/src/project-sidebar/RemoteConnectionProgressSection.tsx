@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Check, Copy, LoaderCircle } from "lucide-react";
 import { buildRemoteHostWorkspaceIdentity, parseRemoteWorkspaceIdentity } from "@kanbanos/shared";
 import type { RemoteProjectHost } from "@/project-sidebar/contract.js";
+import { useSharedNow } from "@/hooks/useSharedNow.js";
 import { cn } from "@/components/lib/utils.js";
 import { toast } from "@/components/ui/toast.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
@@ -24,13 +25,7 @@ function sourceServerIdForHost(host: RemoteProjectHost): string | undefined {
 
 /** 只用于展示的时钟，详情关闭（组件卸载）即停止，不参与任何超时判定。 */
 function useNow(active: boolean) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [active]);
-  return now;
+  return useSharedNow(1000, active);
 }
 
 /**

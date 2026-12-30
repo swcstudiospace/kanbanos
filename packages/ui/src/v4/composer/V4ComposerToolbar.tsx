@@ -18,6 +18,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlarmClockIcon } from "lucide-react";
 import { cn } from "@/components/lib/utils.js";
+import { useSharedNow } from "@/hooks/useSharedNow.js";
 import {
   BUILTIN_MODEL_PROVIDER_IDS,
   getModelProviderFamilySpec,
@@ -134,12 +135,7 @@ function noop(): void {}
 
 function HighspeedCountdown({ expiresAt }: { expiresAt: number }) {
   const { intl, locale } = useKanbanOSIntl();
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const now = useSharedNow(1_000);
 
   const remainingTime = formatHighspeedRemainingTime(expiresAt, now);
   const absoluteExpiryLabel = intl.formatMessage(

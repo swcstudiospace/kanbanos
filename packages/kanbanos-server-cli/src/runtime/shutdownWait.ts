@@ -3,6 +3,7 @@ import { SERVER_STOP_WAIT_TIMEOUT_MS, type ServerStatus } from "../contracts.js"
 import { isControlEndpointUnavailable, requestControl } from "../ipc/controlClient.js";
 import { DataRootLock } from "./lock.js";
 import type { ServerLayout } from "./paths.js";
+import { createDirectoryWake } from "./dirWatch.js";
 import { readPersistedStatusDetailed } from "./statusSnapshot.js";
 import { describeLockInspection } from "./uninstallGuard.js";
 
@@ -33,32 +34,41 @@ export async function waitForServerStopped(
   // Bug 原因：旧的 6 秒上限短于 Supervisor 的 5 秒宽限 + 强杀等待；Core 走 SIGKILL 路径时
   // Supervisor 仍会正常 stopped，等待方却先超时，update handoff 因此误报失败。
   const deadline = Date.now() + SERVER_STOP_WAIT_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    const persisted = await readPersistedStatusDetailed(layout);
-    if (persisted.state === "invalid" || persisted.state === "unreadable") {
-      throw new Error("Cannot verify Server shutdown status");
+  // W3: status 与 lock 文件同在 runDir，fs.watch 是主唤醒源；
+  // 1s 安全超时只兜底 watch 漏事件，deadline 与判定语义不变。
+  const wake = createDirectoryWake([layout.runDir]);
+  try {
+    while (Date.now() < deadline) {
+      const persisted = await readPersistedStatusDetailed(layout);
+      if (persisted.state === "invalid" || persisted.state === "unreadable") {
+        throw new Error("Cannot verify Server shutdown status");
+      }
+      const lockInspection = await new DataRootLock(layout.lockFile).inspect();
+      if (lockInspection.state === "invalid" || lockInspection.state === "unreadable") {
+        throw new Error(
+          `Cannot verify Server shutdown (${describeLockInspection(lockInspection)})`,
+        );
+      }
+      const lockReleased = lockInspection.state === "missing" || lockInspection.state === "stale";
+      const stopped = isStoppedServerStatus(persisted.status);
+      const freshSnapshot = persisted.status !== null && persisted.status.updatedAt > minUpdatedAt;
+      // 本次 stop 之后写出的 stop-failed 是终态：Supervisor 继续持锁且不会再自行停止，
+      // 继续轮询只会把明确的失败拖成 20 秒超时。
+      if (requireFreshSnapshot && freshSnapshot && persisted.status?.state === "stop-failed") {
+        throw new ServerStopFailedError(persisted.status.lastExitReason);
+      }
+      // stopped 落盘早于 lock.release，陈旧的 stopped 快照不能作为立即注册新服务的依据。
+      // 迁移必须同时确认新快照和锁已释放；只有离线卸载且没有任何快照时才允许仅凭缺锁继续。
+      if (
+        lockReleased &&
+        ((stopped && (!requireFreshSnapshot || freshSnapshot)) ||
+          (!requireFreshSnapshot && persisted.state === "missing"))
+      )
+        return;
+      await wake.wait(Math.min(1_000, Math.max(0, deadline - Date.now())));
     }
-    const lockInspection = await new DataRootLock(layout.lockFile).inspect();
-    if (lockInspection.state === "invalid" || lockInspection.state === "unreadable") {
-      throw new Error(`Cannot verify Server shutdown (${describeLockInspection(lockInspection)})`);
-    }
-    const lockReleased = lockInspection.state === "missing" || lockInspection.state === "stale";
-    const stopped = isStoppedServerStatus(persisted.status);
-    const freshSnapshot = persisted.status !== null && persisted.status.updatedAt > minUpdatedAt;
-    // 本次 stop 之后写出的 stop-failed 是终态：Supervisor 继续持锁且不会再自行停止，
-    // 继续轮询只会把明确的失败拖成 20 秒超时。
-    if (requireFreshSnapshot && freshSnapshot && persisted.status?.state === "stop-failed") {
-      throw new ServerStopFailedError(persisted.status.lastExitReason);
-    }
-    // stopped 落盘早于 lock.release，陈旧的 stopped 快照不能作为立即注册新服务的依据。
-    // 迁移必须同时确认新快照和锁已释放；只有离线卸载且没有任何快照时才允许仅凭缺锁继续。
-    if (
-      lockReleased &&
-      ((stopped && (!requireFreshSnapshot || freshSnapshot)) ||
-        (!requireFreshSnapshot && persisted.state === "missing"))
-    )
-      return;
-    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+  } finally {
+    wake.close();
   }
   throw new Error(`Timed out waiting for Server shutdown (${layout.statusFile})`);
 }

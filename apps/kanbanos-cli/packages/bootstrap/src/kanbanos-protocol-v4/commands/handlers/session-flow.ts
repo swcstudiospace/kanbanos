@@ -28,7 +28,7 @@ import { requireRecord } from "../record-access.js";
 import type { V4CommandCoreHost, V4SessionRecordView, V4TurnExecution } from "../types.js";
 import { V4CommandNoopError } from "../../v4-gateway.js";
 
-/** 等 idle 轮询参数：25ms 间隔、5s 超时。 */
+/** 等 idle 参数：5s 超时；25ms 间隔只供无事件面 runtime 的 fallback 轮询。 */
 const IDLE_POLL_INTERVAL_MS = 25;
 const IDLE_POLL_TIMEOUT_MS = 5_000;
 const HIGHSPEED_QUEUE_FALLBACK_REASON = "highspeed.requiresQueue";
@@ -393,26 +393,56 @@ export async function pauseActiveGoal(
   }
 }
 
-/** 轮询等 Bootstrap turn 与 Core turn 的 finally 都释放 authority。 */
+/** 等 Bootstrap turn 与 Core turn 的 finally 都释放 authority。 */
 export async function waitForSessionIdle(record: V4SessionRecordView): Promise<void> {
-  const deadline = Date.now() + IDLE_POLL_TIMEOUT_MS;
-  while (true) {
-    // Bug 根因：Bootstrap 的 abort/foreground 标记会早于 Core activeTurn 清理，编辑在这
-    // 个窗口内 rewind 后重新 admission 会收到 turn_not_steerable。Core 的 activeTurn
-    // 是 prompt admission 使用的权威收口边界，必须一起等待。
-    const coreTurnActive = record.app.runtime?.getActiveTurnInfo?.() !== undefined;
-    if (
-      record.activeAbortController === undefined &&
-      record.app.runtime?.getActiveForegroundExecutionId?.() === undefined &&
-      !coreTurnActive
-    ) {
-      return;
+  const runtime = record.app.runtime;
+  // Bug 根因：Bootstrap 的 abort/foreground 标记会早于 Core activeTurn 清理，编辑在这
+  // 个窗口内 rewind 后重新 admission 会收到 turn_not_steerable。Core 的 activeTurn
+  // 是 prompt admission 使用的权威收口边界，必须一起等待。
+  const isIdle = (): boolean =>
+    record.activeAbortController === undefined &&
+    runtime?.getActiveForegroundExecutionId?.() === undefined &&
+    runtime?.getActiveTurnInfo?.() === undefined;
+  if (isIdle()) return;
+  if (!runtime || typeof runtime.subscribeEvents !== "function") {
+    // 最小 stub runtime 没有事件面：保留原 25ms 轮询作为 fallback
+    // （与 workflow-driver-concurrency 对 subscribeEvents 缺失的处理一致）。
+    const deadline = Date.now() + IDLE_POLL_TIMEOUT_MS;
+    while (!isIdle()) {
+      if (Date.now() >= deadline) {
+        throw new V4SessionIdleTimeoutError(record.app.sessionId);
+      }
+      await new Promise((resolve) => setTimeout(resolve, IDLE_POLL_INTERVAL_MS));
     }
-    if (Date.now() >= deadline) {
-      throw new V4SessionIdleTimeoutError(record.app.sessionId);
-    }
-    await new Promise((resolve) => setTimeout(resolve, IDLE_POLL_INTERVAL_MS));
+    return;
   }
+  // W3: 事件驱动等待——订阅 runtime 会话事件，每条事件后重查 idle 谓词；
+  // deadline 定时器只负责超时裁决，不再有稳态轮询。
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const deadlineTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      unsubscribe();
+      reject(new V4SessionIdleTimeoutError(record.app.sessionId));
+    }, IDLE_POLL_TIMEOUT_MS);
+    const unsubscribe = runtime.subscribeEvents({
+      onSessionEvent: () => {
+        if (settled || !isIdle()) return;
+        settled = true;
+        clearTimeout(deadlineTimer);
+        unsubscribe();
+        resolve();
+      },
+    });
+    // 订阅落地前可能刚好错过最后一条事件：补一次即时重查。
+    if (!settled && isIdle()) {
+      settled = true;
+      clearTimeout(deadlineTimer);
+      unsubscribe();
+      resolve();
+    }
+  });
 }
 
 export async function preemptActiveTurnAndWait(

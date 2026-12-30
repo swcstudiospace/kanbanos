@@ -36,7 +36,6 @@ const TASK_OUTPUT_MAX_LENGTH = 160_000;
 const TASK_OUTPUT_PERSIST_THRESHOLD_CHARS = 100_000;
 const TASK_OUTPUT_RESULT_BUDGET_BYTES = 400_000;
 const TASK_OUTPUT_PERSIST_PREVIEW_CHARS = 2_000;
-const TASK_OUTPUT_POLL_INTERVAL_MS = 100;
 const TASK_OUTPUT_ERROR_CODE = {
   TASK_ID_REQUIRED: 1,
   TASK_NOT_FOUND: 2,
@@ -267,21 +266,34 @@ async function waitForTask(
   timeoutMs: number,
   context: ToolExecutionContext,
 ): Promise<RuntimeTaskSnapshot | undefined> {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < timeoutMs) {
+  const registry = context.runtimeTaskRegistry;
+  if (!registry) return undefined;
+  throwIfAborted(context.abortSignal);
+  // W3: the 100ms get() poll is gone. The registry's terminal waiters are
+  // the event source (waitForTerminal resolves on the terminal transition
+  // or on removal); a deadline timer only bounds the wait — it aborts our
+  // own waiter so nothing is left registered — and on expiry the current
+  // snapshot is returned, exactly what the poll's final iteration did.
+  // The caller's abort is forwarded into the same controller and re-thrown
+  // through throwIfAborted, preserving the established abort surface.
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort();
+  context.abortSignal.addEventListener("abort", forwardAbort, { once: true });
+  let timedOut = false;
+  const deadline = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await registry.waitForTerminal(taskId, { signal: controller.signal });
+  } catch (error) {
+    if (timedOut) return registry.get(taskId);
     throwIfAborted(context.abortSignal);
-    const task = context.runtimeTaskRegistry?.get(taskId);
-    if (!task) return undefined;
-    if (!isTaskActive(task.status)) return task;
-    await delay(TASK_OUTPUT_POLL_INTERVAL_MS);
+    throw error;
+  } finally {
+    clearTimeout(deadline);
+    context.abortSignal.removeEventListener("abort", forwardAbort);
   }
-  return context.runtimeTaskRegistry?.get(taskId);
-}
-
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, milliseconds);
-  });
 }
 
 const isTaskActive = (status: string): boolean => status === "running" || status === "pending";

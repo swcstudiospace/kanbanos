@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { canRetryDatabaseStartup, type DatabaseStartupState } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
+import { useSharedNow } from "@/hooks/useSharedNow.js";
 import { Button } from "@/components/ui/button.js";
 import { RootStartupLoading } from "@/root/RootStartupLoading.js";
 
@@ -18,7 +19,6 @@ export function GlobalDatabaseStartupLoading({
   onExit: () => void;
 }) {
   const { intl } = useKanbanOSIntl();
-  const [now, setNow] = useState(Date.now);
   const [copyStatus, setCopyStatus] = useState<"copied" | "copyFailed" | null>(null);
   const [exportStatus, setExportStatus] = useState<
     "exporting" | "exported" | "exportFailed" | null
@@ -28,11 +28,7 @@ export function GlobalDatabaseStartupLoading({
   const failed = state?.phase === "failed";
   const showProgress = state?.migration !== undefined && state.migration.kind !== "none";
   const visible = failed || showProgress;
-  useEffect(() => {
-    if (failed || !visible) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [failed, visible]);
+  const now = useSharedNow(1000, !failed && visible);
   useEffect(() => {
     exportGenerationRef.current += 1;
     setCopyStatus(null);

@@ -1263,25 +1263,30 @@ export function useRemoteWorkspaceHistory({
     }
 
     await new Promise<void>((resolve, reject) => {
-      const startedAt = Date.now();
-      const pollTimer = window.setInterval(() => {
-        if (getRemoteWorkspaceSession(sessionId)) {
-          window.clearInterval(pollTimer);
-          resolve();
-          return;
-        }
-
-        if (Date.now() - startedAt >= 3000) {
-          window.clearInterval(pollTimer);
-          reject(
-            remoteWorkspaceError(
-              "remote-connection-timeout",
-              `Timed out waiting for remote workspace session to become ready: ${sessionId}`,
-              true,
-            ),
-          );
-        }
-      }, 50);
+      // W3: 会话注册走 zustand store，订阅即事件源；3s deadline 只负责
+      // 超时裁决，不再 50ms 轮询 store 快照。
+      const deadlineTimer = window.setTimeout(() => {
+        unsubscribe();
+        reject(
+          remoteWorkspaceError(
+            "remote-connection-timeout",
+            `Timed out waiting for remote workspace session to become ready: ${sessionId}`,
+            true,
+          ),
+        );
+      }, 3000);
+      const unsubscribe = useRemoteWorkspaceSessionStore.subscribe(() => {
+        if (!getRemoteWorkspaceSession(sessionId)) return;
+        window.clearTimeout(deadlineTimer);
+        unsubscribe();
+        resolve();
+      });
+      // 订阅落地前会话可能刚好注册完成：补一次即时重查。
+      if (getRemoteWorkspaceSession(sessionId)) {
+        window.clearTimeout(deadlineTimer);
+        unsubscribe();
+        resolve();
+      }
     });
   }, []);
 

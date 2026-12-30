@@ -1,6 +1,7 @@
 import type { UIEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import type { CodingPlanResetType } from "@kanbanos/shared";
+import { subscribeSharedClock } from "@/lib/shared-clock.js";
 import { ArrowLeftIcon, ArrowRightIcon, CheckIcon, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button.js";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog.js";
@@ -160,10 +161,8 @@ export function CodingPlanQuotaResetDialog({
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
+    if (!open) return undefined;
+    return subscribeSharedClock(1_000, (reading) => setNow(reading.nowMs));
   }, [open]);
 
   useEffect(

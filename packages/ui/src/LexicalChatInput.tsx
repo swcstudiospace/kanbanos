@@ -1296,13 +1296,16 @@ function E2ELexicalInputBridgePlugin({ inputTestId }: { inputTestId?: string }) 
       return document.querySelector<HTMLElement>(`[data-testid="${inputTestId}"]`);
     };
 
-    let retryTimer: number | null = null;
+    let retryObserver: MutationObserver | null = null;
+    const stopRetryObserver = () => {
+      retryObserver?.disconnect();
+      retryObserver = null;
+    };
     const tryAttachBridge = () => {
       const nextInput = resolveInput(editor.getRootElement());
       attachBridge(nextInput);
-      if (nextInput && retryTimer !== null) {
-        window.clearInterval(retryTimer);
-        retryTimer = null;
+      if (nextInput) {
+        stopRetryObserver();
       }
     };
     const unregisterRoot = editor.registerRootListener((rootElement, previousRootElement) => {
@@ -1316,14 +1319,23 @@ function E2ELexicalInputBridgePlugin({ inputTestId }: { inputTestId?: string }) 
 
     tryAttachBridge();
     // edit 场景里 ChatPromptEditor 的 initialValue 回填、Lexical root 注册、
-    // React DOM 提交顺序可能跨多个帧。短轮询只负责补挂测试 bridge，不参与产品行为。
-    retryTimer = window.setInterval(tryAttachBridge, 100);
+    // React DOM 提交顺序可能跨多个帧。W3: 补挂改由 MutationObserver 驱动——
+    // 目标节点随 DOM 提交出现时立刻再试，挂上即断开观察，不再 100ms 轮询。
+    // 这里只负责补挂测试 bridge，不参与产品行为。
+    if (!attachedInput && document.body) {
+      retryObserver = new MutationObserver(() => {
+        if (attachedInput) {
+          stopRetryObserver();
+          return;
+        }
+        tryAttachBridge();
+      });
+      retryObserver.observe(document.body, { childList: true, subtree: true });
+    }
 
     return () => {
       unregisterRoot();
-      if (retryTimer !== null) {
-        window.clearInterval(retryTimer);
-      }
+      stopRetryObserver();
       detachBridge(attachedInput);
     };
   }, [editor, inputTestId]);

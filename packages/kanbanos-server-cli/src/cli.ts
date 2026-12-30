@@ -48,6 +48,7 @@ import {
   removeRunContentsExceptLock,
 } from "./runtime/uninstallGuard.js";
 import { readPersistedStatus, readPersistedStatusDetailed } from "./runtime/statusSnapshot.js";
+import { createDirectoryWake } from "./runtime/dirWatch.js";
 import {
   isStoppedServerStatus,
   readStatusForStopWithoutControl,
@@ -863,28 +864,35 @@ async function waitForPersistedStatus(
   };
   const deadline = Date.now() + SERVER_READY_WAIT_TIMEOUT_MS;
   let lastStatus: ServerStatus | null = null;
-  while (Date.now() < deadline) {
-    const status = await readPersistedStatus(layout);
-    if (
-      status?.state === expectedState &&
-      status.updatedAt > minUpdatedAt &&
-      (expectedServiceRegistered === undefined ||
-        status.serviceRegistered === expectedServiceRegistered)
-    )
-      return status;
-    lastStatus = status ?? lastStatus;
-    const earlyFailure = readEarlyFailure?.();
-    if (earlyFailure) {
-      // Supervisor 退出前写下的最终状态可能晚于本轮读取，报告前再读一次。
-      const detail =
-        describeStartupStatus((await readPersistedStatus(layout)) ?? lastStatus, minUpdatedAt) ||
-        (await describeFailureFacts());
-      throw startupWaitError(
-        `${earlyFailure}${detail || `; check ${layout.statusFile} for details`}`,
-        "remote-connection-unknown",
-      );
+  // W3: status 文件在 runDir 内原子改名写出，fs.watch 是主唤醒源；
+  // 1s 安全超时只兜底 watch 漏事件，deadline 与失败语义不变。
+  const wake = createDirectoryWake([layout.runDir]);
+  try {
+    while (Date.now() < deadline) {
+      const status = await readPersistedStatus(layout);
+      if (
+        status?.state === expectedState &&
+        status.updatedAt > minUpdatedAt &&
+        (expectedServiceRegistered === undefined ||
+          status.serviceRegistered === expectedServiceRegistered)
+      )
+        return status;
+      lastStatus = status ?? lastStatus;
+      const earlyFailure = readEarlyFailure?.();
+      if (earlyFailure) {
+        // Supervisor 退出前写下的最终状态可能晚于本轮读取，报告前再读一次。
+        const detail =
+          describeStartupStatus((await readPersistedStatus(layout)) ?? lastStatus, minUpdatedAt) ||
+          (await describeFailureFacts());
+        throw startupWaitError(
+          `${earlyFailure}${detail || `; check ${layout.statusFile} for details`}`,
+          "remote-connection-unknown",
+        );
+      }
+      await wake.wait(Math.min(1_000, Math.max(0, deadline - Date.now())));
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+  } finally {
+    wake.close();
   }
   const detail = describeStartupStatus(lastStatus, minUpdatedAt) || (await describeFailureFacts());
   throw startupWaitError(
@@ -955,16 +963,55 @@ async function waitForControlReady(
 
 async function waitForSupervisorReady(supervisor: {
   status: () => ServerStatus;
+  onStateChange?: (listener: () => void) => () => void;
 }): Promise<ServerStatus> {
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
+  const check = (): ServerStatus | "crash-loop-stopped" | undefined => {
     const status = supervisor.status();
     if (status.state === "ready") return status;
-    if (status.state === "crash-loop-stopped")
-      throw new Error("Server Core entered crash-loop-stopped");
-    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    if (status.state === "crash-loop-stopped") return "crash-loop-stopped";
+    return undefined;
+  };
+  const immediate = check();
+  if (immediate === "crash-loop-stopped") throw new Error("Server Core entered crash-loop-stopped");
+  if (immediate) return immediate;
+  if (typeof supervisor.onStateChange !== "function") {
+    // 没有状态变化通知面时保留原 50ms 轮询（测试替身等最小实现）。
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      const verdict = check();
+      if (verdict === "crash-loop-stopped")
+        throw new Error("Server Core entered crash-loop-stopped");
+      if (verdict) return verdict;
+    }
+    throw new Error("Timed out waiting for Server Core ready");
   }
-  throw new Error("Timed out waiting for Server Core ready");
+  // W3: 事件等待——Supervisor 状态变化时重查 status()，deadline 只负责超时裁决。
+  const onStateChange = supervisor.onStateChange;
+  return await new Promise<ServerStatus>((resolve, reject) => {
+    let settled = false;
+    const settle = (verdict: ServerStatus | "crash-loop-stopped"): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      unsubscribe();
+      if (verdict === "crash-loop-stopped")
+        reject(new Error("Server Core entered crash-loop-stopped"));
+      else resolve(verdict);
+    };
+    const deadlineTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      unsubscribe();
+      reject(new Error("Timed out waiting for Server Core ready"));
+    }, 15_000);
+    const unsubscribe = onStateChange(() => {
+      const verdict = check();
+      if (verdict !== undefined) settle(verdict);
+    });
+    const verdict = check();
+    if (verdict !== undefined) settle(verdict);
+  });
 }
 
 async function readControlStatus(

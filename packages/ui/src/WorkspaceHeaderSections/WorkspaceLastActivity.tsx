@@ -1,16 +1,12 @@
 import { Clock } from "lucide-react";
-import { useEffect, useState } from "react";
 import type { KanbanOSTaskMeta } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
+import { useSharedNow } from "@/hooks/useSharedNow.js";
 import { getTaskListRowActivity } from "@/v4/taskListRowActivity.js";
 
 export function WorkspaceLastActivity({ task }: { task: KanbanOSTaskMeta | null }) {
   const { intl } = useKanbanOSIntl();
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const now = useSharedNow(60_000);
   const timestamp = task
     ? (getTaskListRowActivity(task)?.lastActivityAt ?? task.updatedAt)
     : undefined;

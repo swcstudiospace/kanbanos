@@ -2,6 +2,7 @@ import { getPathLeaf } from "@/lib/path.js";
 import type { GitRepositorySummary } from "@kanbanos/shared";
 import { ServiceProvider } from "@/hooks/useServices.js";
 import { useWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
+import { useSharedNow } from "@/hooks/useSharedNow.js";
 import {
   WorkspaceGitDirectoryGroup,
   getDirectoryWorktreeId,
@@ -824,17 +825,12 @@ function SubagentStatusSection({
   subagents: readonly ConversationStatusPanelRunningSubagent[];
 }) {
   const { intl } = useKanbanOSIntl();
-  const [now, setNow] = useState(() => Date.now());
+  const now = useSharedNow(1000, subagents.length > 0 && !timersPaused);
   const presentation = useToolPresentationCapabilities();
   const ordered = useMemo(
     () => [...subagents].sort((left, right) => (left.startedAt ?? 0) - (right.startedAt ?? 0)),
     [subagents],
   );
-  useEffect(() => {
-    if (subagents.length === 0 || timersPaused) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [subagents.length, timersPaused]);
   if (subagents.length === 0) return null;
   const rows = (
     <ul className="space-y-0">

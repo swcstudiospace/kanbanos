@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { adjacentBoardColumn, type KanbanOSTaskMeta } from "@kanbanos/shared";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
+import { useSharedNow } from "@/hooks/useSharedNow.js";
 import {
   buildBoardView,
   taskLastAssistantPreview,
@@ -36,12 +37,7 @@ export interface BoardMainViewProps {
 }
 
 function useNowMs(): number {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), NOW_TICK_MS);
-    return () => clearInterval(timer);
-  }, []);
-  return nowMs;
+  return useSharedNow(NOW_TICK_MS);
 }
 
 /**

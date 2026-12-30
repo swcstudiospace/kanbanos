@@ -11,6 +11,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
+import { subscribeSharedClock } from "@/lib/shared-clock.js";
 import { DesktopCommandIds, KANBANOS_VERSION } from "@kanbanos/shared";
 /* eslint-disable max-lines -- Source/Profile/迁移三类管理操作共享同一 Host 快照和错误状态。 */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -328,10 +329,7 @@ export function SourceServerManagementPanel({
   }, []);
   // 相对时间必须随时钟更新，不能依赖连接事件才重绘。
   const [, setClockTick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setClockTick((tick) => tick + 1), 60_000);
-    return () => clearInterval(timer);
-  }, []);
+  useEffect(() => subscribeSharedClock(60_000, () => setClockTick((tick) => tick + 1)), []);
   const [error, setError] = useState<string | null>(null);
   const [migrationReports, setMigrationReports] = useState<
     Record<string, SourceServerMigrationReport | undefined>

@@ -213,31 +213,34 @@ export const WebRemoteControlDialog = memo(function WebRemoteControlDialogCompon
 
     let cancelled = false;
 
+    const applyStatus = (nextStatus: WebRemoteControlStatus) => {
+      if (cancelled) {
+        return;
+      }
+
+      const shouldApplyStatus =
+        isSameWebRemoteControlTarget(
+          nextStatus,
+          workspacePath,
+          workspaceIdentity,
+          remoteSessionId,
+        ) ||
+        isReusableWebRemoteControlSession(nextStatus) ||
+        nextStatus.status === "auth-required" ||
+        nextStatus.status === "idle" ||
+        nextStatus.status === "error";
+      if (!shouldApplyStatus) {
+        return;
+      }
+
+      setStatus((currentStatus) =>
+        isSameWebRemoteControlStatus(currentStatus, nextStatus) ? currentStatus : nextStatus,
+      );
+    };
+
     const pollWebRemoteControlStatus = async () => {
       try {
-        const nextStatus = await platform.getWebRemoteControlStatus();
-        if (cancelled) {
-          return;
-        }
-
-        const shouldApplyStatus =
-          isSameWebRemoteControlTarget(
-            nextStatus,
-            workspacePath,
-            workspaceIdentity,
-            remoteSessionId,
-          ) ||
-          isReusableWebRemoteControlSession(nextStatus) ||
-          nextStatus.status === "auth-required" ||
-          nextStatus.status === "idle" ||
-          nextStatus.status === "error";
-        if (!shouldApplyStatus) {
-          return;
-        }
-
-        setStatus((currentStatus) =>
-          isSameWebRemoteControlStatus(currentStatus, nextStatus) ? currentStatus : nextStatus,
-        );
+        applyStatus(await platform.getWebRemoteControlStatus());
       } catch {
         // Bugfix: Web 远程控制的状态变化发生在 main / relay 侧，
         // 如果弹层只在打开时同步一次，状态会长期停在“等待连接”。
@@ -245,13 +248,20 @@ export const WebRemoteControlDialog = memo(function WebRemoteControlDialogCompon
       }
     };
 
-    const intervalId = window.setInterval(() => {
-      void pollWebRemoteControlStatus();
-    }, 1000);
+    // W3: 平台的状态变化推送是主来源（其他两个消费面同一口径）；
+    // 1s 轮询只作无推送平台的兜底，不再无条件并行。
+    const disposeStatusChanged = platform.onWebRemoteControlStatusChanged?.(applyStatus);
+    const intervalId =
+      disposeStatusChanged === undefined
+        ? window.setInterval(() => {
+            void pollWebRemoteControlStatus();
+          }, 1000)
+        : undefined;
 
     return () => {
       cancelled = true;
-      window.clearInterval(intervalId);
+      disposeStatusChanged?.();
+      if (intervalId !== undefined) window.clearInterval(intervalId);
     };
   }, [open, platform, remoteSessionId, workspaceIdentity, workspacePath]);
 
