@@ -1,0 +1,859 @@
+// Muse AI bridge fetch shim (W4, kanbanos-tools-wiring).
+//
+// Translates the OpenAI chat-completions shape the AI SDK layer produces
+// into the Muse session-provider bridge's dispatch protocol
+// (muse_session_provider/provider.py, contract 1.0.0):
+//
+//   - model listing: GET {root}/provider -> `roster` tiers. The bridge
+//     publishes tiers only (ember = default, wonder = escalation-only and
+//     reason-gated, haiku/spark = budget); it publishes NO context windows
+//     or other model properties, so this shim invents none either.
+//   - one model call -> one dispatch: POST {root}/dispatch with
+//     {contract_version: "1.0.0", tool: "session.dispatch", arguments:
+//     {prompt, tier: <modelId>, tool_surface: "kanbanos"}}. The full
+//     conversation is rendered into the dispatch prompt; the remote Muse
+//     session runs with the KanbanOS tool surface and its final summary is
+//     the completion text (the bridge is async store-and-forward — no
+//     synchronous chat-completions endpoint exists for the app pool).
+//   - streaming: poll GET {root}/dispatch/<id>/events and the dispatch
+//     record; terminal COMPLETED -> finish chunk, FAILED/CANCELLED -> a
+//     specific error carrying the bridge's status/summary, never a
+//     fabricated partial answer.
+//   - HITL: an open HITL question (WAITING_HITL / hitl.question event)
+//     surfaces as a MuseBridgeHitlPauseError naming the dispatch — the
+//     shim never answers a HITL question itself. The paused dispatch is
+//     left WAITING_HITL on the bridge; once answered through the bridge's
+//     HITL channel the caller resumes polling that same dispatch via
+//     `resumeDispatchId` instead of retrying (a retry would POST a new
+//     dispatch and start a second agentic session for the same work).
+//   - max output tokens: the bridge dispatch protocol has no such field,
+//     so a configured max_tokens limit is rejected loudly instead of
+//     being silently dropped.
+//   - latency: a dispatch is a whole Muse session (minutes). No HTTP-style
+//     short timeout is imposed on the event poll; an aborted caller signal
+//     maps to the bridge's POST /dispatch/<id>/cancel route (the kanbanos
+//     principal may cancel), attempted best-effort before the abort error.
+//
+// Endpoint resolution (never hard-coded): the caller injects
+// `resolveEndpoint` (model-execution wires the persisted
+// `muse-bridge:endpoint` credential, then KANBANOS_MUSE_BRIDGE_URL);
+// the only other credential-bearing source is a code-supplied trusted
+// `baseUrl` (model-execution passes the provider baseUrl only when it
+// matches the publisher trustedBaseUrl anchor — a user-supplied provider
+// baseUrl is never an arbitrary-host fallback for the bridge token).
+// The SDK request URL is NEVER treated as the bridge root —
+// it is derived from provider baseURL, so trusting it would send the
+// bridge Bearer token to whatever host that generic path named. When
+// neither source is present the shim fails loudly before sending
+// anything. A persisted endpoint usually names the probe URL
+// ({origin}/provider); the bridge root strips a trailing /provider
+// (or /chat/completions) segment.
+// The bridge token is the materialised provider's apiKey; when it is
+// absent the shim fails loudly before sending anything — no dummy token
+// is ever substituted. The token is only sent over https (plain http is
+// allowed solely for loopback endpoints, where no other host can read it).
+
+export const MUSE_BRIDGE_CONTRACT_VERSION = "1.0.0";
+export const MUSE_BRIDGE_TOOL_SURFACE = "kanbanos";
+const DEFAULT_POLL_INTERVAL_MS = 2_000;
+const EVENT_PAGE_LIMIT = 200;
+/** Overall wait bound when the caller does not pin maxWaitMs: a dispatch
+ * is a whole Muse session, but polling must never be unbounded. */
+export const MUSE_BRIDGE_DEFAULT_MAX_WAIT_MS = 30 * 60 * 1_000;
+/** Consecutive non-empty event pages that fail to advance the cursor
+ * before the poll fails loudly instead of rescanning the same page. */
+const MAX_STAGNANT_EVENT_POLLS = 5;
+const DISPATCH_ATTEMPTS = 3;
+
+export class MuseBridgeHitlPauseError extends Error {
+  readonly isMuseBridgeHitlPause = true;
+  readonly dispatchId: string;
+  readonly hitlId?: string;
+  constructor(dispatchId: string, hitlId?: string) {
+    super(
+      `Muse bridge dispatch ${dispatchId} is paused awaiting a HITL answer` +
+        (hitlId !== undefined ? ` (${hitlId})` : "") +
+        `; the muse-bridge shim never answers HITL questions itself — answer it through the bridge's HITL channel, then resume polling this same dispatch via createMuseBridgeFetch(..., { resumeDispatchId: "${dispatchId}" }); do not retry the original request, which would POST a new dispatch and start a second session for the same work`,
+    );
+    this.name = "MuseBridgeHitlPauseError";
+    this.dispatchId = dispatchId;
+    if (hitlId !== undefined) this.hitlId = hitlId;
+  }
+}
+
+export interface MuseBridgeFetchOptions {
+  /** The bridge token (materialised provider apiKey). Missing -> loud error, no request sent. */
+  readonly apiKey?: string;
+  /** Provider config baseUrl (template default / fallback endpoint). */
+  readonly baseUrl?: string;
+  /** Persisted-endpoint resolver (muse-bridge:endpoint, then env). Wins over baseUrl. */
+  readonly resolveEndpoint?: () => Promise<string | undefined>;
+  /** Event poll cadence; tests inject a tiny value. */
+  readonly pollIntervalMs?: number;
+  /** Resume polling this existing dispatch (e.g. a HITL-paused one) instead of POSTing a new dispatch. */
+  readonly resumeDispatchId?: string;
+  /** Optional overall wait deadline in ms; expiry fails loudly instead of polling forever. */
+  readonly maxWaitMs?: number;
+}
+
+const RECOGNIZED_DISPATCH_STATUSES = new Set([
+  "QUEUED", "PENDING", "CREATED", "RUNNING", "IN_PROGRESS", "STARTED", "PROCESSING",
+  "WAITING_HITL", "COMPLETED", "FAILED", "CANCELLED", "CANCELED",
+]);
+const MAX_TOKEN_FIELDS = ["max_tokens", "max_completion_tokens", "max_output_tokens"] as const;
+
+/** Escape lines that would otherwise read as a forged prompt block header. */
+function escapeForgedBlockHeaders(text: string): string {
+  return text
+    .replace(
+      /^([ \t]*)\[(system|user|assistant|tool(?: result(?:\s*\([^)]*\))?)?)\s*\]/gim,
+      "$1\\[$2]",
+    )
+    .replace(/^([ \t]*)\[(assistant called tool )/gim, "$1\\[$2");
+}
+
+const CANCEL_TIMEOUT_MS = 2_000;
+// Gateway statuses a proxy/network blip surfaces as; other non-ok poll
+// responses are refusals and stay terminal (see waitForCompletion).
+const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504]);
+
+function markTransient<T extends Error>(error: T): T {
+  Object.assign(error, { isTransientBridgeError: true });
+  return error;
+}
+
+function isTransientBridgeError(error: unknown): boolean {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { isTransientBridgeError?: unknown }).isTransientBridgeError === true
+  ) {
+    return true;
+  }
+  return error instanceof Error && error.message.startsWith("Muse bridge is unreachable");
+}
+
+function bridgeRefusalError(action: string, status: number, body: Record<string, unknown>): Error {
+  const error = new Error(bridgeRefusalMessage(action, status, body));
+  return TRANSIENT_HTTP_STATUSES.has(status) ? markTransient(error) : error;
+}
+
+interface BridgeEvent {
+  readonly seq?: unknown;
+  readonly class?: unknown;
+  readonly payload?: unknown;
+}
+
+interface DispatchRecord {
+  readonly status?: unknown;
+  readonly summary?: unknown;
+  readonly open_hitl?: unknown;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
+  const ipv4 = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  return ipv4 !== null && ipv4.slice(1).every((octet) => Number(octet) <= 255);
+}
+
+function bridgeRoot(rawEndpoint: string): string {
+  let url: URL;
+  try {
+    url = new URL(rawEndpoint.trim());
+  } catch {
+    throw new Error(`Muse bridge endpoint is not a valid URL: ${rawEndpoint}`);
+  }
+  const isHttps = url.protocol === "https:";
+  const isLoopbackHttp = url.protocol === "http:" && isLoopbackHostname(url.hostname);
+  if (!isHttps && !isLoopbackHttp) {
+    throw new Error(
+      `Muse bridge endpoint must use https (http is allowed only for loopback), got ${url.protocol}//${url.hostname} — refusing to send the bridge Bearer token in cleartext or to a non-https host`,
+    );
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new Error("Muse bridge endpoint must not embed credentials in its URL; refusing to dispatch");
+  }
+  if (url.hostname.toLowerCase() === "muse-bridge.invalid") {
+    throw new Error(
+      "Muse bridge endpoint is not configured: 'muse-bridge.invalid' is the template placeholder, not a bridge endpoint; set the persisted muse-bridge:endpoint credential or KANBANOS_MUSE_BRIDGE_URL, refusing to dispatch",
+    );
+  }
+  const path = url.pathname.replace(/\/+$/, "").replace(/\/(provider|chat\/completions)$/, "");
+  return `${url.origin}${path}`;
+}
+
+function parseSeq(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { name?: unknown }).name === "AbortError"
+  );
+}
+
+async function readBridgeJson(response: Response): Promise<Record<string, unknown>> {
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    // A non-ok gateway/proxy error page (502/503/504 HTML) is a refusal
+    // with a status, not an unreadable success body: return {} so the
+    // caller surfaces bridgeRefusalMessage/status (transient for gateway
+    // statuses via bridgeRefusalError) instead of a generic malformed error.
+    if (!response.ok) return {};
+    const error = new Error(
+      `Muse bridge returned an unreadable response (HTTP ${response.status})`,
+    );
+    throw TRANSIENT_HTTP_STATUSES.has(response.status) ? markTransient(error) : error;
+  }
+  const record = asRecord(payload);
+  if (record === undefined) {
+    if (!response.ok) return {};
+    throw new Error(`Muse bridge returned a malformed response (HTTP ${response.status})`);
+  }
+  return record;
+}
+
+function bridgeRefusalMessage(action: string, status: number, body: Record<string, unknown>): string {
+  const code = typeof body["error_code"] === "string" ? body["error_code"] : undefined;
+  const detail =
+    typeof body["detail"] === "string"
+      ? body["detail"]
+      : typeof body["message"] === "string"
+        ? body["message"]
+        : undefined;
+  return (
+    `Muse bridge ${action} failed with HTTP ${status}` +
+    (code !== undefined ? ` (${code})` : "") +
+    (detail !== undefined ? `: ${detail}` : "")
+  );
+}
+
+/** Roster tiers from GET /provider, minus wonder (escalation-only, reason-gated). */
+export async function listMuseBridgeModels(
+  fetchFn: typeof fetch,
+  options: { readonly endpoint: string; readonly apiKey: string; readonly signal?: AbortSignal },
+): Promise<readonly string[]> {
+  const root = bridgeRoot(options.endpoint);
+  let response: Response;
+  try {
+    response = await fetchFn(`${root}/provider`, {
+      method: "GET",
+      headers: { accept: "application/json", authorization: `Bearer ${options.apiKey}` },
+      redirect: "error",
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+  } catch (error) {
+    if (options.signal?.aborted === true) throw error;
+    throw new Error(
+      `Muse bridge is unreachable at ${root} (GET /provider): ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const body = await readBridgeJson(response);
+  if (!response.ok) throw bridgeRefusalError("roster lookup", response.status, body);
+  const roster = body["roster"];
+  if (!Array.isArray(roster) || roster.length === 0) {
+    throw new Error(
+      "Muse bridge /provider response is malformed: roster is missing or empty; refusing to guess model ids",
+    );
+  }
+  const tiers: string[] = [];
+  for (const [index, entry] of roster.entries()) {
+    const tier = asRecord(entry)?.["tier"];
+    if (typeof tier !== "string" || tier.trim() === "") {
+      throw new Error(
+        `Muse bridge /provider response is malformed: roster entry ${index} has no non-empty string tier; refusing to guess model ids`,
+      );
+    }
+    // wonder is escalation-only and the bridge refuses unreasoned wonder
+    // dispatches; it is never a selectable model (see the muse template).
+    // Compare trimmed+lowercased so 'Wonder'/' wonder ' cannot bypass.
+    const normalizedTier = tier.trim();
+    if (normalizedTier.toLowerCase() === "wonder") continue;
+    tiers.push(normalizedTier);
+  }
+  return tiers;
+}
+
+function contentToText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const part of content) {
+    const record = asRecord(part);
+    if (record === undefined) continue;
+    if (typeof record["text"] === "string") parts.push(record["text"]);
+    else if (record["type"] === "image_url" || record["type"] === "image") {
+      // Text-only bridge: fail loudly instead of silently dropping media
+      // (callers projecting tool-result images here must not lose them quietly).
+      throw new Error(
+        "Muse bridge dispatch prompt is text-only and cannot carry image content; refusing to silently drop image parts — use a media-capable provider/model for image inputs",
+      );
+    } else if (typeof record["type"] === "string") {
+      parts.push(`[non-text content part omitted: ${record["type"]}]`);
+    }
+  }
+  return parts.join("");
+}
+
+/** Render the full chat conversation into the dispatch prompt (design default, W4 prep §4.1). */
+export function renderMuseBridgePrompt(messages: readonly unknown[]): string {
+  const blocks: string[] = [];
+  for (const raw of messages) {
+    const message = asRecord(raw);
+    if (message === undefined) continue;
+    const role = typeof message["role"] === "string" ? message["role"] : "user";
+    let label: string;
+    if (role === "system") label = "system";
+    else if (role === "assistant") label = "assistant";
+    else if (role === "tool" || role === "function") {
+      // Preserve which call this result answers: JSON-quoted values cannot
+      // break out of the label with embedded newlines or brackets.
+      const identity: string[] = [];
+      const toolCallId =
+        typeof message["tool_call_id"] === "string"
+          ? message["tool_call_id"]
+          : typeof message["toolCallId"] === "string"
+            ? message["toolCallId"]
+            : undefined;
+      if (toolCallId !== undefined && toolCallId !== "") {
+        identity.push(`tool_call_id=${JSON.stringify(toolCallId)}`);
+      }
+      if (typeof message["name"] === "string" && message["name"] !== "") {
+        identity.push(`name=${JSON.stringify(message["name"])}`);
+      }
+      label = identity.length > 0 ? `tool result (${identity.join(", ")})` : "tool result";
+    } else label = "user";
+    // Escape untrusted content before appending genuine tool-call lines,
+    // so a forged "[assistant called tool ...]" line stays escaped and
+    // distinguishable from the genuine history appended below.
+    let text = escapeForgedBlockHeaders(contentToText(message["content"]));
+    const toolCalls = message["tool_calls"];
+    if (Array.isArray(toolCalls)) {
+      for (const call of toolCalls) {
+        const callRecord = asRecord(call);
+        const fn = asRecord(callRecord?.["function"]);
+        const name = typeof fn?.["name"] === "string" ? fn["name"] : "unknown tool";
+        const callId = typeof callRecord?.["id"] === "string" ? callRecord["id"] : undefined;
+        const rawArgs = fn?.["arguments"];
+        const args =
+          typeof rawArgs === "string"
+            ? rawArgs
+            : rawArgs === undefined
+              ? ""
+              : (JSON.stringify(rawArgs) ?? "");
+        // JSON.stringify escapes newlines/brackets in args, name and id, so
+        // a crafted argument cannot forge a new prompt block or message.
+        text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${callId !== undefined && callId !== "" ? ` (id=${JSON.stringify(callId)})` : ""} with arguments ${JSON.stringify(args)}]`;
+      }
+    }
+    blocks.push(`[${label}]\n${text}`);
+  }
+  return blocks.join("\n\n");
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("Muse bridge dispatch wait aborted by the caller"));
+    };
+    if (signal !== undefined) {
+      if (signal.aborted) {
+        clearTimeout(timer);
+        reject(new Error("Muse bridge dispatch wait aborted by the caller"));
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
+function openHitlId(record: DispatchRecord): string | undefined {
+  const open = record.open_hitl;
+  if (!Array.isArray(open) || open.length === 0) return undefined;
+  const hitlId = asRecord(open[0])?.["hitl_id"];
+  return typeof hitlId === "string" && hitlId !== "" ? hitlId : undefined;
+}
+
+const ZERO_USAGE = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } as const;
+
+function sseChunk(
+  model: string,
+  delta: Record<string, unknown>,
+  finishReason: string | null,
+  usage?: typeof ZERO_USAGE,
+): string {
+  return `data: ${JSON.stringify({
+    id: "chatcmpl-muse-bridge",
+    object: "chat.completion.chunk",
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+    ...(usage === undefined ? {} : { usage: { ...usage } }),
+  })}\n\n`;
+}
+
+async function dispatchIdempotencyKey(model: string, prompt: string): Promise<string> {
+  const material = `${model}\n${prompt}`;
+  try {
+    const digest = await globalThis.crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(material),
+    );
+    return `muse-bridge-${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  } catch {
+    let hash = 0x811c9dc5;
+    for (const char of material) {
+      hash ^= char.codePointAt(0) ?? 0;
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return `muse-bridge-${(hash >>> 0).toString(16).padStart(8, "0")}`;
+  }
+}
+
+export function createMuseBridgeFetch(
+  underlying: typeof fetch,
+  options: MuseBridgeFetchOptions,
+): typeof fetch {
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+
+  return async (input, init) => {
+    const apiKey = options.apiKey?.trim() ?? "";
+    if (apiKey === "") {
+      // No dummy token: materialisation writes the real bridge token into
+      // the provider's apiKey; absent means the bridge was never connected.
+      throw new Error(
+        "Muse bridge token is missing: connect the Muse AI bridge first (museBridge/connect persists the token the Muse provider materialises from); refusing to send an unauthenticated dispatch",
+      );
+    }
+    const callerSignal =
+      init?.signal ?? (input instanceof Request ? input.signal : undefined) ?? undefined;
+    // Effective signal for every bridge wait: forwards a caller abort and
+    // is also aborted by a downstream stream cancel (below), so cancelling
+    // the ReadableStream stops polling and cancels the remote dispatch.
+    const streamCancelController = new AbortController();
+    if (callerSignal !== undefined) {
+      if (callerSignal.aborted) {
+        streamCancelController.abort();
+      } else {
+        callerSignal.addEventListener("abort", () => streamCancelController.abort(), {
+          once: true,
+        });
+      }
+    }
+    const signal: AbortSignal = streamCancelController.signal;
+    const resumeDispatchId = options.resumeDispatchId?.trim() ?? "";
+    const isResuming = resumeDispatchId !== "";
+
+    let requestText: string;
+    try {
+      requestText =
+        init?.body !== undefined && init?.body !== null
+          ? typeof init.body === "string"
+            ? init.body
+            : await new Response(init.body as BodyInit).text()
+          : input instanceof Request
+            ? await input.clone().text()
+            : "";
+    } catch {
+      throw new Error("Muse bridge request body could not be read");
+    }
+    let requestBody: Record<string, unknown>;
+    try {
+      requestBody = asRecord(JSON.parse(requestText) as unknown) ?? {};
+    } catch {
+      if (!isResuming) {
+        throw new Error("Muse bridge request body is not valid JSON; refusing to fabricate a prompt");
+      }
+      requestBody = {};
+    }
+    const rawModel = typeof requestBody["model"] === "string" ? requestBody["model"].trim() : "";
+    // On resume nothing from the request body is sent (only the dispatch
+    // id is polled), so prompt/model/max-token validation is skipped and
+    // the response model falls back to the default tier.
+    const model = isResuming
+      ? rawModel !== "" && rawModel.toLowerCase() !== "wonder"
+        ? rawModel
+        : "ember"
+      : rawModel;
+    if (!isResuming) {
+      if (model === "") {
+        throw new Error("Muse bridge request carries no model id; refusing to dispatch");
+      }
+      if (model.toLowerCase() === "wonder") {
+        throw new Error(
+          "Muse bridge tier 'wonder' is escalation-only and requires a dispatch reason; it is not a selectable model and the muse-bridge shim will not dispatch it",
+        );
+      }
+      for (const field of MAX_TOKEN_FIELDS) {
+        if (requestBody[field] !== undefined) {
+          throw new Error(
+            `Muse bridge does not support a max output token limit (${field} is unsupported by the dispatch protocol); refusing to silently drop it — remove the configured limit or use a provider that enforces it`,
+          );
+        }
+      }
+    }
+    const messages = Array.isArray(requestBody["messages"]) ? requestBody["messages"] : [];
+    const prompt = renderMuseBridgePrompt(messages);
+    if (!isResuming && prompt.trim() === "") {
+      throw new Error("Muse bridge request carries an empty conversation; refusing to dispatch");
+    }
+    const streaming = requestBody["stream"] === true;
+
+    const resolvedEndpoint =
+      (await options.resolveEndpoint?.())?.trim() || options.baseUrl?.trim() || "";
+    if (resolvedEndpoint === "") {
+      throw new Error(
+        "Muse bridge endpoint is not configured: set the persisted muse-bridge:endpoint credential or KANBANOS_MUSE_BRIDGE_URL; the SDK request URL and provider baseURL origin are never treated as the bridge root, refusing to dispatch",
+      );
+    }
+    const root = bridgeRoot(resolvedEndpoint);
+    const headers = {
+      accept: "application/json",
+      authorization: `Bearer ${apiKey}`,
+      "content-type": "application/json",
+    };
+    const bridgeFetch = async (
+      path: string,
+      init2: RequestInit,
+    ): Promise<{ response: Response; body: Record<string, unknown> }> => {
+      let response: Response;
+      try {
+        response = await underlying(`${root}${path}`, { ...init2, redirect: "error" });
+      } catch (error) {
+        if (signal?.aborted === true) throw error;
+        throw markTransient(
+          new Error(
+            `Muse bridge is unreachable at ${root} (${path}): ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
+      }
+      return { response, body: await readBridgeJson(response) };
+    };
+
+    let dispatchId = resumeDispatchId;
+    if (dispatchId === "") {
+      // Model listing: the roster is the bridge's own truth for tier ids.
+      const models = await listMuseBridgeModels(underlying, {
+        endpoint: root,
+        apiKey,
+        ...(signal === undefined ? {} : { signal }),
+      });
+      if (!models.includes(model)) {
+        throw new Error(
+          `Muse bridge roster has no selectable tier '${model}' (available: ${models.join(", ") || "none"}); refusing to dispatch an unknown tier`,
+        );
+      }
+      // Idempotent creation: a deterministic key from tier+prompt lets a
+      // retry of this same logical call (internal, below, or by the
+      // caller) be recognised by a bridge honouring the key, instead of
+      // POSTing a second dispatch that starts a duplicate Muse session
+      // when the first response was lost after acceptance.
+      const idempotencyKey = await dispatchIdempotencyKey(model, prompt);
+      let created: Awaited<ReturnType<typeof bridgeFetch>> | undefined;
+      let dispatchError: unknown;
+      for (let attempt = 1; attempt <= DISPATCH_ATTEMPTS && created === undefined; attempt += 1) {
+        try {
+          created = await bridgeFetch("/dispatch", {
+            method: "POST",
+            headers: { ...headers, "idempotency-key": idempotencyKey },
+            body: JSON.stringify({
+              contract_version: MUSE_BRIDGE_CONTRACT_VERSION,
+              tool: "session.dispatch",
+              arguments: { prompt, tier: model, tool_surface: MUSE_BRIDGE_TOOL_SURFACE },
+            }),
+            ...(signal === undefined ? {} : { signal }),
+          });
+        } catch (error) {
+          dispatchError = error;
+          if (signal?.aborted === true || !isTransientBridgeError(error)) throw error;
+          if (attempt < DISPATCH_ATTEMPTS) {
+            await sleep(pollIntervalMs * attempt, signal).catch(() => {
+              throw dispatchError;
+            });
+          }
+        }
+      }
+      if (created === undefined) {
+        throw new Error(
+          `Muse bridge dispatch outcome is unknown after ${DISPATCH_ATTEMPTS} attempts (idempotency-key ${idempotencyKey}): ${dispatchError instanceof Error ? dispatchError.message : String(dispatchError)}; the bridge may have accepted the dispatch — do not retry blindly, which would start a duplicate Muse session for the same work`,
+        );
+      }
+      if (!created.response.ok) {
+        throw bridgeRefusalError("dispatch", created.response.status, created.body);
+      }
+      dispatchId = typeof created.body["dispatch_id"] === "string" ? created.body["dispatch_id"] : "";
+      if (dispatchId === "") {
+        throw new Error("Muse bridge dispatch response carries no dispatch_id");
+      }
+    }
+
+    // Best effort and bounded: resolves true only when the bridge confirms
+    // the cancel (ok response) within CANCEL_TIMEOUT_MS, so a hung or
+    // refused cancel neither blocks the caller's abort nor is reported as
+    // a successful cancel. The race bounds the wait even if the transport
+    // ignores the abort signal.
+    const cancelDispatch = async (): Promise<boolean> => {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error(`Muse bridge cancel timed out after ${CANCEL_TIMEOUT_MS}ms`));
+        }, CANCEL_TIMEOUT_MS);
+      });
+      try {
+        const response = await Promise.race([
+          underlying(`${root}/dispatch/${encodeURIComponent(dispatchId)}/cancel`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ reason: "cancelled by the KanbanOS caller" }),
+            redirect: "error",
+            signal: controller.signal,
+          }),
+          timeout,
+        ]);
+        return response.ok;
+      } catch {
+        return false;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+
+    const waitForCompletion = async (): Promise<string> => {
+      let after = 0;
+      // On resume the event log replays from seq 0: the first page only
+      // primes the cursor, so a historical hitl.question cannot re-pause.
+      let eventsPrimed = !isResuming;
+      const cancelledError = (cancelConfirmed: boolean) =>
+        new Error(
+          `Muse bridge dispatch ${dispatchId} cancelled by the caller (${cancelConfirmed ? "bridge cancel route called" : "bridge cancel route did not confirm cancellation; remote dispatch may still be running"})`,
+        );
+      const maxWaitMs = options.maxWaitMs ?? MUSE_BRIDGE_DEFAULT_MAX_WAIT_MS;
+      const deadlineAt = Date.now() + maxWaitMs;
+      let transientFailures = 0;
+      let stagnantEventPolls = 0;
+      for (;;) {
+        if (signal?.aborted === true) {
+          throw cancelledError(await cancelDispatch());
+        }
+        if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+          // Same best-effort cancel as the abort paths: leaving the remote
+          // session running would orphan it and a caller retry would start
+          // a second session for the same work.
+          await cancelDispatch();
+          throw new Error(
+            `Muse bridge dispatch ${dispatchId} did not reach a terminal status within ${maxWaitMs}ms; refusing to poll indefinitely`,
+          );
+        }
+        try {
+          const eventsPage = await bridgeFetch(
+            `/dispatch/${encodeURIComponent(dispatchId)}/events?after=${after}&limit=${EVENT_PAGE_LIMIT}`,
+            { method: "GET", headers, ...(signal === undefined ? {} : { signal }) },
+          );
+          if (!eventsPage.response.ok) {
+            throw bridgeRefusalError("event read", eventsPage.response.status, eventsPage.body);
+          }
+          const events = Array.isArray(eventsPage.body["events"])
+            ? (eventsPage.body["events"] as BridgeEvent[])
+            : [];
+          let advancedTo = after;
+          let hasUsableSeq = false;
+          for (const event of events) {
+            const seq = parseSeq(event.seq);
+            if (seq !== undefined) {
+              hasUsableSeq = true;
+              if (seq > advancedTo) advancedTo = seq;
+            }
+          }
+          // last_seq is deliberately NOT trusted here: a stale/zero
+          // last_seq on an empty page (or one whose events sit at/below
+          // the requested cursor) must neither mark the page usable nor
+          // hold the cursor at 0 while the same events are rescanned.
+          // The cursor derives from the events themselves, below.
+          // Advance by count only for pages with no usable seq/last_seq;
+          // a sequenced page at/below the cursor must not jump past unseen
+          // seqs (e.g. a later hitl.question). Unsequenced pages must still
+          // move the cursor, or the same page is refetched every poll.
+          const cursorBefore = after;
+          after =
+            advancedTo > after
+              ? advancedTo
+              : !hasUsableSeq && events.length > 0
+                ? after + events.length
+                : after;
+          // Capture, do not throw yet: the dispatch record fetched below
+          // is authoritative — a COMPLETED record must win over a
+          // replayed historical hitl.question event.
+          let pendingHitl: { readonly hitlId?: string } | undefined;
+          if (eventsPrimed) {
+            for (const event of events) {
+              if (event.class === "hitl.question") {
+                const hitlId = asRecord(event.payload)?.["hitl_id"];
+                pendingHitl = typeof hitlId === "string" ? { hitlId } : {};
+                break;
+              }
+            }
+          } else {
+            eventsPrimed = true;
+          }
+          const recordPage = await bridgeFetch(`/dispatch/${encodeURIComponent(dispatchId)}`, {
+            method: "GET",
+            headers,
+            ...(signal === undefined ? {} : { signal }),
+          });
+          if (!recordPage.response.ok) {
+            throw bridgeRefusalError("dispatch read", recordPage.response.status, recordPage.body);
+          }
+          const record: DispatchRecord = recordPage.body;
+          const status = typeof record.status === "string" ? record.status : "";
+          if (!RECOGNIZED_DISPATCH_STATUSES.has(status)) {
+            throw new Error(
+              `Muse bridge dispatch ${dispatchId} returned a malformed record: missing or unrecognized status ${JSON.stringify(record.status) ?? "missing"}; refusing to poll a malformed bridge response indefinitely`,
+            );
+          }
+          if (status === "WAITING_HITL") {
+            throw new MuseBridgeHitlPauseError(dispatchId, openHitlId(record));
+          }
+          if (status === "COMPLETED") {
+            return typeof record.summary === "string" ? record.summary : "";
+          }
+          if (status === "FAILED" || status === "CANCELLED" || status === "CANCELED") {
+            const summary = typeof record.summary === "string" ? record.summary : "";
+            throw new Error(
+              `Muse bridge dispatch ${dispatchId} ${status}${summary !== "" ? `: ${summary}` : ""}`,
+            );
+          }
+          // Non-terminal record only: a hitl.question event pauses here;
+          // terminal/WAITING records above already decided the outcome.
+          if (pendingHitl !== undefined) {
+            throw new MuseBridgeHitlPauseError(dispatchId, pendingHitl.hitlId);
+          }
+          transientFailures = 0;
+          if (events.length > 0 && after === cursorBefore) {
+            stagnantEventPolls += 1;
+            if (stagnantEventPolls > MAX_STAGNANT_EVENT_POLLS) {
+              throw new Error(
+                `Muse bridge dispatch ${dispatchId} event cursor did not advance past ${after} after ${stagnantEventPolls} non-empty event pages; refusing to poll the same page indefinitely`,
+              );
+            }
+          } else if (after !== cursorBefore) {
+            stagnantEventPolls = 0;
+          }
+          await sleep(pollIntervalMs, signal);
+        } catch (error) {
+          if (error instanceof MuseBridgeHitlPauseError) throw error;
+          // Abort during an events/record bridgeFetch (or the poll sleep)
+          // must still cancel the remote dispatch — the fetch rejecting
+          // with AbortError does not stop the bridge-side session.
+          if (signal?.aborted === true || isAbortError(error)) {
+            throw cancelledError(await cancelDispatch());
+          }
+          // Transient poll failures (unreachable/gateway blip on the
+          // idempotent GETs) are retried with backoff until abort/deadline:
+          // the dispatch may still complete bridge-side, and failing here
+          // would make the caller's retry POST a duplicate dispatch.
+          // Malformed and refused (non-gateway) responses stay terminal.
+          if (isTransientBridgeError(error)) {
+            transientFailures += 1;
+            if (deadlineAt !== undefined && Date.now() >= deadlineAt) continue;
+            const backoffMs = pollIntervalMs * 2 ** Math.min(transientFailures - 1, 10);
+            const waitMs =
+              deadlineAt !== undefined
+                ? Math.min(backoffMs, Math.max(0, deadlineAt - Date.now()))
+                : backoffMs;
+            try {
+              await sleep(waitMs, signal);
+            } catch {
+              throw cancelledError(await cancelDispatch());
+            }
+            continue;
+          }
+          throw error;
+        }
+      }
+    };
+
+    if (!streaming) {
+      const summary = await waitForCompletion();
+      return Response.json({
+        id: `chatcmpl-${dispatchId}`,
+        object: "chat.completion",
+        created: Math.floor(Date.now() / 1000),
+        model,
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: summary },
+            finish_reason: "stop",
+          },
+        ],
+        // The bridge publishes no token accounting; emit explicit zeros so
+        // OpenAI-compatible consumers reading usage never see undefined/NaN.
+        usage: { ...ZERO_USAGE },
+      });
+    }
+
+    const encoder = new TextEncoder();
+    // On resume, await completion BEFORE returning the streaming Response
+    // so a HITL pause/failure surfaces as a rejected fetch carrying
+    // MuseBridgeHitlPauseError (dispatchId/hitlId) exactly like the
+    // non-streaming path, instead of a mid-stream controller.error that
+    // streamText callers surface as a generic fetch failure losing the ids.
+    const resumedSummary = isResuming ? await waitForCompletion() : undefined;
+    let streamCancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        try {
+          controller.enqueue(encoder.encode(sseChunk(model, { role: "assistant", content: "" }, null)));
+          const summary = resumedSummary ?? (await waitForCompletion());
+          if (streamCancelled) return;
+          if (summary !== "") {
+            controller.enqueue(encoder.encode(sseChunk(model, { content: summary }, null)));
+          }
+          controller.enqueue(encoder.encode(sseChunk(model, {}, "stop", ZERO_USAGE)));
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.close();
+        } catch (error) {
+          if (!streamCancelled) {
+            try {
+              controller.error(error);
+            } catch {
+              // Stream already closed/cancelled; nothing left to signal.
+            }
+          }
+        }
+      },
+      cancel() {
+        streamCancelled = true;
+        streamCancelController.abort();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  };
+}

@@ -6,6 +6,10 @@ export const providerApiTypeDataSchema = z.enum([
   "openai-chat-completions",
   "openai-responses",
   "gitlab-duo-agent",
+  // W4 (kanbanos-tools-wiring): Muse AI bridge — a non-wire, agentic dispatch
+  // protocol like gitlab-duo-agent; the fetch shim in muse-bridge-fetch.ts
+  // translates chat completions into bridge dispatches (specs/muse-bridge.md).
+  "muse-bridge",
   "openai-codex-responses",
   // 2026-12-01 新增 Google 原生协议，见 apps/kanbanos-cli/docs/design/v2/model/google-gemini-protocols.md
   "google-interactions",

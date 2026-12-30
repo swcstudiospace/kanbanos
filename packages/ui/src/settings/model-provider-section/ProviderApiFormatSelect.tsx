@@ -34,6 +34,7 @@ const PROVIDER_CONNECTION_API_FORMAT_PATHS: Record<ProviderApiType, string> = {
   "google-vertex": "/publishers/google/models/{model}:streamGenerateContent",
   "kiro-api": "/generateAssistantResponse",
   "bedrock-converse-stream": "/model/{modelId}/converse-stream",
+  "muse-bridge": "/dispatch",
 };
 
 const PROVIDER_CONNECTION_API_FORMAT_TITLE_IDS: Record<ProviderApiType, string> = {
@@ -49,6 +50,7 @@ const PROVIDER_CONNECTION_API_FORMAT_TITLE_IDS: Record<ProviderApiType, string> 
   "google-vertex": "settings.modelProvider.apiFormat.title.googleVertex",
   "kiro-api": "settings.modelProvider.apiFormat.title.kiroApi",
   "bedrock-converse-stream": "settings.modelProvider.apiFormat.title.bedrockConverseStream",
+  "muse-bridge": "settings.modelProvider.apiFormat.title.museBridge",
 };
 
 export function resolveProviderConnectionApiFormatOptions(): ProviderApiType[] {

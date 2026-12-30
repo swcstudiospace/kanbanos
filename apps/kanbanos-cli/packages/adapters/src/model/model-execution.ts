@@ -44,6 +44,8 @@ import {
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
 import { createAzureOpenAIResponsesFetch } from "./azure-openai-fetch.js";
 import { createBedrockConverseFetch } from "./bedrock-converse-fetch.js";
+import { createMuseBridgeFetch, MUSE_BRIDGE_DEFAULT_MAX_WAIT_MS } from "./muse-bridge-fetch.js";
+import { createSharedKanbanOSCredentialStore } from "../auth/shared-credentials.js";
 import { createGoogleVertexFetch, createKiroFetch, resolveVertexEndpointHost } from "./vertex-kiro-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
@@ -227,6 +229,14 @@ const pinAwareFetch: ProviderFetch = async (input, init) =>
     ? (await loadUndici()).fetch(input as string, init)
     : globalThis.fetch(input, init);
 
+function isMuseBridgePlaceholderBaseUrl(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl.trim()).hostname.toLowerCase() === "muse-bridge.invalid";
+  } catch {
+    return false;
+  }
+}
+
 export class AiSdkModelExecution {
   private readonly env: EnvRecord;
   private readonly defaultHeaders: Record<string, string>;
@@ -262,6 +272,7 @@ export class AiSdkModelExecution {
     readonly modelId: string;
     readonly providerConfig: RegistryProviderConfig;
     readonly providerTrustedBaseUrl?: string;
+    readonly museBridgeResumeDispatchId?: string;
     readonly supportsJsonSchemaOutput: boolean;
     readonly optionSpecs: {
       readonly reasoningLevel: { readonly map: string };
@@ -283,6 +294,7 @@ export class AiSdkModelExecution {
     readonly modelId: string;
     readonly providerConfig: RegistryProviderConfig;
     readonly providerTrustedBaseUrl?: string;
+    readonly museBridgeResumeDispatchId?: string;
     readonly supportsJsonSchemaOutput: boolean;
   }): AiSdkModelSnapshot {
     const configuredProvider = toAiSdkProviderConfig(input.providerId, input.providerConfig);
@@ -306,6 +318,9 @@ export class AiSdkModelExecution {
       providerId: input.providerId as ModelProviderId,
       modelId: input.modelId as ModelId,
       supportsJsonSchemaOutput: input.supportsJsonSchemaOutput,
+      ...(input.museBridgeResumeDispatchId?.trim()
+        ? { museBridgeResumeDispatchId: input.museBridgeResumeDispatchId.trim() }
+        : {}),
     };
   }
 
@@ -329,6 +344,7 @@ export class AiSdkModelExecution {
       streamTiming,
       snapshot.supportsJsonSchemaOutput,
       snapshot.providerConfig.access?.type === "zhipu-account" ? requestAuth?.apiKeyId : undefined,
+      snapshot.museBridgeResumeDispatchId,
     );
     return {
       baseURL: providerConfig.baseURL,
@@ -353,6 +369,7 @@ export class AiSdkModelExecution {
     streamTiming: NonNullable<AiSdkResolvedModel["streamTiming"]>,
     supportsJsonSchemaOutput: boolean,
     apiKeyId?: string,
+    museBridgeResumeDispatchId?: string,
   ): LanguageModelFactory {
     const apiKey = this.resolveApiKey(providerConfig);
     // F-2: the Duo rewrite exemption is bound to the actual Duo wrapper
@@ -985,7 +1002,9 @@ export class AiSdkModelExecution {
                 ? "kiro"
                 : providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream"
                   ? "bedrock"
-                  : undefined),
+                  : providerConfig.providerOptions?.apiFormat === "muse-bridge"
+                    ? "muse-bridge"
+                    : undefined),
           // Kiro 无 AI SDK 客户端：chat completions 请求由 fetch 层翻译为 GenerateAssistantResponse 并把
           // event-stream 文本译回 chat.completion（见 vertex-kiro-fetch）；缺 key 时 shim 明确报错，dummy 只过 SDK 门。
           // Bedrock 同理无 AI SDK 客户端：chat completions 由 fetch 层翻译为 ConverseStream 并 SigV4 签名
@@ -1022,6 +1041,40 @@ export class AiSdkModelExecution {
                       stsFetch: requestTransport,
                     }),
                   )
+                : providerConfig.providerOptions?.apiFormat === "muse-bridge"
+                  ? // Muse 桥接无 chat-completions 端点：全部桥流量（roster /
+                    // dispatch / events）都是非模型形状的旁路请求，同 Bedrock STS
+                    // 的口径走 requestTransport，不经模型请求链路与出口钉住；
+                    // 目的地由 shim 按凭据库落盘端点解析（见 muse-bridge-fetch）。
+                    withOptionMaps(
+                      createMuseBridgeFetch(requestTransport, {
+                        apiKey,
+                        // Token 安全：用户可控的 provider baseUrl 不是凭据端点。
+                        // 仅当它与发布内容 trustedBaseUrl 同源（信任锚）时才作回落，
+                        // 否则 shim 走落盘/环境解析并在皆无时大声失败——任意 https
+                        // 主机不能凭配置成为 Bearer token 的接收方。
+                        ...(providerConfig.baseURL &&
+                        providerConfig.trustedBaseUrl &&
+                        (() => {
+                          try {
+                            return (
+                              new URL(providerConfig.baseURL).origin ===
+                                new URL(providerConfig.trustedBaseUrl).origin &&
+                              !isMuseBridgePlaceholderBaseUrl(providerConfig.baseURL)
+                            );
+                          } catch {
+                            return false;
+                          }
+                        })()
+                          ? { baseUrl: providerConfig.baseURL }
+                          : {}),
+                        maxWaitMs: MUSE_BRIDGE_DEFAULT_MAX_WAIT_MS,
+                        resolveEndpoint: () => this.resolveMuseBridgeEndpoint(),
+                        ...(museBridgeResumeDispatchId
+                          ? { resumeDispatchId: museBridgeResumeDispatchId }
+                          : {}),
+                      }),
+                    )
                 : withDuoProxyAuth(
                     createGenericKindFetch(optionFetch, providerConfig, {
                       label: "OpenAI-compatible",
@@ -1078,6 +1131,29 @@ export class AiSdkModelExecution {
     return providerConfig.apiKey;
   }
 
+  /**
+   * Muse bridge 端点解析（specs/muse-bridge.md 的解析顺序）：共享凭据库里
+   * museBridge/connect 落盘的 muse-bridge:endpoint 优先，其次本机环境变量
+   * KANBANOS_MUSE_BRIDGE_URL；都没有时返回 undefined，shim 再回落到显式配置的
+   * Provider baseUrl（模板占位不算），仍没有时大声失败。端点绝不硬编码；凭据库
+   * 读取失败不阻断模型装配。
+   */
+  private async resolveMuseBridgeEndpoint(): Promise<string | undefined> {
+    try {
+      const store = createSharedKanbanOSCredentialStore({ env: { ...this.env } });
+      const stored = await store.loadMany(["muse-bridge:endpoint"]);
+      const persisted = stored["muse-bridge:endpoint"]?.trim();
+      if (persisted) return persisted;
+    } catch (error) {
+      // 凭据库不可读必须大声失败：静默回落到可能过期的 env/baseUrl 会把
+      // 对话与 Bearer token 发往错误主机（端点替换即 token 外泄）。
+      throw new Error(
+        `Muse bridge credential store is unreadable; refusing to fall back to KANBANOS_MUSE_BRIDGE_URL or a provider baseUrl: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return this.env["KANBANOS_MUSE_BRIDGE_URL"]?.trim() || undefined;
+  }
+
   private resolveProviderTransport(providerId: string, directOrigin?: string): ProviderFetch {
     const cacheKey = `${providerId}\n${directOrigin ?? ""}`;
     const current = this.providerTransports.get(cacheKey);
@@ -1101,6 +1177,7 @@ export class AiSdkModelExecution {
 
 interface AiSdkModelSnapshot {
   readonly supportsJsonSchemaOutput: boolean;
+  readonly museBridgeResumeDispatchId?: string;
   readonly providerConfig: AiSdkProviderConfig;
   readonly providerId: ModelProviderId;
   readonly modelId: ModelId;
@@ -2141,6 +2218,17 @@ function toAiSdkProviderConfig(
       // Bedrock 无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层翻译为
       // ConverseStream 并 SigV4 签名、eventstream 译回 chat.completion（见 bedrock-converse-fetch）。
       return { kind: "openai-compatible", name: providerId, ...common, baseURL: requiredBaseUrl() };
+    case "muse-bridge":
+      // Muse 桥接无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层翻译为
+      // 桥的 dispatch 协议（POST /dispatch + 事件轮询），见 muse-bridge-fetch。
+      // 端点绝不内置：模板只带 .invalid 占位 baseUrl（仅供 SDK 拼请求 URL，
+      // shim 永不据此发请求），真实端点必须来自落盘凭据/环境变量，未配时 shim 大声失败。
+      return {
+        kind: "openai-compatible",
+        name: providerId,
+        ...common,
+        baseURL: common.baseURL ?? "https://muse-bridge.invalid",
+      };
     case "openai-chat-completions":
       return { kind: "openai-compatible", name: providerId, ...common, baseURL: common.baseURL ?? "https://api.openai.com/v1" };
     case GOOGLE_INTERACTIONS_API_FORMAT:

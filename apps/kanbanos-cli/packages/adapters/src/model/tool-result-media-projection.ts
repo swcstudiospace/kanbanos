@@ -22,6 +22,9 @@ interface ToolResultMediaProjectionOptions {
 
 const CHAT_STYLE_TOOL_RESULT_PROVIDER_KINDS = new Set(["openai-compatible", "gateway"]);
 // 这三种协议在 SDK 侧走 chat completions 形状（见 model-execution 的 openai-compatible 装配）。
+// muse-bridge 不在此列：桥 prompt 是纯文本，投影出的 media user parts
+// 只会在 shim 里被拒/丢弃。保持结构化结果原样，让 shim 对 image 内容
+// 大声失败，而不是静默丢失工具结果媒体。
 const CHAT_STYLE_TOOL_RESULT_API_FORMATS = new Set([
   "openai-chat-completions",
   "ollama-chat",

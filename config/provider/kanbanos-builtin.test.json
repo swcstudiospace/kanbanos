@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 77,
+  "revision": 78,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -1163,6 +1163,23 @@
               "type": "builtin",
               "key": "opencode"
             }
+          }
+        },
+        {
+          "templateId": "muse",
+          "templateNameMap": {
+            "zh-CN": "Muse AI",
+            "en-US": "Muse AI"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "muse-bridge",
+              "baseUrl": "https://muse-bridge.invalid"
+            },
+            "builtinModelIds": ["ember", "haiku", "spark"]
           }
         },
         {
@@ -9516,6 +9533,17 @@
               }
             }
           }
+        },
+        {
+          "modelMatch": ".*",
+          "apiTypeMatch": "muse-bridge",
+          "config": {
+            "optionSpecs": {
+              "maxOutputTokens": {
+                "map": "{}"
+              }
+            }
+          }
         }
       ],
       "providerSiteRules": [
@@ -15247,6 +15275,27 @@
                 "map": "{\"max_tokens\": maxOutputTokens}"
               }
             }
+          }
+        },
+        {
+          "templateId": "muse",
+          "modelId": "ember",
+          "config": {
+            "enabled": true
+          }
+        },
+        {
+          "templateId": "muse",
+          "modelId": "haiku",
+          "config": {
+            "enabled": true
+          }
+        },
+        {
+          "templateId": "muse",
+          "modelId": "spark",
+          "config": {
+            "enabled": true
           }
         },
         {
