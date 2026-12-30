@@ -27,6 +27,7 @@ const CHAT_STYLE_TOOL_RESULT_API_FORMATS = new Set([
   "ollama-chat",
   "kiro-api",
   "bedrock-converse-stream",
+  "muse-bridge",
 ]);
 const TOOL_RESULT_MEDIA_INTRO_PREFIX = "Tool result media from";
 

@@ -44,6 +44,8 @@ import {
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
 import { createAzureOpenAIResponsesFetch } from "./azure-openai-fetch.js";
 import { createBedrockConverseFetch } from "./bedrock-converse-fetch.js";
+import { createMuseBridgeFetch } from "./muse-bridge-fetch.js";
+import { createSharedKanbanOSCredentialStore } from "../auth/shared-credentials.js";
 import { createGoogleVertexFetch, createKiroFetch, resolveVertexEndpointHost } from "./vertex-kiro-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
@@ -985,7 +987,9 @@ export class AiSdkModelExecution {
                 ? "kiro"
                 : providerConfig.providerOptions?.apiFormat === "bedrock-converse-stream"
                   ? "bedrock"
-                  : undefined),
+                  : providerConfig.providerOptions?.apiFormat === "muse-bridge"
+                    ? "muse-bridge"
+                    : undefined),
           // Kiro 无 AI SDK 客户端：chat completions 请求由 fetch 层翻译为 GenerateAssistantResponse 并把
           // event-stream 文本译回 chat.completion（见 vertex-kiro-fetch）；缺 key 时 shim 明确报错，dummy 只过 SDK 门。
           // Bedrock 同理无 AI SDK 客户端：chat completions 由 fetch 层翻译为 ConverseStream 并 SigV4 签名
@@ -1022,6 +1026,18 @@ export class AiSdkModelExecution {
                       stsFetch: requestTransport,
                     }),
                   )
+                : providerConfig.providerOptions?.apiFormat === "muse-bridge"
+                  ? // Muse 桥接无 chat-completions 端点：全部桥流量（roster /
+                    // dispatch / events）都是非模型形状的旁路请求，同 Bedrock STS
+                    // 的口径走 requestTransport，不经模型请求链路与出口钉住；
+                    // 目的地由 shim 按凭据库落盘端点解析（见 muse-bridge-fetch）。
+                    withOptionMaps(
+                      createMuseBridgeFetch(requestTransport, {
+                        apiKey,
+                        baseUrl: providerConfig.baseURL,
+                        resolveEndpoint: () => this.resolveMuseBridgeEndpoint(),
+                      }),
+                    )
                 : withDuoProxyAuth(
                     createGenericKindFetch(optionFetch, providerConfig, {
                       label: "OpenAI-compatible",
@@ -1076,6 +1092,24 @@ export class AiSdkModelExecution {
 
   private resolveApiKey(providerConfig: AiSdkProviderConfig): string | undefined {
     return providerConfig.apiKey;
+  }
+
+  /**
+   * Muse bridge 端点解析（specs/muse-bridge.md 的解析顺序）：共享凭据库里
+   * museBridge/connect 落盘的 muse-bridge:endpoint 优先，其次本机环境变量
+   * KANBANOS_MUSE_BRIDGE_URL；都没有时返回 undefined，shim 回落到 Provider
+   * 配置的 baseUrl。端点绝不硬编码；凭据库读取失败不阻断模型装配。
+   */
+  private async resolveMuseBridgeEndpoint(): Promise<string | undefined> {
+    try {
+      const store = createSharedKanbanOSCredentialStore({ env: { ...this.env } });
+      const stored = await store.loadMany(["muse-bridge:endpoint"]);
+      const persisted = stored["muse-bridge:endpoint"]?.trim();
+      if (persisted) return persisted;
+    } catch {
+      // 凭据库不可读时按未配对处理，继续走 env / baseUrl 回落。
+    }
+    return this.env["KANBANOS_MUSE_BRIDGE_URL"]?.trim() || undefined;
   }
 
   private resolveProviderTransport(providerId: string, directOrigin?: string): ProviderFetch {
@@ -2140,6 +2174,10 @@ function toAiSdkProviderConfig(
     case "bedrock-converse-stream":
       // Bedrock 无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层翻译为
       // ConverseStream 并 SigV4 签名、eventstream 译回 chat.completion（见 bedrock-converse-fetch）。
+      return { kind: "openai-compatible", name: providerId, ...common, baseURL: requiredBaseUrl() };
+    case "muse-bridge":
+      // Muse 桥接无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层翻译为
+      // 桥的 dispatch 协议（POST /dispatch + 事件轮询），见 muse-bridge-fetch。
       return { kind: "openai-compatible", name: providerId, ...common, baseURL: requiredBaseUrl() };
     case "openai-chat-completions":
       return { kind: "openai-compatible", name: providerId, ...common, baseURL: common.baseURL ?? "https://api.openai.com/v1" };

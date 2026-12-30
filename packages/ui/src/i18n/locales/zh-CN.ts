@@ -4793,6 +4793,7 @@ const zhCN: Record<string, string> = {
   "settings.modelProvider.apiFormat.title.googleVertex": "Google Vertex AI",
   "settings.modelProvider.apiFormat.title.kiroApi": "Kiro API",
   "settings.modelProvider.apiFormat.title.bedrockConverseStream": "Bedrock Converse stream",
+  "settings.modelProvider.apiFormat.title.museBridge": "Muse bridge dispatch",
   "settings.modelProvider.apiFormat.title.anthropicMessages": "Anthropic Messages",
   "settings.modelProvider.anthropicEndpoint": "Anthropic 接口地址",
   "settings.modelProvider.anthropicEndpointPlaceholder":

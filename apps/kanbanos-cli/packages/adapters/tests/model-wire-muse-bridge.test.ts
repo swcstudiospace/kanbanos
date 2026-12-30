@@ -1,0 +1,337 @@
+import { describe, expect, it, vi } from "vitest";
+import { generateText, streamText } from "ai";
+import {
+  createMuseBridgeFetch,
+  listMuseBridgeModels,
+  MuseBridgeHitlPauseError,
+} from "../src/model/muse-bridge-fetch.js";
+import { AiSdkModelExecution } from "../src/model/model-execution.js";
+import type { ModelRequestSecurityState } from "../src/model/request-security.js";
+
+// Fake Muse session-provider bridge (contract 1.0.0): roster, dispatch,
+// events, dispatch record and cancel — the exact routes the shim speaks.
+// The record status script is per-test: each GET /dispatch/<id> pops the
+// next scripted status until the last one, which repeats.
+interface RecordedRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly body: Record<string, unknown> | undefined;
+  readonly authorization: string | null;
+}
+
+interface FakeBridgeScript {
+  readonly statuses: readonly string[];
+  readonly summary?: string;
+  readonly events?: readonly { seq: number; class: string; payload: Record<string, unknown> }[];
+  readonly openHitl?: readonly { hitl_id: string; question: string }[];
+}
+
+function createFakeBridge(script: FakeBridgeScript): {
+  fetchFn: typeof fetch;
+  requests: RecordedRequest[];
+} {
+  const requests: RecordedRequest[] = [];
+  let statusIndex = 0;
+  const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+    const rawUrl = input instanceof Request ? input.url : input.toString();
+    const url = new URL(rawUrl);
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined),
+    );
+    const bodyText =
+      typeof init?.body === "string"
+        ? init.body
+        : input instanceof Request
+          ? await input.clone().text()
+          : "";
+    const body = bodyText !== "" ? (JSON.parse(bodyText) as Record<string, unknown>) : undefined;
+    requests.push({
+      method,
+      path: `${url.pathname}${url.search}`,
+      body,
+      authorization: headers.get("authorization"),
+    });
+    if (headers.get("authorization") !== "Bearer bridge-token") {
+      return Response.json(
+        { outcome: "refused", error_code: "GATE_REFUSAL", detail: "missing or unknown bridge token" },
+        { status: 401 },
+      );
+    }
+    if (method === "GET" && url.pathname === "/provider") {
+      return Response.json({
+        provider_id: "muse-session-provider",
+        kind: "session",
+        contract_version: "1.0.0",
+        roster: [
+          { tier: "ember", role: "default" },
+          { tier: "wonder", role: "escalation-only", requires_reason: true },
+          { tier: "haiku", role: "budget" },
+          { tier: "spark", role: "budget" },
+        ],
+      });
+    }
+    if (method === "POST" && url.pathname === "/dispatch") {
+      return Response.json(
+        { outcome: "ok", dispatch_id: "dsp-fake123", status: "QUEUED", stage: "queued" },
+        { status: 202 },
+      );
+    }
+    if (method === "GET" && url.pathname === "/dispatch/dsp-fake123/events") {
+      const after = Number(url.searchParams.get("after") ?? "0");
+      const events = (script.events ?? []).filter((event) => event.seq > after);
+      return Response.json({
+        dispatch_id: "dsp-fake123",
+        events,
+        last_seq: events.at(-1)?.seq ?? after,
+      });
+    }
+    if (method === "GET" && url.pathname === "/dispatch/dsp-fake123") {
+      const status = script.statuses[Math.min(statusIndex, script.statuses.length - 1)] ?? "QUEUED";
+      statusIndex += 1;
+      return Response.json({
+        dispatch_id: "dsp-fake123",
+        status,
+        stage: status.toLowerCase(),
+        summary: script.summary ?? "",
+        open_hitl: script.openHitl ?? [],
+      });
+    }
+    if (method === "POST" && url.pathname === "/dispatch/dsp-fake123/cancel") {
+      return Response.json({ outcome: "ok", dispatch_id: "dsp-fake123", status: "CANCELLED" });
+    }
+    return Response.json(
+      { outcome: "refused", error_code: "UPSTREAM_ERROR", detail: `no such route: ${method} ${url.pathname}` },
+      { status: 404 },
+    );
+  });
+  return { fetchFn, requests };
+}
+
+const ENDPOINT = "https://bridge.example.test:8443/provider";
+const CHAT_URL = "https://bridge.example.test:8443/chat/completions";
+
+function chatRequest(model: string, stream = false): { body: string } {
+  return {
+    body: JSON.stringify({
+      model,
+      stream,
+      messages: [
+        { role: "system", content: "You are a KanbanOS session." },
+        { role: "user", content: "Reply with the single word ok." },
+      ],
+    }),
+  };
+}
+
+describe("muse-bridge wire mapping", () => {
+  it("lists roster tiers as models, excluding escalation-only wonder", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"] });
+    const models = await listMuseBridgeModels(bridge.fetchFn, {
+      endpoint: ENDPOINT,
+      apiKey: "bridge-token",
+    });
+    expect(models).toEqual(["ember", "haiku", "spark"]);
+  });
+
+  it("turns one model call into exactly one dispatch with the tier and the kanbanos tool surface", async () => {
+    const bridge = createFakeBridge({
+      statuses: ["QUEUED", "COMPLETED"],
+      summary: "ok [kanbanos session sess_fake]",
+    });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, {
+      apiKey: "bridge-token",
+      baseUrl: "https://bridge.example.test:8443",
+      pollIntervalMs: 1,
+    });
+    const response = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember") });
+    const completion = (await response.json()) as {
+      choices: { message: { content: string }; finish_reason: string }[];
+    };
+    expect(completion.choices[0]?.message.content).toBe("ok [kanbanos session sess_fake]");
+    expect(completion.choices[0]?.finish_reason).toBe("stop");
+    const dispatches = bridge.requests.filter(
+      (request) => request.method === "POST" && request.path === "/dispatch",
+    );
+    expect(dispatches).toHaveLength(1);
+    expect(dispatches[0]?.authorization).toBe("Bearer bridge-token");
+    expect(dispatches[0]?.body).toMatchObject({
+      contract_version: "1.0.0",
+      tool: "session.dispatch",
+      arguments: { tier: "ember", tool_surface: "kanbanos" },
+    });
+    const args = dispatches[0]?.body?.["arguments"] as { prompt: string };
+    expect(args.prompt).toContain("[system]\nYou are a KanbanOS session.");
+    expect(args.prompt).toContain("[user]\nReply with the single word ok.");
+  });
+
+  it("streams the completion as ordered chat-completion chunks ending in [DONE]", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "streamed ok" });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, {
+      apiKey: "bridge-token",
+      baseUrl: "https://bridge.example.test:8443",
+      pollIntervalMs: 1,
+    });
+    const response = await shim(CHAT_URL, { method: "POST", ...chatRequest("haiku", true) });
+    const text = await response.text();
+    const roleAt = text.indexOf('"role":"assistant"');
+    const contentAt = text.indexOf("streamed ok");
+    const finishAt = text.indexOf('"finish_reason":"stop"');
+    const doneAt = text.indexOf("data: [DONE]");
+    expect(roleAt).toBeGreaterThanOrEqual(0);
+    expect(contentAt).toBeGreaterThan(roleAt);
+    expect(finishAt).toBeGreaterThan(contentAt);
+    expect(doneAt).toBeGreaterThan(finishAt);
+    const dispatches = bridge.requests.filter(
+      (request) => request.method === "POST" && request.path === "/dispatch",
+    );
+    expect(dispatches[0]?.body).toMatchObject({ arguments: { tier: "haiku" } });
+  });
+
+  it("surfaces a FAILED dispatch as a specific error carrying the bridge summary", async () => {
+    const bridge = createFakeBridge({
+      statuses: ["FAILED"],
+      summary: "Select a model before continuing",
+    });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, {
+      apiKey: "bridge-token",
+      baseUrl: "https://bridge.example.test:8443",
+      pollIntervalMs: 1,
+    });
+    await expect(shim(CHAT_URL, { method: "POST", ...chatRequest("ember") })).rejects.toThrow(
+      "Muse bridge dispatch dsp-fake123 FAILED: Select a model before continuing",
+    );
+  });
+
+  it("surfaces an open HITL question as a named pause and never answers it", async () => {
+    const bridge = createFakeBridge({
+      statuses: ["WAITING_HITL"],
+      openHitl: [{ hitl_id: "hitl-fake1", question: "Allow the tool?" }],
+    });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, {
+      apiKey: "bridge-token",
+      baseUrl: "https://bridge.example.test:8443",
+      pollIntervalMs: 1,
+    });
+    const error = await shim(CHAT_URL, { method: "POST", ...chatRequest("spark") }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(MuseBridgeHitlPauseError);
+    expect((error as MuseBridgeHitlPauseError).dispatchId).toBe("dsp-fake123");
+    expect((error as MuseBridgeHitlPauseError).hitlId).toBe("hitl-fake1");
+    expect((error as Error).message).toContain("paused awaiting a HITL answer");
+    // The shim sent no HITL answer of its own.
+    expect(
+      bridge.requests.some((request) => request.path.includes("/hitl/")),
+    ).toBe(false);
+  });
+
+  it("refuses wonder and unknown tiers before dispatching", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"] });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, {
+      apiKey: "bridge-token",
+      baseUrl: "https://bridge.example.test:8443",
+      pollIntervalMs: 1,
+    });
+    await expect(shim(CHAT_URL, { method: "POST", ...chatRequest("wonder") })).rejects.toThrow(
+      "escalation-only",
+    );
+    await expect(shim(CHAT_URL, { method: "POST", ...chatRequest("nope") })).rejects.toThrow(
+      "roster has no selectable tier 'nope'",
+    );
+    expect(
+      bridge.requests.some(
+        (request) => request.method === "POST" && request.path === "/dispatch",
+      ),
+    ).toBe(false);
+  });
+
+  it("fails loudly with a missing token and sends no request at all", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"] });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, {
+      baseUrl: "https://bridge.example.test:8443",
+      pollIntervalMs: 1,
+    });
+    await expect(shim(CHAT_URL, { method: "POST", ...chatRequest("ember") })).rejects.toThrow(
+      "Muse bridge token is missing",
+    );
+    expect(bridge.fetchFn).not.toHaveBeenCalled();
+    expect(bridge.requests).toHaveLength(0);
+  });
+
+  it("resolves the endpoint from the injected resolver (persisted endpoint) over the config baseUrl", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "ok" });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, {
+      apiKey: "bridge-token",
+      baseUrl: "https://unused.example.test:8443",
+      resolveEndpoint: async () => ENDPOINT,
+      pollIntervalMs: 1,
+    });
+    const response = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember") });
+    expect(response.status).toBe(200);
+    expect(bridge.requests.length).toBeGreaterThan(0);
+  });
+
+  it("binds a muse-bridge provider through model execution (openai-compatible kind)", () => {
+    const state: ModelRequestSecurityState = {
+      createExecution: vi.fn(() => ({
+        protectTransport: vi.fn(
+          () => async () => {
+            throw new Error("bindModel construction must not fetch");
+          },
+        ),
+        take: vi.fn(() => []),
+      })),
+    };
+    const execution = new AiSdkModelExecution({ env: {} }, { requestSecurityState: state });
+    const bound = execution.bindModel({
+      providerId: "muse-personal",
+      modelId: "ember",
+      supportsJsonSchemaOutput: false,
+      optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      providerConfig: {
+        api: { type: "muse-bridge", baseUrl: "https://bridge.example.test:8443" },
+        access: { type: "api-key", apiKey: "bridge-token" },
+      },
+    });
+    expect(bound.resolved.providerKind).toBe("openai-compatible");
+    expect(bound.resolved.providerOptions).toMatchObject({ apiFormat: "muse-bridge" });
+    expect(bound.resolved.model).toBeDefined();
+  });
+
+  it("runs a full SDK generateText round-trip against the fake bridge", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "sdk ok" });
+    const state: ModelRequestSecurityState = {
+      createExecution: vi.fn(() => ({
+        protectTransport: vi.fn(() => bridge.fetchFn),
+        take: vi.fn(() => []),
+      })),
+    };
+    const execution = new AiSdkModelExecution({ env: {} }, { requestSecurityState: state });
+    const bound = execution.bindModel({
+      providerId: "muse-personal",
+      modelId: "ember",
+      supportsJsonSchemaOutput: false,
+      optionSpecs: { reasoningLevel: { map: "{}" }, maxOutputTokens: { map: "{}" } },
+      providerConfig: {
+        api: { type: "muse-bridge", baseUrl: "https://bridge.example.test:8443" },
+        access: { type: "api-key", apiKey: "bridge-token" },
+      },
+    });
+    const resolved = bound.resolveRequest({
+      options: { reasoningLevel: "disabled", maxOutputTokens: 32 },
+    });
+    const result = await generateText({
+      model: resolved.model,
+      prompt: "Reply with the single word ok.",
+    });
+    expect(result.text).toBe("sdk ok");
+    const streamed = await streamText({
+      model: resolved.model,
+      prompt: "Reply with the single word ok.",
+    });
+    let streamedText = "";
+    for await (const part of streamed.textStream) streamedText += part;
+    expect(streamedText).toBe("sdk ok");
+  });
+});

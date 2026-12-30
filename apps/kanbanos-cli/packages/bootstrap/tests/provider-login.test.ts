@@ -738,6 +738,72 @@ describe("provider login template coverage (generated rules vs built-in template
   });
 });
 
+// W4 (kanbanos-tools-wiring): the muse template is a hand-written built-in
+// entry (the catalog generator owns only omp-* ids). Before it shipped,
+// museBridge/connect's materializeLoginProvider call for providerId "muse"
+// matched no template and created zero personal providers, so
+// settings.model.available stayed empty. These tests pin the template's
+// presence/shape and the materialisation the connect hook drives.
+describe("muse provider template (W4)", () => {
+  const builtinConfig = JSON.parse(
+    readFileSync(
+      new URL("../../../../../config/provider/kanbanos-builtin.json", import.meta.url),
+      "utf8",
+    ),
+  ) as {
+    config: {
+      providerConfigRules: {
+        templateRules: {
+          templateId: string;
+          config: {
+            access?: { type?: string };
+            api?: { type?: string; baseUrl?: string };
+            builtinModelIds?: string[];
+          };
+        }[];
+      };
+    };
+  };
+  const museTemplate = builtinConfig.config.providerConfigRules.templateRules.find(
+    (template) => template.templateId === "muse",
+  );
+
+  it("ships a hand-written muse template on the muse-bridge api with the selectable bridge tiers", () => {
+    expect(museTemplate).toBeDefined();
+    expect(museTemplate?.config.access?.type).toBe("api-key");
+    expect(museTemplate?.config.api?.type).toBe("muse-bridge");
+    // wonder is escalation-only on the bridge roster and is not selectable.
+    expect(museTemplate?.config.builtinModelIds).toEqual(["ember", "haiku", "spark"]);
+  });
+
+  it("materialises exactly one personal provider carrying the bridge token", async () => {
+    const created: { templateId?: string; initialConfig?: ProviderConfig }[] = [];
+    const configService = {
+      read: async () => ({
+        kanbanosBuiltinProviderTemplates: new Map([["muse", museTemplate]]),
+        personalProviders: new Map(),
+      }),
+      createPersonalProvider: async (input: {
+        templateId?: string;
+        initialConfig?: ProviderConfig;
+      }) => {
+        created.push(input);
+        return { providerId: "muse-personal" };
+      },
+    };
+    await expect(
+      materializeLoginProvider(configService as never, {
+        providerId: "muse",
+        providerName: "Muse AI",
+        accessToken: "bridge-token",
+      }),
+    ).resolves.toEqual(["muse-personal"]);
+    expect(created).toHaveLength(1);
+    expect(created[0]?.templateId).toBe("muse");
+    expect(created[0]?.initialConfig?.access).toMatchObject({ apiKey: "bridge-token" });
+  });
+});
+
 describe("provider/validate probe", () => {
   const port = createProviderLoginPort({ rules, onCredential: async () => undefined });
   const validate = (baseUrl: string) =>
