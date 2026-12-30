@@ -44,7 +44,7 @@ import {
 import { createOpenAICodexFetch } from "./openai-codex-fetch.js";
 import { createAzureOpenAIResponsesFetch } from "./azure-openai-fetch.js";
 import { createBedrockConverseFetch } from "./bedrock-converse-fetch.js";
-import { createMuseBridgeFetch } from "./muse-bridge-fetch.js";
+import { createMuseBridgeFetch, MUSE_BRIDGE_DEFAULT_MAX_WAIT_MS } from "./muse-bridge-fetch.js";
 import { createSharedKanbanOSCredentialStore } from "../auth/shared-credentials.js";
 import { createGoogleVertexFetch, createKiroFetch, resolveVertexEndpointHost } from "./vertex-kiro-fetch.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
@@ -1049,12 +1049,26 @@ export class AiSdkModelExecution {
                     withOptionMaps(
                       createMuseBridgeFetch(requestTransport, {
                         apiKey,
-                        // 占位 baseUrl 不是端点：不传给 shim，迫使它走落盘/环境解析
-                        // 并在两者皆无时大声失败；显式配置的真实 baseUrl 仍可作回落。
+                        // Token 安全：用户可控的 provider baseUrl 不是凭据端点。
+                        // 仅当它与发布内容 trustedBaseUrl 同源（信任锚）时才作回落，
+                        // 否则 shim 走落盘/环境解析并在皆无时大声失败——任意 https
+                        // 主机不能凭配置成为 Bearer token 的接收方。
                         ...(providerConfig.baseURL &&
-                        !isMuseBridgePlaceholderBaseUrl(providerConfig.baseURL)
+                        providerConfig.trustedBaseUrl &&
+                        (() => {
+                          try {
+                            return (
+                              new URL(providerConfig.baseURL).origin ===
+                                new URL(providerConfig.trustedBaseUrl).origin &&
+                              !isMuseBridgePlaceholderBaseUrl(providerConfig.baseURL)
+                            );
+                          } catch {
+                            return false;
+                          }
+                        })()
                           ? { baseUrl: providerConfig.baseURL }
                           : {}),
+                        maxWaitMs: MUSE_BRIDGE_DEFAULT_MAX_WAIT_MS,
                         resolveEndpoint: () => this.resolveMuseBridgeEndpoint(),
                         ...(museBridgeResumeDispatchId
                           ? { resumeDispatchId: museBridgeResumeDispatchId }
@@ -1130,8 +1144,12 @@ export class AiSdkModelExecution {
       const stored = await store.loadMany(["muse-bridge:endpoint"]);
       const persisted = stored["muse-bridge:endpoint"]?.trim();
       if (persisted) return persisted;
-    } catch {
-      // 凭据库不可读时按未配对处理，继续走 env / baseUrl 回落。
+    } catch (error) {
+      // 凭据库不可读必须大声失败：静默回落到可能过期的 env/baseUrl 会把
+      // 对话与 Bearer token 发往错误主机（端点替换即 token 外泄）。
+      throw new Error(
+        `Muse bridge credential store is unreadable; refusing to fall back to KANBANOS_MUSE_BRIDGE_URL or a provider baseUrl: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
     return this.env["KANBANOS_MUSE_BRIDGE_URL"]?.trim() || undefined;
   }
