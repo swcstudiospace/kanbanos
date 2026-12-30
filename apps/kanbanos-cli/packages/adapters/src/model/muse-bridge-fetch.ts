@@ -343,17 +343,19 @@ function renderMessageBody(message: Record<string, unknown>): string {
       // information: preserve it under a placeholder name instead of
       // silently dropping the arguments (an empty nameless call with
       // neither is genuinely content-free and stays dropped).
-      // F-57: an explicit ""/blank id is no id at all — it must not
-      // preserve an otherwise content-free nameless call as fabricated
+      // F-57/F-64: an explicit ""/blank (incl. whitespace-only) id is no
+      // id at all, trimmed like rawName — it must not preserve an
+      // otherwise content-free nameless call as fabricated
       // "unknown tool" content.
+      const hasCallId = callId !== undefined && callId.trim() !== "";
       if (
         (rawName === undefined || rawName.trim() === "") &&
-        (callId === undefined || callId === "") &&
+        !hasCallId &&
         args === ""
       )
         continue;
       const name = rawName !== undefined && rawName.trim() !== "" ? rawName : "unknown tool";
-      text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${callId !== undefined && callId !== "" ? ` (id=${JSON.stringify(callId)})` : ""} with arguments ${JSON.stringify(args)}]`;
+      text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${hasCallId ? ` (id=${JSON.stringify(callId)})` : ""} with arguments ${JSON.stringify(args)}]`;
     }
   }
   return text;
@@ -831,6 +833,12 @@ export function createMuseBridgeFetch(
           );
         }
         let pagePrimedAfterPage = false;
+        // True when hitl.question capture below retained a pause from
+        // this page before its cursor commits: a transient record-read
+        // failure leaves the cursor uncommitted, so the rescanned page
+        // must be revalidated against open_hitl (F-63) even on a full,
+        // non-reaching primingPending page (pagePrimedAfterPage false).
+        let pageCapturedHitl = false;
         const isRescanAfterTransient = rescanAfterTransient;
         rescanAfterTransient = false;
         try {
@@ -930,6 +938,7 @@ export function createMuseBridgeFetch(
                   retainedHitlCandidates.push(candidate);
                 }
                 retainedHitl ??= candidate;
+                pageCapturedHitl = true;
               }
             }
           }
@@ -1057,7 +1066,10 @@ export function createMuseBridgeFetch(
             // without a seq bound or replay fingerprints, so the
             // rescanned page's hitl.question is captured as retained
             // (a COMPLETED rescanned record still wins over it).
-            if (pagePrimedAfterPage || isRescanAfterTransient) rescanAfterTransient = true;
+            // F-63: also when this page captured the retained pause —
+            // its cursor was not committed, so it will be rescanned.
+            if (pagePrimedAfterPage || isRescanAfterTransient || pageCapturedHitl)
+              rescanAfterTransient = true;
             if (pagePrimedAfterPage && !eventsPrimed && !primingPending) {
               primingPending = true;
               replayHitlFingerprints.clear();

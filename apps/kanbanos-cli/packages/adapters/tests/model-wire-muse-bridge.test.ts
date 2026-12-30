@@ -1246,4 +1246,38 @@ describe("muse-bridge wire mapping", () => {
     const onlyMalformed = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "assistant", content: "", tool_calls: [{ function: { name: "", arguments: '{"y":2}' } }] }] }) });
     expect(onlyMalformed.status).toBe(200);
   });
+
+  it("treats a whitespace-only tool-call id as no id (F-64)", async () => {
+    const blankCall = { id: " ", function: { name: "", arguments: "" } };
+    expect(renderMuseBridgePrompt([{ role: "assistant", content: "", tool_calls: [blankCall] }])).not.toContain("unknown tool");
+    const namedPrompt = renderMuseBridgePrompt([{ role: "assistant", content: "", tool_calls: [{ id: " ", function: { name: "search", arguments: "{}" } }] }]);
+    expect(namedPrompt).toContain('[assistant called tool "search" with arguments "{}"]');
+    expect(namedPrompt).not.toContain("(id=");
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "ok" });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
+    await expect(shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "assistant", content: "", tool_calls: [blankCall] }] }) })).rejects.toThrow("empty conversation");
+  });
+
+  it("revalidates a pause captured on a primingPending full page after a transient record failure (F-63)", async () => {
+    const fullPage = Array.from({ length: 200 }, (_, i) => i === 0 ? { seq: 2, class: "hitl.question", payload: { hitl_id: "h-f63" } } : { seq: i + 2, class: "log", payload: {} });
+    let eventCalls = 0;
+    let recordCalls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith("/events")) {
+        eventCalls += 1;
+        if (eventCalls === 1) return Response.json({ events: [{ seq: 1, class: "log", payload: {} }], last_seq: 1 });
+        if (eventCalls >= 4) return Response.json({ events: [], last_seq: 999 });
+        return Response.json({ events: fullPage, last_seq: 999 });
+      }
+      recordCalls += 1;
+      if (recordCalls === 1) return Response.json({ dispatch_id: "dsp-f63", status: "RUNNING", summary: "", open_hitl: [] });
+      if (recordCalls === 2) return Response.json({ detail: "bad gateway" }, { status: 503 });
+      if (recordCalls === 3) return Response.json({ dispatch_id: "dsp-f63", status: "RUNNING", summary: "", open_hitl: [] });
+      return Response.json({ dispatch_id: "dsp-f63", status: "COMPLETED", summary: "answered elsewhere", open_hitl: [] });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-f63" });
+    const response = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) });
+    expect(((await response.json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content).toBe("answered elsewhere");
+  });
 });
