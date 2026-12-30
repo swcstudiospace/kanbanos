@@ -745,29 +745,24 @@ describe("provider login template coverage (generated rules vs built-in template
 // settings.model.available stayed empty. These tests pin the template's
 // presence/shape and the materialisation the connect hook drives.
 describe("muse provider template (W4)", () => {
-  // Shared fixture mirroring the shipped template (see the `read()` mock
-  // below) instead of reading kanbanos-builtin.json via a layout-relative
-  // filesystem path: relocation of this test must not break template coverage.
-  const museTemplate = {
-    templateId: "muse",
-    templateNameMap: { "zh-CN": "Muse AI", "en-US": "Muse AI" },
-    config: {
-      access: { type: "api-key" },
-      api: { type: "muse-bridge", baseUrl: "https://muse-bridge.invalid" },
-      builtinModelIds: ["ember", "haiku", "spark"],
-    },
-  };
+  // Read the shipped template so deleting/corrupting it in
+  // config/provider/kanbanos-builtin.json fails here (same layout-relative
+  // pattern as the generated-rules read below).
+  const shipped = JSON.parse(
+    readFileSync(new URL("../../../../../config/provider/kanbanos-builtin.json", import.meta.url), "utf8"),
+  ) as { config: { providerConfigRules: { templateRules: { templateId: string; config: { access: { type: string }; api: { type: string; baseUrl: string }; builtinModelIds: string[] } }[] } } };
+  const museTemplate = shipped.config.providerConfigRules.templateRules.find((t) => t.templateId === "muse");
 
   it("ships a hand-written muse template on the muse-bridge api with the selectable bridge tiers", () => {
     expect(museTemplate).toBeDefined();
-    expect(museTemplate.config.access.type).toBe("api-key");
-    expect(museTemplate.config.api.type).toBe("muse-bridge");
+    expect(museTemplate?.config.access.type).toBe("api-key");
+    expect(museTemplate?.config.api.type).toBe("muse-bridge");
     // No personal/tailnet host is baked in: the placeholder is non-routable
     // and the real endpoint must come from the persisted credential/env.
-    expect(museTemplate.config.api.baseUrl).toBe("https://muse-bridge.invalid");
-    expect(museTemplate.config.api.baseUrl).not.toContain(".ts.net");
+    expect(museTemplate?.config.api.baseUrl).toBe("https://muse-bridge.invalid");
+    expect(museTemplate?.config.api.baseUrl).not.toContain(".ts.net");
     // wonder is escalation-only on the bridge roster and is not selectable.
-    expect(museTemplate.config.builtinModelIds).toEqual(["ember", "haiku", "spark"]);
+    expect(museTemplate?.config.builtinModelIds).toEqual(["ember", "haiku", "spark"]);
   });
 
   it("materialises exactly one personal provider carrying the bridge token", async () => {

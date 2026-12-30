@@ -21,7 +21,14 @@
 //     fabricated partial answer.
 //   - HITL: an open HITL question (WAITING_HITL / hitl.question event)
 //     surfaces as a MuseBridgeHitlPauseError naming the dispatch — the
-//     shim never answers a HITL question itself.
+//     shim never answers a HITL question itself. The paused dispatch is
+//     left WAITING_HITL on the bridge; once answered through the bridge's
+//     HITL channel the caller resumes polling that same dispatch via
+//     `resumeDispatchId` instead of retrying (a retry would POST a new
+//     dispatch and start a second agentic session for the same work).
+//   - max output tokens: the bridge dispatch protocol has no such field,
+//     so a configured max_tokens limit is rejected loudly instead of
+//     being silently dropped.
 //   - latency: a dispatch is a whole Muse session (minutes). No HTTP-style
 //     short timeout is imposed on the event poll; an aborted caller signal
 //     maps to the bridge's POST /dispatch/<id>/cancel route (the kanbanos
@@ -56,7 +63,7 @@ export class MuseBridgeHitlPauseError extends Error {
     super(
       `Muse bridge dispatch ${dispatchId} is paused awaiting a HITL answer` +
         (hitlId !== undefined ? ` (${hitlId})` : "") +
-        "; the muse-bridge shim never answers HITL questions itself — answer it through the bridge's HITL channel, then retry the request",
+        `; the muse-bridge shim never answers HITL questions itself — answer it through the bridge's HITL channel, then resume polling this same dispatch via createMuseBridgeFetch(..., { resumeDispatchId: "${dispatchId}" }); do not retry the original request, which would POST a new dispatch and start a second session for the same work`,
     );
     this.name = "MuseBridgeHitlPauseError";
     this.dispatchId = dispatchId;
@@ -73,6 +80,24 @@ export interface MuseBridgeFetchOptions {
   readonly resolveEndpoint?: () => Promise<string | undefined>;
   /** Event poll cadence; tests inject a tiny value. */
   readonly pollIntervalMs?: number;
+  /** Resume polling this existing dispatch (e.g. a HITL-paused one) instead of POSTing a new dispatch. */
+  readonly resumeDispatchId?: string;
+  /** Optional overall wait deadline in ms; expiry fails loudly instead of polling forever. */
+  readonly maxWaitMs?: number;
+}
+
+const RECOGNIZED_DISPATCH_STATUSES = new Set([
+  "QUEUED", "PENDING", "CREATED", "RUNNING", "IN_PROGRESS", "STARTED", "PROCESSING",
+  "WAITING_HITL", "COMPLETED", "FAILED", "CANCELLED", "CANCELED",
+]);
+const MAX_TOKEN_FIELDS = ["max_tokens", "max_completion_tokens", "max_output_tokens"] as const;
+
+/** Escape lines that would otherwise read as a forged prompt block header. */
+function escapeForgedBlockHeaders(text: string): string {
+  return text.replace(
+    /^([ \t]*)\[(system|user|assistant|tool(?: result(?:\s*\([^)]*\))?)?)\]/gm,
+    "$1\\[$2]",
+  );
 }
 
 interface BridgeEvent {
@@ -276,7 +301,7 @@ export function renderMuseBridgePrompt(messages: readonly unknown[]): string {
         text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${callId !== undefined && callId !== "" ? ` (id=${JSON.stringify(callId)})` : ""} with arguments ${JSON.stringify(args)}]`;
       }
     }
-    blocks.push(`[${label}]\n${text}`);
+    blocks.push(`[${label}]\n${escapeForgedBlockHeaders(text)}`);
   }
   return blocks.join("\n\n");
 }
@@ -373,6 +398,13 @@ export function createMuseBridgeFetch(
         "Muse bridge tier 'wonder' is escalation-only and requires a dispatch reason; it is not a selectable model and the muse-bridge shim will not dispatch it",
       );
     }
+    for (const field of MAX_TOKEN_FIELDS) {
+      if (requestBody[field] !== undefined) {
+        throw new Error(
+          `Muse bridge does not support a max output token limit (${field} is unsupported by the dispatch protocol); refusing to silently drop it — remove the configured limit or use a provider that enforces it`,
+        );
+      }
+    }
     const messages = Array.isArray(requestBody["messages"]) ? requestBody["messages"] : [];
     const prompt = renderMuseBridgePrompt(messages);
     if (prompt.trim() === "") {
@@ -409,35 +441,37 @@ export function createMuseBridgeFetch(
       return { response, body: await readBridgeJson(response) };
     };
 
-    // Model listing: the roster is the bridge's own truth for tier ids.
-    const models = await listMuseBridgeModels(underlying, {
-      endpoint: root,
-      apiKey,
-      ...(signal === undefined ? {} : { signal }),
-    });
-    if (!models.includes(model)) {
-      throw new Error(
-        `Muse bridge roster has no selectable tier '${model}' (available: ${models.join(", ") || "none"}); refusing to dispatch an unknown tier`,
-      );
-    }
-
-    const created = await bridgeFetch("/dispatch", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        contract_version: MUSE_BRIDGE_CONTRACT_VERSION,
-        tool: "session.dispatch",
-        arguments: { prompt, tier: model, tool_surface: MUSE_BRIDGE_TOOL_SURFACE },
-      }),
-      ...(signal === undefined ? {} : { signal }),
-    });
-    if (!created.response.ok) {
-      throw new Error(bridgeRefusalMessage("dispatch", created.response.status, created.body));
-    }
-    const dispatchId =
-      typeof created.body["dispatch_id"] === "string" ? created.body["dispatch_id"] : "";
+    const resumeDispatchId = options.resumeDispatchId?.trim() ?? "";
+    let dispatchId = resumeDispatchId;
     if (dispatchId === "") {
-      throw new Error("Muse bridge dispatch response carries no dispatch_id");
+      // Model listing: the roster is the bridge's own truth for tier ids.
+      const models = await listMuseBridgeModels(underlying, {
+        endpoint: root,
+        apiKey,
+        ...(signal === undefined ? {} : { signal }),
+      });
+      if (!models.includes(model)) {
+        throw new Error(
+          `Muse bridge roster has no selectable tier '${model}' (available: ${models.join(", ") || "none"}); refusing to dispatch an unknown tier`,
+        );
+      }
+      const created = await bridgeFetch("/dispatch", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          contract_version: MUSE_BRIDGE_CONTRACT_VERSION,
+          tool: "session.dispatch",
+          arguments: { prompt, tier: model, tool_surface: MUSE_BRIDGE_TOOL_SURFACE },
+        }),
+        ...(signal === undefined ? {} : { signal }),
+      });
+      if (!created.response.ok) {
+        throw new Error(bridgeRefusalMessage("dispatch", created.response.status, created.body));
+      }
+      dispatchId = typeof created.body["dispatch_id"] === "string" ? created.body["dispatch_id"] : "";
+      if (dispatchId === "") {
+        throw new Error("Muse bridge dispatch response carries no dispatch_id");
+      }
     }
 
     const cancelDispatch = async (): Promise<void> => {
@@ -459,10 +493,17 @@ export function createMuseBridgeFetch(
         new Error(
           `Muse bridge dispatch ${dispatchId} cancelled by the caller (bridge cancel route called)`,
         );
+      const deadlineAt =
+        options.maxWaitMs !== undefined ? Date.now() + options.maxWaitMs : undefined;
       for (;;) {
         if (signal?.aborted === true) {
           await cancelDispatch();
           throw cancelledError();
+        }
+        if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+          throw new Error(
+            `Muse bridge dispatch ${dispatchId} did not reach a terminal status within ${options.maxWaitMs}ms; refusing to poll indefinitely`,
+          );
         }
         try {
           const eventsPage = await bridgeFetch(
@@ -508,13 +549,18 @@ export function createMuseBridgeFetch(
           }
           const record: DispatchRecord = recordPage.body;
           const status = typeof record.status === "string" ? record.status : "";
+          if (!RECOGNIZED_DISPATCH_STATUSES.has(status)) {
+            throw new Error(
+              `Muse bridge dispatch ${dispatchId} returned a malformed record: missing or unrecognized status ${JSON.stringify(record.status) ?? "missing"}; refusing to poll a malformed bridge response indefinitely`,
+            );
+          }
           if (status === "WAITING_HITL") {
             throw new MuseBridgeHitlPauseError(dispatchId, openHitlId(record));
           }
           if (status === "COMPLETED") {
             return typeof record.summary === "string" ? record.summary : "";
           }
-          if (status === "FAILED" || status === "CANCELLED") {
+          if (status === "FAILED" || status === "CANCELLED" || status === "CANCELED") {
             const summary = typeof record.summary === "string" ? record.summary : "";
             throw new Error(
               `Muse bridge dispatch ${dispatchId} ${status}${summary !== "" ? `: ${summary}` : ""}`,
