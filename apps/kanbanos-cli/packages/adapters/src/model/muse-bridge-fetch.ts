@@ -135,13 +135,10 @@ function hitlCandidateMatchesOpen(candidate: RetainedHitlCandidate, entry: unkno
     return r["question"] === candidate.question;
   }
   if (candidate.payloadFingerprint !== undefined) {
-    return JSON.stringify(r) === candidate.payloadFingerprint ||
-      candidate.payloadFingerprint === "{}" || candidate.payloadFingerprint === "null";
+    return JSON.stringify(r) === candidate.payloadFingerprint;
   }
-  return true;
+  return false;
 }
-
-const MAX_DISPATCH_POST_ATTEMPTS = 3;
 
 export interface MuseBridgeFetchOptions {
   /** The bridge token (materialised provider apiKey). Missing -> loud error, no request sent. */
@@ -417,7 +414,7 @@ function renderMessageBody(message: Record<string, unknown>): string {
       if (
         (rawName === undefined || rawName.trim() === "") &&
         !hasCallId &&
-        args === ""
+        (rawArgs === null || args.trim() === "")
       ) {
         // F-80: dropped only when it would be the sole content; alongside
         // real text preserve a placeholder so history is not silently altered.
@@ -743,82 +740,63 @@ export function createMuseBridgeFetch(
         new MuseBridgeUnknownOutcomeError(idempotencyKey, cause, opts);
       // F-66/F-77: send and body-read are separate phases so the HTTP
       // status survives a body-read failure (attached to the typed
-      // unknown-outcome cause). Transient failures (unreachable /
-      // gateway status / unreadable ok body) retry bounded times
-      // REUSING the same idempotency key — a bridge deduplicating on
-      // the key returns the original dispatch instead of a duplicate;
-      // exhausting attempts surfaces MuseBridgeUnknownOutcomeError.
-      let created: { response: Response; body: Record<string, unknown> } | undefined;
-      for (let attempt = 1; attempt <= MAX_DISPATCH_POST_ATTEMPTS; attempt += 1) {
-        let response: Response;
-        try {
-          response = await underlying(`${root}/dispatch`, {
-            method: "POST",
-            headers: { ...headers, "idempotency-key": idempotencyKey },
-            body: JSON.stringify({
-              contract_version: MUSE_BRIDGE_CONTRACT_VERSION,
-              tool: "session.dispatch",
-              arguments: { prompt, tier: model, tool_surface: MUSE_BRIDGE_TOOL_SURFACE },
-            }),
-            redirect: "error",
-            ...(signal === undefined ? {} : { signal }),
-          });
-        } catch (error) {
-          if (signal?.aborted === true || isAbortError(error)) throw error;
-          const unreachable = markTransient(new Error(
-            `Muse bridge is unreachable at ${root} (/dispatch): ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error },
-          ));
-          if (attempt < MAX_DISPATCH_POST_ATTEMPTS) {
-            await sleep(pollIntervalMs * attempt, signal).catch(() => undefined);
-            if (signal?.aborted === true) throw unreachable;
-            continue;
-          }
-          throw unknownOutcome(unreachable);
-        }
-        let body: Record<string, unknown>;
-        try {
-          body = await readBridgeJson(response);
-        } catch (error) {
-          if (signal?.aborted === true || isAbortError(error)) throw error;
-          if (attempt < MAX_DISPATCH_POST_ATTEMPTS) {
-            await sleep(pollIntervalMs * attempt, signal).catch(() => undefined);
-            if (signal?.aborted === true) throw error;
-            continue;
-          }
-          throw unknownOutcome(error, { httpStatus: response.status });
-        }
-        created = { response, body };
-        // F-67: extract dispatch_id from ANY status before abort checks.
-        dispatchId = typeof body["dispatch_id"] === "string" ? body["dispatch_id"] : "";
-        if (signal?.aborted === true) {
-          if (dispatchId !== "") break; // fall through: waitForCompletion cancels it
-          if (!response.ok) {
-            // F-68: preserve the refusal reason instead of discarding it for the abort.
-            const refusal = bridgeRefusalError("dispatch", response.status, body);
-            throw TRANSIENT_HTTP_STATUSES.has(response.status)
-              ? unknownOutcome(refusal, { httpStatus: response.status })
-              : refusal;
-          }
+      // unknown-outcome cause). Single POST only (see above): no retry
+      // loop, so no abort can be swallowed by a backoff sleep here.
+      let response: Response;
+      try {
+        response = await underlying(`${root}/dispatch`, {
+          method: "POST",
+          headers: { ...headers, "idempotency-key": idempotencyKey },
+          body: JSON.stringify({
+            contract_version: MUSE_BRIDGE_CONTRACT_VERSION,
+            tool: "session.dispatch",
+            arguments: { prompt, tier: model, tool_surface: MUSE_BRIDGE_TOOL_SURFACE },
+          }),
+          redirect: "error",
+          ...(signal === undefined ? {} : { signal }),
+        });
+      } catch (error) {
+        if (signal?.aborted === true || isAbortError(error)) throw error;
+        const unreachable = markTransient(new Error(
+          `Muse bridge is unreachable at ${root} (/dispatch): ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        ));
+        throw unknownOutcome(unreachable, dispatchId !== "" ? { dispatchId } : undefined);
+      }
+      let body: Record<string, unknown>;
+      try {
+        body = await readBridgeJson(response);
+      } catch (error) {
+        if (signal?.aborted === true || isAbortError(error)) throw error;
+        throw unknownOutcome(error, {
+          httpStatus: response.status,
+          ...(dispatchId !== "" ? { dispatchId } : {}),
+        });
+      }
+      const created = { response, body };
+      // F-67: extract dispatch_id from ANY status before abort checks.
+      dispatchId = typeof body["dispatch_id"] === "string" && body["dispatch_id"] !== "" ? body["dispatch_id"] : dispatchId;
+      if (signal?.aborted === true) {
+        if (dispatchId !== "") {
+          // fall through: waitForCompletion cancels it
+        } else if (!response.ok) {
+          // F-68: preserve the refusal reason instead of discarding it for the abort.
+          const refusal = bridgeRefusalError("dispatch", response.status, body);
+          throw TRANSIENT_HTTP_STATUSES.has(response.status)
+            ? unknownOutcome(refusal, { httpStatus: response.status })
+            : refusal;
+        } else {
           const abortReason = (callerSignal?.aborted === true ? callerSignal.reason : undefined) ?? signal.reason;
           throw abortReason instanceof Error
             ? abortReason
             : new Error("Muse bridge dispatch aborted by the caller", { cause: abortReason });
         }
-        if (!response.ok && TRANSIENT_HTTP_STATUSES.has(response.status)) {
-          if (attempt < MAX_DISPATCH_POST_ATTEMPTS) {
-            await sleep(pollIntervalMs * attempt, signal).catch(() => undefined);
-            if (signal?.aborted === true && dispatchId !== "") break;
-            continue;
-          }
-          throw unknownOutcome(bridgeRefusalError("dispatch", response.status, body), {
-            httpStatus: response.status,
-            ...(dispatchId !== "" ? { dispatchId } : {}),
-          });
-        }
-        break;
+      } else if (!response.ok && TRANSIENT_HTTP_STATUSES.has(response.status)) {
+        throw unknownOutcome(bridgeRefusalError("dispatch", response.status, body), {
+          httpStatus: response.status,
+          ...(dispatchId !== "" ? { dispatchId } : {}),
+        });
       }
-      if (created === undefined) throw unknownOutcome(new Error("Muse bridge dispatch outcome is unknown"));
       if (!created.response.ok) {
         throw bridgeRefusalError("dispatch", created.response.status, created.body);
       }
@@ -885,7 +863,7 @@ export function createMuseBridgeFetch(
       // if revalidation against open_hitl clears the first (already
       // answered), the next still-open candidate from the same page
       // must surface instead of being skipped with the committed cursor.
-      let retainedHitlCandidates: { readonly hitlId?: string }[] = [];
+      let retainedHitlCandidates: RetainedHitlCandidate[] = [];
       // Set when a transient failure followed a fetched events page, so
       // the next poll rescans that page: a retained/captured pause from
       // the rescan must be revalidated against open_hitl (below).
@@ -1059,7 +1037,11 @@ export function createMuseBridgeFetch(
                 const duplicate = retainedHitlCandidates.some((c) =>
                   candidate.hitlId !== undefined
                     ? c.hitlId === candidate.hitlId
-                    : candidate.seq !== undefined && c.hitlId === undefined && c.seq === candidate.seq);
+                    : candidate.seq !== undefined
+                      ? c.hitlId === undefined && c.seq === candidate.seq
+                      : c.hitlId === undefined && c.seq === undefined &&
+                        c.payloadFingerprint !== undefined &&
+                        c.payloadFingerprint === candidate.payloadFingerprint);
                 if (!duplicate) retainedHitlCandidates.push(candidate);
                 retainedHitl ??= candidate;
                 pageCapturedHitl = true;
