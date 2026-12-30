@@ -63,7 +63,6 @@ export const MUSE_BRIDGE_DEFAULT_MAX_WAIT_MS = 30 * 60 * 1_000;
 /** Consecutive non-empty event pages that fail to advance the cursor
  * before the poll fails loudly instead of rescanning the same page. */
 const MAX_STAGNANT_EVENT_POLLS = 5;
-const DISPATCH_ATTEMPTS = 3;
 
 export class MuseBridgeHitlPauseError extends Error {
   readonly isMuseBridgeHitlPause = true;
@@ -348,7 +347,11 @@ export function renderMuseBridgePrompt(messages: readonly unknown[]): string {
       for (const call of toolCalls) {
         const callRecord = asRecord(call);
         const fn = asRecord(callRecord?.["function"]);
-        const name = typeof fn?.["name"] === "string" ? fn["name"] : "unknown tool";
+        const rawName = typeof fn?.["name"] === "string" ? fn["name"] : undefined;
+        // Skip malformed calls (no usable function name) instead of
+        // rendering a vacuous '[assistant called tool "unknown tool" ...]'.
+        if (rawName === undefined || rawName.trim() === "") continue;
+        const name = rawName;
         const callId = typeof callRecord?.["id"] === "string" ? callRecord["id"] : undefined;
         const rawArgs = fn?.["arguments"];
         const args =
@@ -381,7 +384,15 @@ function conversationHasContent(messages: readonly unknown[]): boolean {
     if (message === undefined) continue;
     if (contentToText(message["content"]).trim() !== "") return true;
     const toolCalls = message["tool_calls"];
-    if (Array.isArray(toolCalls) && toolCalls.length > 0) return true;
+    if (
+      Array.isArray(toolCalls) &&
+      toolCalls.some((call) => {
+        const name = asRecord(asRecord(call)?.["function"])?.["name"];
+        return typeof name === "string" && name.trim() !== "";
+      })
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -434,7 +445,13 @@ function sseChunk(
 }
 
 async function dispatchIdempotencyKey(model: string, prompt: string): Promise<string> {
-  const material = `${model}\n${prompt}`;
+  // Per-logical-call nonce: distinct user turns with identical
+  // model+prompt must not collide on one idempotency key.
+  const nonce =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const material = `${model}\n${nonce}\n${prompt}`;
   try {
     const digest = await globalThis.crypto.subtle.digest(
       "SHA-256",
@@ -586,57 +603,38 @@ export function createMuseBridgeFetch(
           `Muse bridge roster has no selectable tier '${model}' (available: ${models.join(", ") || "none"}); refusing to dispatch an unknown tier`,
         );
       }
-      // Idempotent creation: a deterministic key from tier+prompt lets a
-      // retry of this same logical call (internal, below, or by the
-      // caller) be recognised by a bridge honouring the key, instead of
-      // POSTing a second dispatch that starts a duplicate Muse session
-      // when the first response was lost after acceptance.
+      // Single POST only: /dispatch is non-idempotent unless the bridge
+      // deduplicates on the key, which this shim cannot prove. A lost or
+      // transient-gateway response therefore fails loudly as an unknown
+      // outcome instead of re-posting (a second dispatch could start a
+      // duplicate Muse session whose result would wrongly be returned).
+      // The key is still unique per logical call (nonce in
+      // dispatchIdempotencyKey) so a caller reconciling by key cannot
+      // collide with a distinct turn carrying an identical prompt.
       const idempotencyKey = await dispatchIdempotencyKey(model, prompt);
-      let created: Awaited<ReturnType<typeof bridgeFetch>> | undefined;
-      let dispatchError: unknown;
-      // Backoff between dispatch attempts: a caller abort rejects the
-      // sleep and must surface as the abort, not as the transient
-      // dispatch failure that preceded it (which would invite a retry
-      // the caller explicitly abandoned).
-      const backoffBeforeRetry = async (attempt: number): Promise<void> => {
-        await sleep(pollIntervalMs * attempt, signal).catch((sleepError: unknown) => {
-          if (signal?.aborted === true || isAbortError(sleepError)) throw sleepError;
-          throw dispatchError;
+      const unknownOutcome = (cause: unknown): Error =>
+        new Error(
+          `Muse bridge dispatch outcome is unknown (idempotency-key ${idempotencyKey}): ${cause instanceof Error ? cause.message : String(cause)}; the bridge may have accepted the dispatch — do not retry blindly, which would start a duplicate Muse session for the same work`,
+        );
+      let created: Awaited<ReturnType<typeof bridgeFetch>>;
+      try {
+        created = await bridgeFetch("/dispatch", {
+          method: "POST",
+          headers: { ...headers, "idempotency-key": idempotencyKey },
+          body: JSON.stringify({
+            contract_version: MUSE_BRIDGE_CONTRACT_VERSION,
+            tool: "session.dispatch",
+            arguments: { prompt, tier: model, tool_surface: MUSE_BRIDGE_TOOL_SURFACE },
+          }),
+          ...(signal === undefined ? {} : { signal }),
         });
-      };
-      for (let attempt = 1; attempt <= DISPATCH_ATTEMPTS && created === undefined; attempt += 1) {
-        try {
-          const result = await bridgeFetch("/dispatch", {
-            method: "POST",
-            headers: { ...headers, "idempotency-key": idempotencyKey },
-            body: JSON.stringify({
-              contract_version: MUSE_BRIDGE_CONTRACT_VERSION,
-              tool: "session.dispatch",
-              arguments: { prompt, tier: model, tool_surface: MUSE_BRIDGE_TOOL_SURFACE },
-            }),
-            ...(signal === undefined ? {} : { signal }),
-          });
-          // A transient gateway HTTP response is not a created dispatch:
-          // retry with the same idempotency key instead of exiting the
-          // loop and throwing the refusal immediately. Exhausting the
-          // attempts falls through to the unknown-outcome error below,
-          // since the bridge may have accepted the dispatch before the
-          // gateway failed.
-          if (!result.response.ok && TRANSIENT_HTTP_STATUSES.has(result.response.status)) {
-            dispatchError = bridgeRefusalError("dispatch", result.response.status, result.body);
-            if (attempt < DISPATCH_ATTEMPTS) await backoffBeforeRetry(attempt);
-            continue;
-          }
-          created = result;
-        } catch (error) {
-          dispatchError = error;
-          if (signal?.aborted === true || !isTransientBridgeError(error)) throw error;
-          if (attempt < DISPATCH_ATTEMPTS) await backoffBeforeRetry(attempt);
-        }
+      } catch (error) {
+        if (signal?.aborted === true || isAbortError(error)) throw error;
+        throw unknownOutcome(error);
       }
-      if (created === undefined) {
-        throw new Error(
-          `Muse bridge dispatch outcome is unknown after ${DISPATCH_ATTEMPTS} attempts (idempotency-key ${idempotencyKey}): ${dispatchError instanceof Error ? dispatchError.message : String(dispatchError)}; the bridge may have accepted the dispatch — do not retry blindly, which would start a duplicate Muse session for the same work`,
+      if (!created.response.ok && TRANSIENT_HTTP_STATUSES.has(created.response.status)) {
+        throw unknownOutcome(
+          bridgeRefusalError("dispatch", created.response.status, created.body),
         );
       }
       if (!created.response.ok) {
@@ -706,6 +704,13 @@ export function createMuseBridgeFetch(
           throw cancelledError(await cancelDispatch());
         }
         if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+          // A retained HITL captured before repeated transient record-read
+          // failures must surface as the pause (with ids), not be lost to
+          // the timeout error — and the paused dispatch must not be
+          // cancelled, it awaits its answer.
+          if (retainedHitl !== undefined) {
+            throw new MuseBridgeHitlPauseError(dispatchId, retainedHitl.hitlId);
+          }
           // Same best-effort cancel as the abort paths: leaving the remote
           // session running would orphan it and a caller retry would start
           // a second session for the same work.
@@ -775,10 +780,13 @@ export function createMuseBridgeFetch(
           // means caught up. A genuinely new hitl.question after an
           // empty-at-resume log is still surfaced via the record's
           // WAITING_HITL status below.
+          const lastSeq = parseSeq(eventsPage.body["last_seq"]);
           const primedAfterPage = eventsPrimed
             ? true
             : events.length > 0
-              ? events.length < EVENT_PAGE_LIMIT
+              ? lastSeq !== undefined
+                ? nextAfter >= lastSeq
+                : events.length < EVENT_PAGE_LIMIT
               : cursorBefore > 0;
           const recordPage = await bridgeFetch(`/dispatch/${encodeURIComponent(dispatchId)}`, {
             method: "GET",
@@ -881,19 +889,21 @@ export function createMuseBridgeFetch(
     }
 
     const encoder = new TextEncoder();
-    // Await completion BEFORE returning the streaming Response (initial
-    // and resume alike) so a HITL pause/failure surfaces as a rejected
-    // fetch carrying MuseBridgeHitlPauseError (dispatchId/hitlId)
-    // exactly like the non-streaming path, instead of a mid-stream
-    // controller.error that streamText callers surface as a generic
-    // fetch failure losing the ids. A caller abort during the wait is
-    // handled inside waitForCompletion (remote cancel + abort error).
-    const summary = await waitForCompletion();
+    // Resume only: await before returning the Response so a resumed
+    // HITL pause surfaces as a rejected fetch carrying
+    // MuseBridgeHitlPauseError (dispatchId/hitlId) like the
+    // non-streaming path. The initial dispatch returns promptly: the
+    // wait runs inside the stream, the role chunk is observable at
+    // once, and reader.cancel()/caller abort cancel the remote
+    // dispatch via streamCancelController.
+    const resumedSummary = isResuming ? await waitForCompletion() : undefined;
     let streamCancelled = false;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
           controller.enqueue(encoder.encode(sseChunk(model, { role: "assistant", content: "" }, null)));
+          if (streamCancelled) return;
+          const summary = resumedSummary ?? (await waitForCompletion());
           if (streamCancelled) return;
           if (summary !== "") {
             controller.enqueue(encoder.encode(sseChunk(model, { content: summary }, null)));
