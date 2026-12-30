@@ -132,33 +132,13 @@ function isTransientBridgeError(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith("Muse bridge is unreachable");
 }
 
-const PRE_SEND_CAUSE_CODES = new Set([
-  "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "EADDRNOTAVAIL",
-]);
-
-/** True when the cause chain proves no connection was established, so no
- * HTTP request can have reached the bridge (DNS failure / refused or
- * unreachable host): a dispatch POST failing this way was never sent. */
-function hasPreSendCause(error: unknown, depth = 0): boolean {
-  if (depth > 8 || typeof error !== "object" || error === null) return false;
-  const record = error as { code?: unknown; cause?: unknown; errors?: unknown };
-  if (typeof record.code === "string" && PRE_SEND_CAUSE_CODES.has(record.code)) return true;
-  if (Array.isArray(record.errors) && record.errors.some((e) => hasPreSendCause(e, depth + 1))) {
-    return true;
-  }
-  return hasPreSendCause(record.cause, depth + 1);
-}
-
-function isPreSendBridgeError(error: unknown): boolean {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    (error as { isPreSendBridgeError?: unknown }).isPreSendBridgeError === true
-  ) {
-    return true;
-  }
-  return hasPreSendCause(error);
-}
+// F-53/F-54: no fetch error code proves a dispatch POST was never sent.
+// ECONNREFUSED/ENOTFOUND/EAI_AGAIN can surface from a proxy or a
+// mid-connection failure after the bridge accepted the dispatch, and a
+// code nested anywhere in an AggregateError/cause graph (however deep)
+// is not proof nothing was sent. Every POST failure therefore stays
+// unknown-outcome with its cause attached (see dispatch below); there is
+// deliberately no pre-send exemption to re-derive here.
 
 function bridgeRefusalError(action: string, status: number, body: Record<string, unknown>): Error {
   const error = new Error(bridgeRefusalMessage(action, status, body));
@@ -363,7 +343,15 @@ function renderMessageBody(message: Record<string, unknown>): string {
       // information: preserve it under a placeholder name instead of
       // silently dropping the arguments (an empty nameless call with
       // neither is genuinely content-free and stays dropped).
-      if ((rawName === undefined || rawName.trim() === "") && callId === undefined && args === "") continue;
+      // F-57: an explicit ""/blank id is no id at all — it must not
+      // preserve an otherwise content-free nameless call as fabricated
+      // "unknown tool" content.
+      if (
+        (rawName === undefined || rawName.trim() === "") &&
+        (callId === undefined || callId === "") &&
+        args === ""
+      )
+        continue;
       const name = rawName !== undefined && rawName.trim() !== "" ? rawName : "unknown tool";
       text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${callId !== undefined && callId !== "" ? ` (id=${JSON.stringify(callId)})` : ""} with arguments ${JSON.stringify(args)}]`;
     }
@@ -482,12 +470,22 @@ async function dispatchIdempotencyKey(model: string, prompt: string): Promise<st
   // computed once and surfaced in the unknown-outcome error; nothing
   // recomputes it for lookup.
   dispatchIdempotencyCounter += 1;
-  // Nonce generation is inside the try below: a throwing randomUUID /
-  // getRandomValues (e.g. a non-secure context) must fall through to the
-  // fallback hash, not reject the whole dispatch. The counter-only
-  // initial values keep the fallback distinct per call in-process.
-  let nonce = `${dispatchIdempotencyCounter}`;
-  let material = `${model}\n${dispatchIdempotencyCounter}:${nonce}\n${prompt}`;
+  const counter = dispatchIdempotencyCounter;
+  // F-55: nonce generation gets its own try/catch BEFORE material is
+  // built. A throwing randomUUID/getRandomValues (non-secure context)
+  // falls back to entropy that does not restart predictably across
+  // processes: wall clock + monotonic clock + Math.random (seeded per
+  // process) + pid, on top of the in-process counter. The previous code
+  // built material with the counter-only nonce and embedded that same
+  // counter in the fallback key, so a restarted process at counter 1
+  // with the same model+prompt collided exactly.
+  const fallbackNonce = (): string => {
+    const pid = (globalThis as { process?: { pid?: unknown } }).process?.pid;
+    const monotonic =
+      typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : 0;
+    return `${counter}-${Date.now()}-${monotonic}-${Math.random().toString(36).slice(2)}-${String(pid ?? "")}`;
+  };
+  let nonce: string;
   try {
     const cryptoGlobal = globalThis.crypto;
     if (typeof cryptoGlobal?.randomUUID === "function") {
@@ -497,9 +495,13 @@ async function dispatchIdempotencyKey(model: string, prompt: string): Promise<st
       cryptoGlobal.getRandomValues(bytes);
       nonce = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
     } else {
-      nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      nonce = fallbackNonce();
     }
-    material = `${model}\n${dispatchIdempotencyCounter}:${nonce}\n${prompt}`;
+  } catch {
+    nonce = fallbackNonce();
+  }
+  const material = `${model}\n${counter}:${nonce}\n${prompt}`;
+  try {
     // Inside the try so a runtime with no crypto global (or no subtle)
     // falls through to the fallback instead of throwing on access.
     const subtle = globalThis.crypto?.subtle;
@@ -515,7 +517,7 @@ async function dispatchIdempotencyKey(model: string, prompt: string): Promise<st
       hash ^= BigInt(char.codePointAt(0) ?? 0);
       hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
     }
-    return `muse-bridge-${dispatchIdempotencyCounter}-${nonce}-${hash.toString(16).padStart(16, "0")}`;
+    return `muse-bridge-${counter}-${nonce}-${hash.toString(16).padStart(16, "0")}`;
   }
 }
 
@@ -636,9 +638,6 @@ export function createMuseBridgeFetch(
           `Muse bridge is unreachable at ${root} (${path}): ${error instanceof Error ? error.message : String(error)}`,
           { cause: error },
         );
-        if (hasPreSendCause(error)) {
-          Object.assign(unreachable, { isPreSendBridgeError: true });
-        }
         throw markTransient(unreachable);
       }
       return { response, body: await readBridgeJson(response) };
@@ -686,10 +685,10 @@ export function createMuseBridgeFetch(
         });
       } catch (error) {
         if (signal?.aborted === true || isAbortError(error)) throw error;
-        // Provably never sent (DNS/refused before connect): not an
-        // unknown outcome — surface the unreachable error with its
-        // cause chain so callers can safely retry the dispatch.
-        if (isPreSendBridgeError(error)) throw error;
+        // F-53/F-54: even ECONNREFUSED/ENOTFOUND may come from a proxy or
+        // a reset after acceptance, so no POST failure is exempted as
+        // pre-send; unknownOutcome attaches the unreachable error (and
+        // its own cause chain) instead of inviting a blind retry.
         throw unknownOutcome(error);
       }
       // Extract before the abort check: an abort landing after a
@@ -706,7 +705,13 @@ export function createMuseBridgeFetch(
         // is always defined here (the stream-cancel controller's signal,
         // which forwards a caller abort); prefer the caller's own
         // reason when the caller signal itself is the aborted one.
-        throw (callerSignal?.aborted === true ? callerSignal.reason : undefined) ?? signal.reason;
+        // F-56: signal.reason may be a non-Error (caller abort reason is
+        // arbitrary) — normalize so this path throws an Error like every
+        // other failure path here, keeping the reason as cause.
+        const abortReason = (callerSignal?.aborted === true ? callerSignal.reason : undefined) ?? signal.reason;
+        throw abortReason instanceof Error
+          ? abortReason
+          : new Error("Muse bridge dispatch aborted by the caller", { cause: abortReason });
       }
       if (!created.response.ok && TRANSIENT_HTTP_STATUSES.has(created.response.status)) {
         throw unknownOutcome(
@@ -872,14 +877,39 @@ export function createMuseBridgeFetch(
           // Capture, do not throw yet: the dispatch record fetched below
           // is authoritative — a COMPLETED record must win over a
           // replayed historical hitl.question event.
-          if (!eventsPrimed && !primingPending) {
+          // Priming decision first (was below capture): F-60 fingerprints
+          // are taken only from the reaching page, so a long multi-page
+          // drain retains at most one page of payloads instead of every
+          // historical hitl payload for the whole drain (and a flip that
+          // never occurs cannot accumulate/skip a live repeat forever).
+          const lastSeq = parseSeq(eventsPage.body["last_seq"]);
+          const probedBeforeThisPage = probedCursorZero;
+          if (cursorBefore === 0) probedCursorZero = true;
+          const primedAfterPage = eventsPrimed
+            ? true
+            : events.length > 0
+              ? lastSeq !== undefined
+                ? nextAfter >= lastSeq
+                : events.length < EVENT_PAGE_LIMIT
+              : cursorBefore > 0 || probedBeforeThisPage;
+          pagePrimedAfterPage = primedAfterPage;
+          if (!eventsPrimed && !primingPending && primedAfterPage) {
             for (const event of events) {
-              if (event.class === "hitl.question") {
+              if (
+                event.class === "hitl.question" &&
+                replayHitlFingerprints.size < EVENT_PAGE_LIMIT
+              ) {
                 replayHitlFingerprints.add(JSON.stringify(event.payload ?? null));
               }
             }
           }
           if ((eventsPrimed || primingPending) && retainedHitl === undefined) {
+            // F-59: candidates are only meaningful for the page being
+            // captured now (a retained pause from an earlier page either
+            // throws on its record read or is revalidated below); reset
+            // per page and dedupe so the list cannot grow unboundedly
+            // over a long poll.
+            retainedHitlCandidates = [];
             for (const event of events) {
               const seq = parseSeq(event.seq);
               if (seq !== undefined && replayThroughSeq !== undefined && seq <= replayThroughSeq) continue;
@@ -896,7 +926,9 @@ export function createMuseBridgeFetch(
               if (event.class === "hitl.question") {
                 const hitlId = asRecord(event.payload)?.["hitl_id"];
                 const candidate = typeof hitlId === "string" ? { hitlId } : {};
-                retainedHitlCandidates.push(candidate);
+                if (!retainedHitlCandidates.some((c) => c.hitlId === candidate.hitlId)) {
+                  retainedHitlCandidates.push(candidate);
+                }
                 retainedHitl ??= candidate;
               }
             }
@@ -909,17 +941,6 @@ export function createMuseBridgeFetch(
           // partial) page arms priming, so scanning enables on the page
           // after that and a genuinely new hitl.question is not missed
           // forever when the record stays RUNNING (no WAITING_HITL).
-          const lastSeq = parseSeq(eventsPage.body["last_seq"]);
-          const probedBeforeThisPage = probedCursorZero;
-          if (cursorBefore === 0) probedCursorZero = true;
-          const primedAfterPage = eventsPrimed
-            ? true
-            : events.length > 0
-              ? lastSeq !== undefined
-                ? nextAfter >= lastSeq
-                : events.length < EVENT_PAGE_LIMIT
-              : cursorBefore > 0 || probedBeforeThisPage;
-          pagePrimedAfterPage = primedAfterPage;
           const recordPage = await bridgeFetch(`/dispatch/${encodeURIComponent(dispatchId)}`, {
             method: "GET",
             headers,
@@ -954,7 +975,13 @@ export function createMuseBridgeFetch(
               // count-derived cursor, not a seq bound, and may sit
               // below a repeated hitl's real seq. Leave the bound
               // unset and rely on replayHitlFingerprints for repeats.
-              replayThroughSeq = lastSeq ?? (hasUsableSeq ? nextAfter : undefined);
+              // F-58: only the bridge's own last_seq is a seq bound.
+              // A derived nextAfter (count fallback, or max-seq/cursor
+              // when last_seq is absent or the page was capped) can
+              // equal the seq of a genuinely live hitl.question and
+              // would suppress it forever; without last_seq the
+              // (reaching-page-only, F-60) fingerprints bound repeats.
+              replayThroughSeq = lastSeq;
             }
           }
           if (status === "WAITING_HITL") {

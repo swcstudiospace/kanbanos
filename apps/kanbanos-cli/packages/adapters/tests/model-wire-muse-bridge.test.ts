@@ -944,13 +944,14 @@ describe("muse-bridge wire mapping", () => {
   it("refuses malformed tool_calls as empty content (F-10)", async () => {
     const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "ok" });
     const shim = createMuseBridgeFetch(bridge.fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
-    for (const toolCalls of [[{}], [{ function: {} }], [{ function: { name: " " } }]]) {
+    for (const toolCalls of [[{}], [{ function: {} }], [{ function: { name: " " } }], [{ id: "", function: { name: "", arguments: "" } }], [{ id: "", function: { arguments: "" } }]]) {
       await expect(
         shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "assistant", content: "", tool_calls: toolCalls }] }) }),
       ).rejects.toThrow("empty conversation");
     }
     expect(bridge.fetchFn).not.toHaveBeenCalled();
     expect(renderMuseBridgePrompt([{ role: "assistant", content: "", tool_calls: [{}] }])).not.toContain("assistant called tool");
+    expect(renderMuseBridgePrompt([{ role: "assistant", content: "", tool_calls: [{ id: "", function: { name: "", arguments: "" } }] }])).not.toContain("assistant called tool");
   });
 
   it("uses distinct idempotency keys for identical prompts on distinct calls (F-9)", async () => {
@@ -1030,7 +1031,7 @@ describe("muse-bridge wire mapping", () => {
     expect(cancels).toBe(0);
   });
 
-  it("surfaces a pre-send dispatch failure as unreachable (not unknown-outcome) with its cause (F-32)", async () => {
+  it("keeps a refused dispatch POST unknown-outcome with its cause attached (F-53/F-54)", async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input.toString());
       if (url.pathname === "/provider") return Response.json({ roster: [{ tier: "ember" }] });
@@ -1041,10 +1042,14 @@ describe("muse-bridge wire mapping", () => {
     });
     const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
     const error = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember") }).catch((e: unknown) => e);
-    expect((error as Error).message).toContain("is unreachable");
-    expect((error as Error).message).not.toContain("outcome is unknown");
-    expect((error as { isTransientBridgeError?: boolean }).isTransientBridgeError).toBe(true);
-    expect((error as Error).cause).toBeInstanceOf(TypeError);
+    // F-53/F-54: ECONNREFUSED can come from a proxy/reset after
+    // acceptance and a nested code proves nothing was sent, so the POST
+    // failure stays unknown-outcome; the unreachable error and the
+    // original TypeError stay attached as the cause chain.
+    expect((error as Error).message).toContain("outcome is unknown");
+    expect((error as Error).cause).toBeInstanceOf(Error);
+    expect(((error as Error).cause as Error).message).toContain("is unreachable");
+    expect(((error as Error).cause as Error).cause).toBeInstanceOf(TypeError);
   });
 
   it("pauses for a live hitl.question reusing a historical payload after priming (F-33)", async () => {
@@ -1131,6 +1136,10 @@ describe("muse-bridge wire mapping", () => {
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBeTruthy();
     expect(keys[1]).not.toBe(keys[0]);
+    // F-55: fallback keys must not be the predictable counter-only form
+    // muse-bridge-<counter>-<counter>-<hash> that collides across restarts.
+    expect(keys[0]).not.toMatch(/^muse-bridge-\d+-\d+-[0-9a-f]{16}$/);
+    expect(keys[1]).not.toMatch(/^muse-bridge-\d+-\d+-[0-9a-f]{16}$/);
   });
 
   it("cancels the remote dispatch when the reader cancels before reading (F-43)", async () => {
