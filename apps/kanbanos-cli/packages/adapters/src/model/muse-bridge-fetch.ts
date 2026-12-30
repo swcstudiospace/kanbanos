@@ -367,6 +367,25 @@ export function renderMuseBridgePrompt(messages: readonly unknown[]): string {
   return blocks.join("\n\n");
 }
 
+/**
+ * True when any message carries real content. Judged on the messages
+ * themselves, not the rendered prompt: renderMuseBridgePrompt prefixes
+ * every block with a `[label]` header, so empty/whitespace-only content
+ * renders a non-empty prompt (e.g. `[user]`) that must still be refused.
+ * A message with tool calls but empty content renders a genuine
+ * `[assistant called tool ...]` line and counts as content.
+ */
+function conversationHasContent(messages: readonly unknown[]): boolean {
+  for (const raw of messages) {
+    const message = asRecord(raw);
+    if (message === undefined) continue;
+    if (contentToText(message["content"]).trim() !== "") return true;
+    const toolCalls = message["tool_calls"];
+    if (Array.isArray(toolCalls) && toolCalls.length > 0) return true;
+  }
+  return false;
+}
+
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
@@ -516,7 +535,9 @@ export function createMuseBridgeFetch(
     }
     const messages = Array.isArray(requestBody["messages"]) ? requestBody["messages"] : [];
     const prompt = renderMuseBridgePrompt(messages);
-    if (!isResuming && prompt.trim() === "") {
+    // Not prompt.trim(): the rendered prompt always carries `[label]`
+    // block headers, so empty-content messages render non-empty.
+    if (!isResuming && !conversationHasContent(messages)) {
       throw new Error("Muse bridge request carries an empty conversation; refusing to dispatch");
     }
     const streaming = requestBody["stream"] === true;
@@ -573,9 +594,19 @@ export function createMuseBridgeFetch(
       const idempotencyKey = await dispatchIdempotencyKey(model, prompt);
       let created: Awaited<ReturnType<typeof bridgeFetch>> | undefined;
       let dispatchError: unknown;
+      // Backoff between dispatch attempts: a caller abort rejects the
+      // sleep and must surface as the abort, not as the transient
+      // dispatch failure that preceded it (which would invite a retry
+      // the caller explicitly abandoned).
+      const backoffBeforeRetry = async (attempt: number): Promise<void> => {
+        await sleep(pollIntervalMs * attempt, signal).catch((sleepError: unknown) => {
+          if (signal?.aborted === true || isAbortError(sleepError)) throw sleepError;
+          throw dispatchError;
+        });
+      };
       for (let attempt = 1; attempt <= DISPATCH_ATTEMPTS && created === undefined; attempt += 1) {
         try {
-          created = await bridgeFetch("/dispatch", {
+          const result = await bridgeFetch("/dispatch", {
             method: "POST",
             headers: { ...headers, "idempotency-key": idempotencyKey },
             body: JSON.stringify({
@@ -585,14 +616,22 @@ export function createMuseBridgeFetch(
             }),
             ...(signal === undefined ? {} : { signal }),
           });
+          // A transient gateway HTTP response is not a created dispatch:
+          // retry with the same idempotency key instead of exiting the
+          // loop and throwing the refusal immediately. Exhausting the
+          // attempts falls through to the unknown-outcome error below,
+          // since the bridge may have accepted the dispatch before the
+          // gateway failed.
+          if (!result.response.ok && TRANSIENT_HTTP_STATUSES.has(result.response.status)) {
+            dispatchError = bridgeRefusalError("dispatch", result.response.status, result.body);
+            if (attempt < DISPATCH_ATTEMPTS) await backoffBeforeRetry(attempt);
+            continue;
+          }
+          created = result;
         } catch (error) {
           dispatchError = error;
           if (signal?.aborted === true || !isTransientBridgeError(error)) throw error;
-          if (attempt < DISPATCH_ATTEMPTS) {
-            await sleep(pollIntervalMs * attempt, signal).catch(() => {
-              throw dispatchError;
-            });
-          }
+          if (attempt < DISPATCH_ATTEMPTS) await backoffBeforeRetry(attempt);
         }
       }
       if (created === undefined) {
@@ -644,9 +683,16 @@ export function createMuseBridgeFetch(
 
     const waitForCompletion = async (): Promise<string> => {
       let after = 0;
-      // On resume the event log replays from seq 0: the first page only
-      // primes the cursor, so a historical hitl.question cannot re-pause.
+      // On resume the event log replays from seq 0: pages are drained
+      // without hitl scanning until the replay is caught up (see
+      // primedAfterPage below), so an already-answered historical
+      // hitl.question cannot re-pause this resume.
       let eventsPrimed = !isResuming;
+      // A hitl.question captured from an events page whose record read
+      // then fails transiently: retained across the retry (and the
+      // cursor is not committed), so the pause is not lost when the
+      // rescanned page/record still reports RUNNING.
+      let retainedHitl: { readonly hitlId?: string } | undefined;
       const cancelledError = (cancelConfirmed: boolean) =>
         new Error(
           `Muse bridge dispatch ${dispatchId} cancelled by the caller (${cancelConfirmed ? "bridge cancel route called" : "bridge cancel route did not confirm cancellation; remote dispatch may still be running"})`,
@@ -698,7 +744,12 @@ export function createMuseBridgeFetch(
           // seqs (e.g. a later hitl.question). Unsequenced pages must still
           // move the cursor, or the same page is refetched every poll.
           const cursorBefore = after;
-          after =
+          // Candidate cursor only: committed (with the priming flip)
+          // after the record read below succeeds. If that read fails
+          // transiently the catch retries with `after` unchanged, so
+          // this page is rescanned instead of its hitl.question being
+          // permanently skipped.
+          const nextAfter =
             advancedTo > after
               ? advancedTo
               : !hasUsableSeq && events.length > 0
@@ -707,18 +758,28 @@ export function createMuseBridgeFetch(
           // Capture, do not throw yet: the dispatch record fetched below
           // is authoritative — a COMPLETED record must win over a
           // replayed historical hitl.question event.
-          let pendingHitl: { readonly hitlId?: string } | undefined;
-          if (eventsPrimed) {
+          if (eventsPrimed && retainedHitl === undefined) {
             for (const event of events) {
               if (event.class === "hitl.question") {
                 const hitlId = asRecord(event.payload)?.["hitl_id"];
-                pendingHitl = typeof hitlId === "string" ? { hitlId } : {};
+                retainedHitl = typeof hitlId === "string" ? { hitlId } : {};
                 break;
               }
             }
-          } else {
-            eventsPrimed = true;
           }
+          // Resume priming ends only once the replayed history is
+          // drained: a full page means more history follows, and an
+          // empty first page at cursor 0 does not prove the log is
+          // drained (the historical page may arrive next poll). A
+          // partial page, or an empty page after the cursor advanced,
+          // means caught up. A genuinely new hitl.question after an
+          // empty-at-resume log is still surfaced via the record's
+          // WAITING_HITL status below.
+          const primedAfterPage = eventsPrimed
+            ? true
+            : events.length > 0
+              ? events.length < EVENT_PAGE_LIMIT
+              : cursorBefore > 0;
           const recordPage = await bridgeFetch(`/dispatch/${encodeURIComponent(dispatchId)}`, {
             method: "GET",
             headers,
@@ -734,6 +795,9 @@ export function createMuseBridgeFetch(
               `Muse bridge dispatch ${dispatchId} returned a malformed record: missing or unrecognized status ${JSON.stringify(record.status) ?? "missing"}; refusing to poll a malformed bridge response indefinitely`,
             );
           }
+          // Record read succeeded: commit cursor and priming flip.
+          after = nextAfter;
+          eventsPrimed = primedAfterPage;
           if (status === "WAITING_HITL") {
             throw new MuseBridgeHitlPauseError(dispatchId, openHitlId(record));
           }
@@ -748,8 +812,8 @@ export function createMuseBridgeFetch(
           }
           // Non-terminal record only: a hitl.question event pauses here;
           // terminal/WAITING records above already decided the outcome.
-          if (pendingHitl !== undefined) {
-            throw new MuseBridgeHitlPauseError(dispatchId, pendingHitl.hitlId);
+          if (retainedHitl !== undefined) {
+            throw new MuseBridgeHitlPauseError(dispatchId, retainedHitl.hitlId);
           }
           transientFailures = 0;
           if (events.length > 0 && after === cursorBefore) {
@@ -817,18 +881,19 @@ export function createMuseBridgeFetch(
     }
 
     const encoder = new TextEncoder();
-    // On resume, await completion BEFORE returning the streaming Response
-    // so a HITL pause/failure surfaces as a rejected fetch carrying
-    // MuseBridgeHitlPauseError (dispatchId/hitlId) exactly like the
-    // non-streaming path, instead of a mid-stream controller.error that
-    // streamText callers surface as a generic fetch failure losing the ids.
-    const resumedSummary = isResuming ? await waitForCompletion() : undefined;
+    // Await completion BEFORE returning the streaming Response (initial
+    // and resume alike) so a HITL pause/failure surfaces as a rejected
+    // fetch carrying MuseBridgeHitlPauseError (dispatchId/hitlId)
+    // exactly like the non-streaming path, instead of a mid-stream
+    // controller.error that streamText callers surface as a generic
+    // fetch failure losing the ids. A caller abort during the wait is
+    // handled inside waitForCompletion (remote cancel + abort error).
+    const summary = await waitForCompletion();
     let streamCancelled = false;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
           controller.enqueue(encoder.encode(sseChunk(model, { role: "assistant", content: "" }, null)));
-          const summary = resumedSummary ?? (await waitForCompletion());
           if (streamCancelled) return;
           if (summary !== "") {
             controller.enqueue(encoder.encode(sseChunk(model, { content: summary }, null)));

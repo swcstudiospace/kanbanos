@@ -595,25 +595,25 @@ describe("muse-bridge wire mapping", () => {
     );
   });
 
-  it("cancels the remote dispatch when the downstream stream is cancelled (F-4)", async () => {
+  it("cancels the remote dispatch when the caller aborts during the initial streaming wait (round-2 F-3)", async () => {
     const bridge = createFakeBridge({ statuses: ["QUEUED"], summary: "" });
     const shim = createMuseBridgeFetch(bridge.fetchFn, {
       apiKey: "bridge-token",
       baseUrl: "https://bridge.example.test:8443",
       pollIntervalMs: 1,
     });
-    const response = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember", true) });
-    const reader = response.body?.getReader();
-    expect(reader).toBeDefined();
-    await reader!.read();
-    await reader!.cancel();
+    const controller = new AbortController();
+    const pending = shim(CHAT_URL, { method: "POST", ...chatRequest("ember", true), signal: controller.signal });
     await vi.waitFor(() =>
-      expect(
-        bridge.requests.some(
-          (request) => request.method === "POST" && request.path === "/dispatch/dsp-fake123/cancel",
-        ),
-      ).toBe(true),
+      expect(bridge.requests.some((request) => request.path.includes("/events?"))).toBe(true),
     );
+    controller.abort();
+    await expect(pending).rejects.toThrow("cancelled by the caller");
+    expect(
+      bridge.requests.some(
+        (request) => request.method === "POST" && request.path === "/dispatch/dsp-fake123/cancel",
+      ),
+    ).toBe(true);
   });
 
   it("resumes without prompt/model/max-token validation on the retry (F-5)", async () => {
@@ -775,5 +775,111 @@ describe("muse-bridge wire mapping", () => {
     });
     await expect(shim(CHAT_URL, { method: "POST", ...chatRequest("ember") })).rejects.toThrow("credential store is unreadable");
     expect(bridge.fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("drains replayed resume history beyond one page before enabling hitl detection (round-2 F-1)", async () => {
+    const makeFetch = (log: ReadonlyArray<{ seq: number; class: string; payload?: Record<string, unknown> }>, emptyFirst: boolean) => {
+      let recordCalls = 0; let eventCalls = 0;
+      return vi.fn<typeof fetch>(async (input) => {
+        const url = new URL(input instanceof Request ? input.url : input.toString());
+        if (url.pathname.endsWith("/events")) {
+          eventCalls += 1;
+          if (emptyFirst && eventCalls === 1) return Response.json({ events: [], last_seq: 0 });
+          const after = Number(url.searchParams.get("after") ?? "0");
+          const limit = Number(url.searchParams.get("limit") ?? "200");
+          return Response.json({ events: log.filter((e) => e.seq > after).slice(0, limit), last_seq: log.at(-1)?.seq ?? after });
+        }
+        recordCalls += 1;
+        const done = recordCalls > 1;
+        return Response.json({ dispatch_id: "dsp-x", status: done ? "COMPLETED" : "RUNNING", summary: "drained ok", open_hitl: [] });
+      });
+    };
+    const longLog = [...Array.from({ length: 201 }, (_, i) => ({ seq: i + 1, class: "progress", payload: {} })), { seq: 202, class: "hitl.question", payload: { hitl_id: "old-hitl" } }];
+    for (const [log, emptyFirst] of [[longLog, false], [{ seq: 1, class: "hitl.question", payload: { hitl_id: "old-1" } }], true] as const) {
+      const shim = createMuseBridgeFetch(makeFetch(log, emptyFirst), { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-x" });
+      const response = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) });
+      expect(((await response.json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content).toBe("drained ok");
+    }
+  });
+
+  it("retains a hitl pause when the record read after its events page fails transiently (round-2 F-2)", async () => {
+    let recordCalls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith("/events")) {
+        const after = Number(url.searchParams.get("after") ?? "0");
+        return Response.json({ events: [{ seq: 1, class: "hitl.question", payload: { hitl_id: "h-f2" } }].filter((e) => e.seq > after), last_seq: 1 });
+      }
+      recordCalls += 1;
+      if (recordCalls === 1) return Response.json({ detail: "bad gateway" }, { status: 503 });
+      return Response.json({ dispatch_id: "dsp-f2", status: "RUNNING", summary: "", open_hitl: [] });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-f2" });
+    const error = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(MuseBridgeHitlPauseError);
+    expect((error as MuseBridgeHitlPauseError).hitlId).toBe("h-f2");
+  });
+
+  it("surfaces the first streaming HITL pause as a fetch rejection with ids (round-2 F-3)", async () => {
+    const bridge = createFakeBridge({ statuses: ["WAITING_HITL"], openHitl: [{ hitl_id: "hitl-init", question: "Allow?" }] });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
+    const error = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember", true) }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(MuseBridgeHitlPauseError);
+    expect((error as MuseBridgeHitlPauseError).dispatchId).toBe("dsp-fake123");
+    expect((error as MuseBridgeHitlPauseError).hitlId).toBe("hitl-init");
+  });
+
+  it("surfaces a caller abort during dispatch backoff as an abort, not unreachable (round-2 F-4)", async () => {
+    let dispatchAttempts = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname === "/provider") return Response.json({ roster: [{ tier: "ember" }] });
+      if (url.pathname === "/dispatch" && init?.method === "POST") { dispatchAttempts += 1; throw new TypeError("fetch failed"); }
+      return Response.json({ detail: "unexpected" }, { status: 404 });
+    });
+    const controller = new AbortController();
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1_000 });
+    const pending = shim(CHAT_URL, { method: "POST", ...chatRequest("ember"), signal: controller.signal });
+    await vi.waitFor(() => expect(dispatchAttempts).toBeGreaterThanOrEqual(1));
+    controller.abort();
+    const error = await pending.catch((e: unknown) => e);
+    expect((error as Error).message).toContain("aborted by the caller");
+    expect((error as Error).message).not.toContain("unreachable");
+  });
+
+  it("retries transient HTTP dispatch responses with the same idempotency key (round-2 F-5)", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "after retry" });
+    const keys: (string | null)[] = []; let attempts = 0;
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith("/dispatch") && init?.method === "POST") {
+        attempts += 1; keys.push(new Headers(init.headers).get("idempotency-key"));
+        if (attempts < 3) return Response.json({ detail: "bad gateway" }, { status: 503 });
+      }
+      return bridge.fetchFn(input, init);
+    };
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000 });
+    const response = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember") });
+    expect(response.status).toBe(200);
+    expect(attempts).toBe(3);
+    expect(keys[0]).toBeTruthy(); expect(keys[1]).toBe(keys[0]); expect(keys[2]).toBe(keys[0]);
+    const alwaysDown = createMuseBridgeFetch(vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname === "/provider") return Response.json({ roster: [{ tier: "ember" }] });
+      if (url.pathname === "/dispatch") return Response.json({ detail: "bad gateway" }, { status: 503 });
+      return Response.json({ detail: "unexpected" }, { status: 404 });
+    }), { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
+    const error = await alwaysDown(CHAT_URL, { method: "POST", ...chatRequest("ember") }).catch((e: unknown) => e);
+    expect((error as Error).message).toContain("outcome is unknown");
+    expect((error as Error).message).toContain("idempotency-key");
+  });
+
+  it("refuses empty/whitespace-only content despite rendered block headers (round-2 F-6)", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "ok" });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
+    await expect(shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "  " }, { role: "assistant", content: "" }] }) })).rejects.toThrow("empty conversation");
+    expect(bridge.fetchFn).not.toHaveBeenCalled();
+    const withToolCall = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "assistant", content: "", tool_calls: [{ id: "c1", function: { name: "run_tool", arguments: "{}" } }] }] }) });
+    expect(withToolCall.status).toBe(200);
   });
 });
