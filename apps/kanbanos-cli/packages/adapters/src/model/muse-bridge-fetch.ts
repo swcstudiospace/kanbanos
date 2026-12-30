@@ -993,7 +993,7 @@ export function createMuseBridgeFetch(
             // without a seq bound or replay fingerprints, so the
             // rescanned page's hitl.question is captured as retained
             // (a COMPLETED rescanned record still wins over it).
-            if (pagePrimedAfterPage) rescanAfterTransient = true;
+            if (pagePrimedAfterPage || isRescanAfterTransient) rescanAfterTransient = true;
             if (pagePrimedAfterPage && !eventsPrimed && !primingPending) {
               primingPending = true;
               replayHitlFingerprints.clear();

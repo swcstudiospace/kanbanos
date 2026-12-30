@@ -800,7 +800,7 @@ describe("muse-bridge wire mapping", () => {
       });
     };
     const longLog = [...Array.from({ length: 201 }, (_, i) => ({ seq: i + 1, class: "progress", payload: {} })), { seq: 202, class: "hitl.question", payload: { hitl_id: "old-hitl" } }];
-    for (const [log, emptyFirst] of [[longLog, false], [{ seq: 1, class: "hitl.question", payload: { hitl_id: "old-1" } }], true] as const) {
+    for (const [log, emptyFirst] of [[longLog, false], [[{ seq: 1, class: "hitl.question", payload: { hitl_id: "old-1" } }], false], [[{ seq: 1, class: "hitl.question", payload: { hitl_id: "old-1" } }], true]] as const) {
       const shim = createMuseBridgeFetch(makeFetch(log, emptyFirst), { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-x" });
       const response = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) });
       expect(((await response.json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content).toBe("drained ok");
@@ -823,6 +823,27 @@ describe("muse-bridge wire mapping", () => {
     const error = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(MuseBridgeHitlPauseError);
     expect((error as MuseBridgeHitlPauseError).hitlId).toBe("h-f2");
+  });
+
+  it("revalidates a retained hitl after the rescanned events fetch fails transiently (F-41)", async () => {
+    let eventCalls = 0; let recordCalls = 0;
+    const hitlLog = [{ seq: 1, class: "hitl.question", payload: { hitl_id: "h-f41" } }];
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith("/events")) {
+        eventCalls += 1;
+        if (eventCalls === 2) throw new TypeError("fetch failed");
+        const after = Number(url.searchParams.get("after") ?? "0");
+        return Response.json({ events: hitlLog.filter((e) => e.seq > after), last_seq: 1 });
+      }
+      recordCalls += 1;
+      if (recordCalls === 1) return Response.json({ detail: "bad gateway" }, { status: 503 });
+      if (recordCalls === 2) return Response.json({ dispatch_id: "dsp-f41", status: "RUNNING", summary: "", open_hitl: [] });
+      return Response.json({ dispatch_id: "dsp-f41", status: "COMPLETED", summary: "drained ok", open_hitl: [] });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-f41" });
+    const response = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) });
+    expect(((await response.json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content).toBe("drained ok");
   });
 
   it("surfaces the first streaming HITL pause as a mid-stream error with ids (round-2 F-3)", async () => {
