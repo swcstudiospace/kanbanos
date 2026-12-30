@@ -63,3 +63,12 @@ Fresh Realm PASS for the kanbanos workspace before coding (receipt in
 governor advisory acquire + log; Texas /data scratch clones, canonical
 reconcile the same run (HEAD == origin/main, tree accounted); no hand-made
 worktrees; workflow proof end-to-end — unit tests + green CI are the floor.
+
+## Progress
+
+- W1 Census & baseline — LANDED (PR #144, merge 9049f684). Record: 04-CENSUS.md.
+- W2 Graph Phase Continuum core + FSM kernel — LANDED. New package
+  packages/continuum (@kanbanos/continuum): typed FSM kernel + the continuum
+  expressed on it, evidence-gated LAND, no self-approved gates, append-only
+  record with replay. 28 unit tests green, typecheck clean. Record:
+  04-W2-CONTINUUM.md.
