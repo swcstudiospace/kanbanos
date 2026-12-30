@@ -247,6 +247,9 @@ importers:
       '@ai-sdk/openai-compatible':
         specifier: ^2.0.58
         version: 2.0.60(patch_hash=be8ee296c8d00025ff9d46d2c48ba25e330025f1921a60a0e83ad3f9b74ba6d5)(zod@4.6.5)
+      '@kanbanos/continuum':
+        specifier: workspace:*
+        version: link:../../../../packages/continuum
       '@kanbanos/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -361,6 +364,9 @@ importers:
       '@kanbanos/connectors':
         specifier: workspace:*
         version: link:../../../../packages/connectors
+      '@kanbanos/continuum':
+        specifier: workspace:*
+        version: link:../../../../packages/continuum
       '@kanbanos/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -1036,6 +1042,9 @@ importers:
 
   packages/auth:
     dependencies:
+      '@kanbanos/continuum':
+        specifier: workspace:*
+        version: link:../continuum
       '@kanbanos/shared':
         specifier: workspace:*
         version: link:../shared
@@ -2051,6 +2060,9 @@ importers:
       '@floating-ui/dom':
         specifier: 1.7.6
         version: 1.7.6
+      '@kanbanos/continuum':
+        specifier: workspace:*
+        version: link:../continuum
       '@kanbanos/design-runtime':
         specifier: workspace:*
         version: link:../design-runtime

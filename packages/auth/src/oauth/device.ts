@@ -1,3 +1,9 @@
+import {
+  IllegalTransitionError,
+  LOGIN_CHAIN_DEFAULT_INTERVAL_MS,
+  loginChainMachine,
+} from "@kanbanos/continuum";
+import type { LoginChainData, LoginChainState, MachineSnapshot } from "@kanbanos/continuum";
 import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
 import { oauthErrorCode, postForm, throwForOAuthFailure } from "#auth/oauth/http";
@@ -144,36 +150,77 @@ export async function pollDeviceTokenOnce(
 }
 
 /**
- * RFC 8628 §3.4/3.5 polling. Waits one interval before each poll; `slow_down` adds 5 s;
- * `authorization_pending` continues; `access_denied` / `expired_token` terminate.
+ * RFC 8628 §3.4/3.5 polling, driven by the login-chain FSM
+ * (@kanbanos/continuum). The poll starts in `device_code_pending`; waits
+ * one interval before each poll, the interval being the machine's data
+ * (`slow_down` widens it by SLOW_DOWN_STEP_MS); `authorization_pending`
+ * continues; `access_denied` / `expired_token` / the poll deadline end in
+ * the machine's named terminal states, which this driver translates back
+ * into the AuthErrors callers have always seen. The credential itself
+ * never rides in machine data — the kernel deep-clones data per
+ * transition and a credential's Secrets would not survive the clone — so
+ * `complete` returns the outcome's credential directly.
  */
 export async function pollDeviceToken(
   config: DeviceFlowConfig,
   authorization: DeviceAuthorization,
   deps: DevicePollDeps,
 ): Promise<OAuthCredential> {
-  let intervalMs = authorization.intervalSec * 1000;
+  // Server-advertised interval is authoritative; 0/undefined/non-finite
+  // (only possible from direct callers — requestDeviceAuthorization
+  // already defaults) falls back to the RFC default, never silently 0.
+  const serverIntervalMs =
+    typeof authorization.intervalSec === "number" &&
+    Number.isFinite(authorization.intervalSec) &&
+    authorization.intervalSec > 0
+      ? authorization.intervalSec * 1000
+      : LOGIN_CHAIN_DEFAULT_INTERVAL_MS;
+  // FSM bookkeeping must never replace the AuthError callers switch on:
+  // an illegal transition (e.g. terminal state) leaves snapshot unchanged.
+  const fire = (
+    snapshot: MachineSnapshot<LoginChainState, LoginChainData>,
+    event: Parameters<typeof loginChainMachine.transition>[1],
+    ctx: Parameters<typeof loginChainMachine.transition>[2],
+  ): MachineSnapshot<LoginChainState, LoginChainData> => {
+    try {
+      return loginChainMachine.transition(snapshot, event, ctx).snapshot;
+    } catch (error) {
+      if (error instanceof IllegalTransitionError) return snapshot;
+      throw error;
+    }
+  };
+  let snapshot: MachineSnapshot<LoginChainState, LoginChainData> = fire(
+    { state: "idle", data: {} },
+    "begin_device_flow",
+    { initialIntervalMs: serverIntervalMs },
+  );
   const deadline = deps.now() + authorization.expiresInSec * 1000;
   for (;;) {
     if (deps.signal?.aborted === true) {
+      snapshot = fire(snapshot, "abort", {});
       throw new AuthError("aborted", "device sign-in aborted");
     }
-    await deps.sleep(intervalMs, deps.signal);
+    await deps.sleep(snapshot.data.intervalMs ?? serverIntervalMs, deps.signal);
     if (deps.now() >= deadline) {
+      snapshot = fire(snapshot, "deadline_reached", {});
       throw new AuthError("device_expired", "the device code expired before sign-in completed");
     }
     const outcome = await pollDeviceTokenOnce(config, authorization, deps);
     switch (outcome.status) {
       case "complete":
+        snapshot = fire(snapshot, "poll_complete", {});
         return outcome.credential;
       case "pending":
+        snapshot = fire(snapshot, "poll_pending", {});
         continue;
       case "slow_down":
-        intervalMs += SLOW_DOWN_STEP_MS;
+        snapshot = fire(snapshot, "poll_slow_down", { slowDownStepMs: SLOW_DOWN_STEP_MS });
         continue;
       case "denied":
+        snapshot = fire(snapshot, "poll_denied", {});
         throw new AuthError("access_denied", "the user denied the device sign-in request");
       case "expired":
+        snapshot = fire(snapshot, "poll_expired", {});
         throw new AuthError("device_expired", "the device code expired before sign-in completed");
     }
   }

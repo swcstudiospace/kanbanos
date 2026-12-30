@@ -38,6 +38,7 @@
     "@extend-ai/react-docx": "^0.8.1",
     "@extend-ai/react-xlsx": "^0.16.0",
     "@floating-ui/dom": "1.7.6",
+    "@kanbanos/continuum": "workspace:*",
     "@kanbanos/design-runtime": "workspace:*",
     "@kanbanos/provider": "workspace:*",
     "@kanbanos/rpc": "workspace:*",

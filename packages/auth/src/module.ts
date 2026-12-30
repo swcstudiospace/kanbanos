@@ -1,6 +1,6 @@
 export const authModule = {
   id: "auth",
-  requires: ["shared"],
+  requires: ["shared", "continuum"],
   provides: [
     "credential-store",
     "oauth-pkce",

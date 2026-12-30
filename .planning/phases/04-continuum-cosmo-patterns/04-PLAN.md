@@ -80,3 +80,14 @@ worktrees; workflow proof end-to-end — unit tests + green CI are the floor.
   zustand-subscribe session-ready wait, MutationObserver retries
   (code-viewer, LexicalChatInput). W4-bound login-chain waits and the
   held set (event source verified absent) recorded in 04-W3-RESULT.md.
+- W4 FSM introduction — PR #148 OPEN (built and locally proven;
+  merge blocked on the estate-wide GitHub runner provisioning failure;
+  facts in 04-W4-FSM-INTRODUCTION.md and the programme W4 continuation
+  result). Four machines
+  on the W2 kernel in packages/continuum: login-chain (device polling,
+  interactive follower, snapshot waiter and the UI polling projection
+  wired onto it), session-lifecycle (v4 SessionPhase vocabulary),
+  bridge-link (R3 second branch; kill switch as a guard) and
+  dispatch-lifecycle (Session Provider vocabulary + the continuum
+  alignment map as data). Continuum 80/80 tests, auth 143/143,
+  architecture:check 0 violations.

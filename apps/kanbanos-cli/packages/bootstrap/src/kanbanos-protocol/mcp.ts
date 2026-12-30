@@ -4,6 +4,8 @@ import {
   type KanbanOSWorkspaceMcpTrustResult,
 } from "@kanbanos/shared";
 import { createConfig, resolvePath } from "@kanbanos/adapters/config";
+import { loginChainMachine } from "@kanbanos/continuum";
+import type { LoginChainData, LoginChainState, MachineSnapshot } from "@kanbanos/continuum";
 import type { Logger, McpConnectionSnapshot, McpPort, McpServerStatus } from "@kanbanos/contracts";
 import {
   kanbanosMcpListParamsSchema,
@@ -212,6 +214,13 @@ async function waitForOAuthAuthorizationSnapshot(
   mcpPort: McpPort,
   connectPromise: Promise<McpConnectionSnapshot>,
 ): Promise<McpConnectionSnapshot | undefined> {
+  // 这段等待即登录链 FSM(@kanbanos/continuum)的 authorization_code_pending
+  // 状态:connect 落定是 flow_completed / flow_failed,pending 授权快照浮现是
+  // snapshot_surfaced。每次转换都捕获快照并按其状态行事;等待上限到点时在
+  // 本地链上 firing cancel(授权本身在别处继续,只是等待者退出)。
+  let chain: MachineSnapshot<LoginChainState, LoginChainData> =
+    loginChainMachine.transition({ state: "idle", data: {} }, "begin_authorization_flow", {})
+      .snapshot;
   const startedAt = Date.now();
   while (Date.now() - startedAt < MCP_OAUTH_AUTHORIZATION_STATUS_WAIT_MS) {
     const race = await Promise.race([
@@ -222,15 +231,30 @@ async function waitForOAuthAuthorizationSnapshot(
       delay(MCP_OAUTH_AUTHORIZATION_STATUS_POLL_MS).then(() => ({ kind: "poll" as const })),
     ]);
 
+    // Settled connect outcomes are authoritative regardless of local
+    // chain state: record the FSM event only when listed, then return/
+    // throw immediately — never fall through and re-race a settled promise.
     if (race.kind === "completed") {
+      if (loginChainMachine.isListed(chain.state, "flow_completed")) {
+        chain = loginChainMachine.transition(chain, "flow_completed", {}).snapshot;
+      }
       return undefined;
     }
     if (race.kind === "failed") {
+      if (loginChainMachine.isListed(chain.state, "flow_failed")) {
+        chain = loginChainMachine.transition(chain, "flow_failed", {}).snapshot;
+      }
       throw race.error;
     }
 
     const statuses = await mcpPort.status();
     if (hasPendingOAuthAuthorization(statuses)) {
+      // Surface a valid pending snapshot even when snapshot_surfaced is
+      // illegal locally (e.g. chain already cancelled/following): the
+      // pending authorization is real and must not be discarded.
+      if (loginChainMachine.isListed(chain.state, "snapshot_surfaced")) {
+        chain = loginChainMachine.transition(chain, "snapshot_surfaced", {}).snapshot;
+      }
       return {
         statuses,
         tools: await mcpPort.listTools(),
@@ -238,6 +262,9 @@ async function waitForOAuthAuthorizationSnapshot(
     }
   }
 
+  if (loginChainMachine.isListed(chain.state, "cancel")) {
+    chain = loginChainMachine.transition(chain, "cancel", {}).snapshot;
+  }
   return undefined;
 }
 
