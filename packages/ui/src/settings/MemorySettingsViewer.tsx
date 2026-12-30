@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import type { ProjectMemoryWorkspaceSummary } from "@kanbanos/services";
 import {
   TID_SETTINGS_MEMORY_COUNT,
@@ -16,6 +16,7 @@ import {
   testId,
 } from "@kanbanos/shared/test-ids";
 import { Alert, AlertDescription } from "@/components/ui/alert.js";
+import { useSharedNow } from "@/hooks/useSharedNow.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { FileDisplayIcon, resolveFileDisplayDescriptor } from "@/lib/fileDisplay.js";
 import { PluginScopeMenu } from "@/settings/PluginScopeMenu.js";
@@ -44,11 +45,7 @@ export function MemorySettingsViewer({
 }) {
   const { intl, locale } = useKanbanOSIntl();
   const [searchQuery, setSearchQuery] = useState("");
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const interval = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(interval);
-  }, []);
+  const now = useSharedNow(60_000);
   const formatMemoryCount = (count: number) =>
     intl.formatMessage(
       {

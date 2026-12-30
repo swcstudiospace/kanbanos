@@ -14,6 +14,7 @@ import {
   type KanbanOSProvider,
 } from "@kanbanos/shared";
 import { TID_CHAT_CONTEXT_USAGE_TRIGGER } from "@kanbanos/shared/test-ids";
+import { subscribeSharedClock } from "@/lib/shared-clock.js";
 import {
   Context,
   ContextContentBody,
@@ -399,21 +400,21 @@ export function ChatContextUsage({
       return;
     }
     setOpportunityNow(now);
-    let countdownTimer: number | undefined;
+    let countdownUnsubscribe: (() => void) | undefined;
     let urgentThresholdTimer: number | undefined;
     const startUrgentCountdown = () => {
       const update = () => {
         const currentNow = Date.now();
         setOpportunityNow(currentNow);
         const expired = (opportunityBadge.expiresAt ?? 0) <= currentNow;
-        if (expired && countdownTimer !== undefined) {
-          window.clearInterval(countdownTimer);
-          countdownTimer = undefined;
+        if (expired && countdownUnsubscribe !== undefined) {
+          countdownUnsubscribe();
+          countdownUnsubscribe = undefined;
         }
         return expired;
       };
       if (!update()) {
-        countdownTimer = window.setInterval(update, 1_000);
+        countdownUnsubscribe = subscribeSharedClock(1_000, update);
       }
     };
     const untilUrgent =
@@ -424,7 +425,7 @@ export function ChatContextUsage({
       urgentThresholdTimer = window.setTimeout(startUrgentCountdown, untilUrgent);
     }
     return () => {
-      if (countdownTimer !== undefined) window.clearInterval(countdownTimer);
+      if (countdownUnsubscribe !== undefined) countdownUnsubscribe();
       if (urgentThresholdTimer !== undefined) window.clearTimeout(urgentThresholdTimer);
     };
   }, [opportunityBadge.expiresAt, opportunityBadge.visible, resetSourceKey]);

@@ -705,10 +705,8 @@ export function CodeViewer({
       return;
     }
 
-    let animationFrame = 0;
-    let attempts = 0;
     const targetLine = focusedStartLine - firstLineNumber + 1;
-    const scrollToFocusedLine = () => {
+    const scrollToFocusedLine = (): boolean => {
       const container = viewerRef.current;
       const line = viewerRef.current
         ? findCodeViewerLineElement(viewerRef.current, targetLine)
@@ -726,7 +724,7 @@ export function CodeViewer({
         // 让目标行和其下评论同时出现；只写 scrollTop，避免 scrollIntoView 改变横向位置。
         container.scrollTop = Math.max(0, commentBottom - container.clientHeight + 12);
         container.scrollLeft = horizontalScrollLeft;
-        return;
+        return true;
       }
       if (container && line && fileLinkSpanEndLine !== undefined) {
         const spanEnd = findCodeViewerLineElement(
@@ -750,7 +748,7 @@ export function CodeViewer({
           );
           container.scrollLeft = horizontalScrollLeft;
           reportFocusRequestApplied(focusRequestId);
-          return;
+          return true;
         }
       } else if (container && line) {
         const containerRect = container.getBoundingClientRect();
@@ -761,20 +759,72 @@ export function CodeViewer({
         container.scrollTop = Math.max(0, lineCenter - container.clientHeight / 2);
         container.scrollLeft = horizontalScrollLeft;
         reportFocusRequestApplied(focusRequestId);
-        return;
+        return true;
       }
 
-      attempts += 1;
-      if (attempts < 45) {
-        animationFrame = window.requestAnimationFrame(scrollToFocusedLine);
-      }
+      return false;
     };
 
     // @pierre/diffs 的真实代码行位于异步创建的 Shadow DOM 中；仅传
-    // selectedLines 会高亮但不会定位。requestId 变化时短暂重试，确保同 tab 新评论可滚动。
-    animationFrame = window.requestAnimationFrame(scrollToFocusedLine);
+    // selectedLines 会高亮但不会定位。W3: 重试改由 shadow-root
+    // MutationObserver 驱动（与上方 gutter 补丁同一套 observeRoot 机制）：
+    // DOM 变化时再试，命中或达到原 45 次上限后断开观察，不再逐帧轮询。
+    const root = viewerRef.current;
+    const observers: MutationObserver[] = [];
+    const observedRoots = new WeakSet<Node>();
+    let animationFrame = 0;
+    let attempts = 0;
+    let settled = false;
+
+    const observeRoot = (target: ParentNode) => {
+      if (observedRoots.has(target)) {
+        return;
+      }
+      observedRoots.add(target);
+      const observer = new MutationObserver(scheduleAttempt);
+      observer.observe(target, { childList: true, subtree: true });
+      observers.push(observer);
+    };
+
+    const disconnectObservers = () => {
+      for (const observer of observers) {
+        observer.disconnect();
+      }
+    };
+
+    const attempt = () => {
+      if (settled) {
+        return;
+      }
+      attempts += 1;
+      if (scrollToFocusedLine() || attempts >= 45) {
+        settled = true;
+        disconnectObservers();
+        return;
+      }
+      observeRoot(root);
+      walkShadowRoots(root, (shadowRoot) => {
+        observeRoot(shadowRoot);
+      });
+    };
+
+    function scheduleAttempt() {
+      if (animationFrame || settled) {
+        return;
+      }
+      animationFrame = window.requestAnimationFrame(() => {
+        animationFrame = 0;
+        attempt();
+      });
+    }
+
+    attempt();
     return () => {
-      window.cancelAnimationFrame(animationFrame);
+      settled = true;
+      if (animationFrame) {
+        window.cancelAnimationFrame(animationFrame);
+      }
+      disconnectObservers();
     };
   }, [
     file.cacheKey,

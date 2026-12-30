@@ -2937,3 +2937,11 @@ exceptions:
     rule: unmanaged-new-file
     paths: [packages/ui/src/board/notionIssueMove.ts]
     reason: 看板 Notion 问题移动逻辑，与同目录 linearIssueMove.ts 对称，仅由看板移动控件调用；不新增状态 owner 或协议，ui 整体仍未受管 (SPE-52305)。
+  - id: w3-loops-to-continuums-shared-clock-dirwatch
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/lib/shared-clock.ts
+      - packages/ui/src/hooks/useSharedNow.ts
+      - packages/kanbanos-server-cli/src/runtime/dirWatch.ts
+      - packages/ui/src/v4/WorkflowNotificationHoleRow.tsx
+    reason: W3 loops→continuums 迁移的基础设施（KANBANOS-35）：UI 共享时钟是 23 处 wall-clock ticker 的单一 cadence 源，dirWatch 是 server-cli 状态文件等待的 fs.watch 唤醒原语；独立成文件避免继续膨胀既有文件，本次不接管 ui 与 kanbanos-server-cli 两个未受管模块。WorkflowNotificationHoleRow.tsx 是上游基线引入文件，本次仅把它的 30s 等待计时改接共享时钟，退出存量准入不在本次范围。

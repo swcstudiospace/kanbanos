@@ -1,5 +1,5 @@
 import { Hourglass, MessageCircleQuestion, Workflow } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import type {
   BackgroundResultOriginMeta,
   WorkflowBlockedMeta,
@@ -7,6 +7,7 @@ import type {
   WorkflowRunHole,
 } from "@kanbanos/shared/kanbanos-protocol-v4";
 import { CodeBlock, CodeBlockHeader } from "@/components/ai-elements/code-block.js";
+import { useSharedNow } from "@/hooks/useSharedNow.js";
 import { WorkflowNotificationHoleRow } from "@/v4/WorkflowNotificationHoleRow.js";
 import { ToolLayout } from "@/ToolCallBlocks/ToolLayout.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
@@ -173,11 +174,7 @@ function WorkflowNotificationBaseRow({
   const { intl } = useKanbanOSIntl();
 
   // 等待时长要在没有事件流时也照走（停驻的 run 恰恰不发事件），按固定间隔喂新的"现在"。
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useSharedNow(30_000);
 
   const openRunLink = onOpenRun ? (
     <button

@@ -9,6 +9,7 @@ import type {
   KanbanOSProviderAccountAccess,
 } from "@kanbanos/shared";
 import { toast } from "@/components/ui/toast.js";
+import { subscribeSharedClock } from "@/lib/shared-clock.js";
 import { useOptionalBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { useStableAccountAccess } from "@/hooks/useStableAccountAccess.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
@@ -708,8 +709,7 @@ export function useCodingPlanQuotaResetUi({
     if (!anyUsable) {
       return;
     }
-    const ticker = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(ticker);
+    return subscribeSharedClock(1_000, (reading) => setNow(reading.nowMs));
   }, [enabled, fiveHourEntry, weekEntry]);
 
   // completed 短提示窗口：取两类中最近的未过期到期时刻定时刷新，逐个到期后自动停止。

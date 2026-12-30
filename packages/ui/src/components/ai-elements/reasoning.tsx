@@ -7,6 +7,7 @@
 "use client";
 
 import { SummaryPreviewContext } from "@/v4/conversationRowContext.js";
+import { subscribeSharedClock } from "@/lib/shared-clock.js";
 
 import { useControllableState } from "@radix-ui/react-use-controllable-state";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../ui/collapsible.js";
@@ -136,9 +137,7 @@ export const Reasoning = memo(
         setDuration(Math.max(1, Math.ceil((Date.now() - startTimeRef.current) / MS_IN_S)));
       };
 
-      updateDuration();
-      const durationTimer = window.setInterval(updateDuration, MS_IN_S);
-      return () => window.clearInterval(durationTimer);
+      return subscribeSharedClock(MS_IN_S, updateDuration);
     }, [isOpen, isStreaming, setDuration]);
 
     useEffect(() => {

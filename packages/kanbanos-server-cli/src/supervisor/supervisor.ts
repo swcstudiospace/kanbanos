@@ -69,7 +69,29 @@ export class Supervisor {
   private readonly releaseManager: ReleaseManager;
   private core: ChildProcess | undefined;
   private control: Awaited<ReturnType<typeof createControlServer>> | undefined;
-  private state: LifecycleState = "stopped";
+  private _state: LifecycleState = "stopped";
+  private readonly stateChangeListeners = new Set<() => void>();
+
+  private get state(): LifecycleState {
+    return this._state;
+  }
+
+  private set state(next: LifecycleState) {
+    if (this._state === next) return;
+    this._state = next;
+    for (const listener of [...this.stateChangeListeners]) listener();
+  }
+
+  /**
+   * W3: 生命周期状态变化通知——waitForUpdateReady / waitForSupervisorReady
+   * 现在等这个事件面，不再轮询 status()。返回退订函数。
+   */
+  public onStateChange(listener: () => void): () => void {
+    this.stateChangeListeners.add(listener);
+    return () => {
+      this.stateChangeListeners.delete(listener);
+    };
+  }
   private generation = 0;
   private host: string | null = null;
   private port: number | null = null;
@@ -337,6 +359,7 @@ export class Supervisor {
       await waitForUpdateReady(
         () => this.state,
         this.options.coreReadyTimeoutMs ?? CORE_READY_TIMEOUT_MS,
+        (listener) => this.onStateChange(listener),
       );
       await this.releaseManager.completeUpdate();
       log.info("release applied", { version: pending.version });
@@ -376,6 +399,7 @@ export class Supervisor {
           await waitForUpdateReady(
             () => this.state,
             this.options.coreReadyTimeoutMs ?? CORE_READY_TIMEOUT_MS,
+            (listener) => this.onStateChange(listener),
           );
         } catch (rollbackError) {
           log.error("previous release rollback failed", rollbackError);

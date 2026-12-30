@@ -80,14 +80,19 @@ export function useWebRemoteControlStatus({
       // main 已经是远控 session/transport 状态事实源，这里优先消费事件推送，轮询只保留为旧平台兜底。
       applyStatus(nextStatus);
     });
-    const intervalId = window.setInterval(() => {
-      void syncStatus();
-    }, intervalMs);
+    // W3: 平台提供状态变化推送时不再并行轮询；轮询只作无推送平台的兜底，
+    // 与上方注释声明的口径一致（此前是无条件并行）。
+    const intervalId =
+      disposeStatusChanged === undefined
+        ? window.setInterval(() => {
+            void syncStatus();
+          }, intervalMs)
+        : undefined;
 
     return () => {
       disposed = true;
       disposeStatusChanged?.();
-      window.clearInterval(intervalId);
+      if (intervalId !== undefined) window.clearInterval(intervalId);
     };
   }, [enabled, intervalMs, platform]);
 

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { watch, type FSWatcher } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { basename, dirname } from "node:path";
 import {
   ModelConfigRules,
   ProviderConfigMap,
@@ -37,6 +39,9 @@ export class NodePersonalProviderConfigRepository implements PersonalProviderCon
   readonly #listeners = new Set<(reason: string) => void>();
   #pollingTimer: ReturnType<typeof setTimeout> | null = null;
   #pollingInFlight = false;
+  #watcher: FSWatcher | null = null;
+  #watchUnavailable = false;
+  #watchChangePending = false;
   #writeGeneration = 0;
   #pollingErrorActive = false;
   #observedRevision: string | null = null;
@@ -109,6 +114,8 @@ export class NodePersonalProviderConfigRepository implements PersonalProviderCon
     this.#disposed = true;
     if (this.#pollingTimer) clearTimeout(this.#pollingTimer);
     this.#pollingTimer = null;
+    this.#watcher?.close();
+    this.#watcher = null;
     this.#listeners.clear();
   }
 
@@ -181,19 +188,53 @@ export class NodePersonalProviderConfigRepository implements PersonalProviderCon
   }
 
   #ensurePolling(): void {
-    // 轮询在飞时 timer 已清空；显式 read/update 的 finally 不能再排入第二轮。
-    if (
-      this.#pollingIntervalMs === false ||
-      this.#pollingTimer ||
-      this.#pollingInFlight ||
-      this.#disposed
-    )
+    if (this.#pollingIntervalMs === false || this.#disposed) return;
+    // W3: fs.watch 配置文件所在目录是主变化源（写入是同目录原子改名，
+    // #pollOnce 本身按内容版本幂等）；定时轮询只在 watch 建立失败时保留。
+    if (!this.#watchUnavailable) {
+      this.#ensureWatching();
       return;
+    }
+    // 轮询在飞时 timer 已清空；显式 read/update 的 finally 不能再排入第二轮。
+    if (this.#pollingTimer || this.#pollingInFlight) return;
     this.#pollingTimer = setTimeout(() => {
       this.#pollingTimer = null;
       void this.#pollOnce();
     }, this.#pollingIntervalMs);
     this.#pollingTimer.unref?.();
+  }
+
+  #ensureWatching(): void {
+    if (this.#watcher || this.#disposed) return;
+    const fileName = basename(this.#filePath);
+    try {
+      const watcher = watch(dirname(this.#filePath), (_event, changedName) => {
+        if (changedName !== null && changedName !== fileName) return;
+        this.#onWatchedChange();
+      });
+      watcher.on("error", () => {
+        // watch 失效后回退到定时轮询（#ensurePolling 的 fallback 路径）。
+        if (this.#watcher === watcher) this.#watcher = null;
+        this.#watchUnavailable = true;
+        watcher.close();
+        this.#ensurePolling();
+      });
+      watcher.unref?.();
+      this.#watcher = watcher;
+    } catch {
+      this.#watchUnavailable = true;
+      this.#ensurePolling();
+    }
+  }
+
+  #onWatchedChange(): void {
+    if (this.#disposed) return;
+    if (this.#pollingInFlight) {
+      // 在飞的读取可能早于本次写入；本轮结束后立刻再读一次，不能丢变化。
+      this.#watchChangePending = true;
+      return;
+    }
+    void this.#pollOnce();
   }
 
   async #pollOnce(): Promise<void> {
@@ -221,7 +262,12 @@ export class NodePersonalProviderConfigRepository implements PersonalProviderCon
       }
     } finally {
       this.#pollingInFlight = false;
-      this.#ensurePolling();
+      if (this.#watchChangePending) {
+        this.#watchChangePending = false;
+        void this.#pollOnce();
+      } else {
+        this.#ensurePolling();
+      }
     }
   }
 

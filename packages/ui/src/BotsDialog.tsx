@@ -32,6 +32,7 @@ import { useConfirmDialog } from "@/hooks/useConfirmDialog.js";
 import { useServices } from "@/hooks/useServices.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { isImeComposingKeyEvent } from "@/lib/imeComposition.js";
+import { subscribeSharedClock } from "@/lib/shared-clock.js";
 import { logger } from "@/logger.js";
 import {
   BOT_PROVIDERS,
@@ -154,11 +155,10 @@ export function BotsDialog({
 
   useEffect(() => {
     if (!open || !bindCode) return undefined;
-    setNowMs(Date.now());
     // Bugfix: 绑定码缩短到 30 秒后，1 秒刷新会让进度条明显跳格。
     // 这里用更细的节奏驱动动画，文字仍由 formatBindCountdown 按秒展示。
-    const timer = window.setInterval(() => setNowMs(Date.now()), 250);
-    return () => window.clearInterval(timer);
+    // W3: 250ms 节奏改走共享时钟（lib/shared-clock），订阅时先喂一次当前读数。
+    return subscribeSharedClock(250, (reading) => setNowMs(reading.nowMs));
   }, [bindCode, open]);
 
   useEffect(() => {

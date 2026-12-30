@@ -5,6 +5,7 @@ import type {
   WorkflowRunState,
 } from "@kanbanos/shared/kanbanos-protocol-v4";
 import { cn } from "@/components/lib/utils.js";
+import { useSharedNow } from "@/hooks/useSharedNow.js";
 import { phaseDisplayName } from "@/components/workflow-graph/phase-name.js";
 import type { WorkflowCausalityGraphData } from "@/components/workflow-graph/types.js";
 import type { WorkflowTimelineModel } from "@/components/workflow-timeline/timeline-model.js";
@@ -176,16 +177,10 @@ export const WorkflowRunPhaseList = memo(function WorkflowRunPhaseList({
   }, [landed]);
 
   // 等待时长要自己走：一个在等答案（或等补全）的 run **恰恰不发事件**。定时器只在有人在等时存在。
-  const [now, setNow] = useState(() => Date.now());
   const hasQuestions =
     pendingQuestions.length > 0 ||
     model.stations.some((station) => station.hole?.state === "waiting");
-  useEffect(() => {
-    if (!hasQuestions) return undefined;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), QUESTION_TICK_MS);
-    return () => clearInterval(timer);
-  }, [hasQuestions]);
+  const now = useSharedNow(QUESTION_TICK_MS, hasQuestions);
   // 正在等补全的留白自己展开（与正在运行的站同一条规则：它是当前站）。
   const waitingHoleKey = model.stations
     .filter((station) => station.hole?.state === "waiting")

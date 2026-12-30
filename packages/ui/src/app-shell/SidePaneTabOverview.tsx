@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronsDownIcon, XIcon } from "lucide-react";
 import { cn } from "@/components/lib/utils.js";
+import { useSharedNow } from "@/hooks/useSharedNow.js";
 import { Button } from "@/components/ui/button.js";
 import {
   Command,
@@ -53,7 +54,7 @@ export function SidePaneTabOverview({
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [currentTime, setCurrentTime] = useState(() => Date.now());
+  const currentTime = useSharedNow(60_000, open);
   const queryParts = useMemo(() => normalizeSearchQuery(query), [query]);
   const tabItems = useMemo(
     () =>
@@ -120,16 +121,6 @@ export function SidePaneTabOverview({
     [queryParts, recentClosedItems],
   );
   const hasAnySearchResult = filteredTabItems.length > 0 || filteredRecentClosedItems.length > 0;
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    setCurrentTime(Date.now());
-    const interval = window.setInterval(() => setCurrentTime(Date.now()), 60_000);
-    return () => window.clearInterval(interval);
-  }, [open]);
 
   return (
     <Popover
