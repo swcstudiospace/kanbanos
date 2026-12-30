@@ -96,10 +96,36 @@ const MAX_TOKEN_FIELDS = ["max_tokens", "max_completion_tokens", "max_output_tok
 function escapeForgedBlockHeaders(text: string): string {
   return text
     .replace(
-      /^([ \t]*)\[(system|user|assistant|tool(?: result(?:\s*\([^)]*\))?)?)\]/gm,
+      /^([ \t]*)\[(system|user|assistant|tool(?: result(?:\s*\([^)]*\))?)?)\s*\]/gim,
       "$1\\[$2]",
     )
-    .replace(/^([ \t]*)\[(assistant called tool )/gm, "$1\\[$2");
+    .replace(/^([ \t]*)\[(assistant called tool )/gim, "$1\\[$2");
+}
+
+const CANCEL_TIMEOUT_MS = 2_000;
+// Gateway statuses a proxy/network blip surfaces as; other non-ok poll
+// responses are refusals and stay terminal (see waitForCompletion).
+const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504]);
+
+function markTransient<T extends Error>(error: T): T {
+  Object.assign(error, { isTransientBridgeError: true });
+  return error;
+}
+
+function isTransientBridgeError(error: unknown): boolean {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { isTransientBridgeError?: unknown }).isTransientBridgeError === true
+  ) {
+    return true;
+  }
+  return error instanceof Error && error.message.startsWith("Muse bridge is unreachable");
+}
+
+function bridgeRefusalError(action: string, status: number, body: Record<string, unknown>): Error {
+  const error = new Error(bridgeRefusalMessage(action, status, body));
+  return TRANSIENT_HTTP_STATUSES.has(status) ? markTransient(error) : error;
 }
 
 interface BridgeEvent {
@@ -175,7 +201,10 @@ async function readBridgeJson(response: Response): Promise<Record<string, unknow
   try {
     payload = await response.json();
   } catch {
-    throw new Error(`Muse bridge returned an unreadable response (HTTP ${response.status})`);
+    const error = new Error(
+      `Muse bridge returned an unreadable response (HTTP ${response.status})`,
+    );
+    throw TRANSIENT_HTTP_STATUSES.has(response.status) ? markTransient(error) : error;
   }
   const record = asRecord(payload);
   if (record === undefined) {
@@ -470,8 +499,10 @@ export function createMuseBridgeFetch(
         response = await underlying(`${root}${path}`, { ...init2, redirect: "error" });
       } catch (error) {
         if (signal?.aborted === true) throw error;
-        throw new Error(
-          `Muse bridge is unreachable at ${root} (${path}): ${error instanceof Error ? error.message : String(error)}`,
+        throw markTransient(
+          new Error(
+            `Muse bridge is unreachable at ${root} (${path}): ${error instanceof Error ? error.message : String(error)}`,
+          ),
         );
       }
       return { response, body: await readBridgeJson(response) };
@@ -509,16 +540,36 @@ export function createMuseBridgeFetch(
       }
     }
 
-    const cancelDispatch = async (): Promise<void> => {
+    // Best effort and bounded: resolves true only when the bridge confirms
+    // the cancel (ok response) within CANCEL_TIMEOUT_MS, so a hung or
+    // refused cancel neither blocks the caller's abort nor is reported as
+    // a successful cancel. The race bounds the wait even if the transport
+    // ignores the abort signal.
+    const cancelDispatch = async (): Promise<boolean> => {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error(`Muse bridge cancel timed out after ${CANCEL_TIMEOUT_MS}ms`));
+        }, CANCEL_TIMEOUT_MS);
+      });
       try {
-        await underlying(`${root}/dispatch/${dispatchId}/cancel`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ reason: "cancelled by the KanbanOS caller" }),
-          redirect: "error",
-        });
+        const response = await Promise.race([
+          underlying(`${root}/dispatch/${encodeURIComponent(dispatchId)}/cancel`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ reason: "cancelled by the KanbanOS caller" }),
+            redirect: "error",
+            signal: controller.signal,
+          }),
+          timeout,
+        ]);
+        return response.ok;
       } catch {
-        // Best effort: the abort error below is the caller's answer.
+        return false;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
       }
     };
 
@@ -527,31 +578,33 @@ export function createMuseBridgeFetch(
       // On resume the event log replays from seq 0: the first page only
       // primes the cursor, so a historical hitl.question cannot re-pause.
       let eventsPrimed = !isResuming;
-      const cancelledError = () =>
+      const cancelledError = (cancelConfirmed: boolean) =>
         new Error(
-          `Muse bridge dispatch ${dispatchId} cancelled by the caller (bridge cancel route called)`,
+          `Muse bridge dispatch ${dispatchId} cancelled by the caller (${cancelConfirmed ? "bridge cancel route called" : "bridge cancel route did not confirm cancellation; remote dispatch may still be running"})`,
         );
       const deadlineAt =
         options.maxWaitMs !== undefined ? Date.now() + options.maxWaitMs : undefined;
+      let transientFailures = 0;
       for (;;) {
         if (signal?.aborted === true) {
-          await cancelDispatch();
-          throw cancelledError();
+          throw cancelledError(await cancelDispatch());
         }
         if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+          // Same best-effort cancel as the abort paths: leaving the remote
+          // session running would orphan it and a caller retry would start
+          // a second session for the same work.
+          await cancelDispatch();
           throw new Error(
             `Muse bridge dispatch ${dispatchId} did not reach a terminal status within ${options.maxWaitMs}ms; refusing to poll indefinitely`,
           );
         }
         try {
           const eventsPage = await bridgeFetch(
-            `/dispatch/${dispatchId}/events?after=${after}&limit=${EVENT_PAGE_LIMIT}`,
+            `/dispatch/${encodeURIComponent(dispatchId)}/events?after=${after}&limit=${EVENT_PAGE_LIMIT}`,
             { method: "GET", headers, ...(signal === undefined ? {} : { signal }) },
           );
           if (!eventsPage.response.ok) {
-            throw new Error(
-              bridgeRefusalMessage("event read", eventsPage.response.status, eventsPage.body),
-            );
+            throw bridgeRefusalError("event read", eventsPage.response.status, eventsPage.body);
           }
           const events = Array.isArray(eventsPage.body["events"])
             ? (eventsPage.body["events"] as BridgeEvent[])
@@ -595,15 +648,13 @@ export function createMuseBridgeFetch(
           } else {
             eventsPrimed = true;
           }
-          const recordPage = await bridgeFetch(`/dispatch/${dispatchId}`, {
+          const recordPage = await bridgeFetch(`/dispatch/${encodeURIComponent(dispatchId)}`, {
             method: "GET",
             headers,
             ...(signal === undefined ? {} : { signal }),
           });
           if (!recordPage.response.ok) {
-            throw new Error(
-              bridgeRefusalMessage("dispatch read", recordPage.response.status, recordPage.body),
-            );
+            throw bridgeRefusalError("dispatch read", recordPage.response.status, recordPage.body);
           }
           const record: DispatchRecord = recordPage.body;
           const status = typeof record.status === "string" ? record.status : "";
@@ -629,6 +680,7 @@ export function createMuseBridgeFetch(
           if (pendingHitl !== undefined) {
             throw new MuseBridgeHitlPauseError(dispatchId, pendingHitl.hitlId);
           }
+          transientFailures = 0;
           await sleep(pollIntervalMs, signal);
         } catch (error) {
           if (error instanceof MuseBridgeHitlPauseError) throw error;
@@ -636,8 +688,27 @@ export function createMuseBridgeFetch(
           // must still cancel the remote dispatch — the fetch rejecting
           // with AbortError does not stop the bridge-side session.
           if (signal?.aborted === true || isAbortError(error)) {
-            await cancelDispatch();
-            throw cancelledError();
+            throw cancelledError(await cancelDispatch());
+          }
+          // Transient poll failures (unreachable/gateway blip on the
+          // idempotent GETs) are retried with backoff until abort/deadline:
+          // the dispatch may still complete bridge-side, and failing here
+          // would make the caller's retry POST a duplicate dispatch.
+          // Malformed and refused (non-gateway) responses stay terminal.
+          if (isTransientBridgeError(error)) {
+            transientFailures += 1;
+            if (deadlineAt !== undefined && Date.now() >= deadlineAt) continue;
+            const backoffMs = pollIntervalMs * 2 ** Math.min(transientFailures - 1, 10);
+            const waitMs =
+              deadlineAt !== undefined
+                ? Math.min(backoffMs, Math.max(0, deadlineAt - Date.now()))
+                : backoffMs;
+            try {
+              await sleep(waitMs, signal);
+            } catch {
+              throw cancelledError(await cancelDispatch());
+            }
+            continue;
           }
           throw error;
         }
