@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { generateText, streamText } from "ai";
 import {
@@ -490,5 +491,117 @@ describe("muse-bridge wire mapping", () => {
         (request) => request.method === "POST" && request.path === "/dispatch/dsp-fake123/cancel",
       ),
     ).toBe(true);
+  });
+
+  it("ships no max_tokens mapping for muse-bridge in either builtin config (F-1)", () => {
+    const findSpecs = (value: unknown, found: Record<string, unknown>[]): void => {
+      if (Array.isArray(value)) value.forEach((entry) => findSpecs(entry, found));
+      else if (typeof value === "object" && value !== null) {
+        const record = value as Record<string, unknown>;
+        if (record["apiTypeMatch"] === "muse-bridge") found.push(record);
+        Object.values(record).forEach((entry) => findSpecs(entry, found));
+      }
+    };
+    for (const name of ["kanbanos-builtin.json", "kanbanos-builtin.test.json"]) {
+      const parsed = JSON.parse(
+        readFileSync(new URL(`../../../../../config/provider/${name}`, import.meta.url), "utf8"),
+      ) as unknown;
+      const found: Record<string, unknown>[] = [];
+      findSpecs(parsed, found);
+      expect(found.length).toBeGreaterThan(0);
+      for (const rule of found) {
+        const specs = (rule["config"] as { optionSpecs?: Record<string, { map?: string }> })
+          .optionSpecs;
+        if (specs?.["maxOutputTokens"]?.map !== undefined) {
+          expect(specs["maxOutputTokens"].map).not.toContain("max_tokens");
+          expect(specs["maxOutputTokens"].map).not.toContain("maxOutputTokens");
+        }
+      }
+    }
+  });
+
+  it("treats placeholder hosts with trailing slash/casing as unconfigured (F-2)", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"] });
+    for (const baseUrl of ["https://MUSE-BRIDGE.INVALID/", "https://muse-bridge.invalid/"]) {
+      const shim = createMuseBridgeFetch(bridge.fetchFn, {
+        apiKey: "bridge-token",
+        baseUrl,
+        pollIntervalMs: 1,
+      });
+      await expect(shim(CHAT_URL, { method: "POST", ...chatRequest("ember") })).rejects.toThrow(
+        "not configured",
+      );
+    }
+    expect(bridge.fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("does not jump the event cursor past unseen seqs on already-seen pages (F-3)", async () => {
+    const pages = [
+      { events: [{ seq: 2, class: "progress" }, { seq: 2, class: "progress" }], last_seq: 2 },
+      { events: [{ seq: 1, class: "progress" }, { seq: 2, class: "progress" }], last_seq: 2 },
+      { events: [{ seq: 3, class: "hitl.question", payload: { hitl_id: "h-f3" } }], last_seq: 3 },
+    ];
+    let pageIndex = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith("/events")) {
+        const page = pages[Math.min(pageIndex, pages.length - 1)];
+        pageIndex += 1;
+        return Response.json(page);
+      }
+      return Response.json({ dispatch_id: "dsp-f3", status: "RUNNING", summary: "", open_hitl: [] });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, {
+      apiKey: "bridge-token",
+      baseUrl: "https://bridge.example.test:8443",
+      pollIntervalMs: 1,
+      maxWaitMs: 2_000,
+      resumeDispatchId: "dsp-f3",
+    });
+    const body = JSON.stringify({ model: "wonder", max_tokens: 32, messages: [] });
+    await expect(shim(CHAT_URL, { method: "POST", body })).rejects.toBeInstanceOf(
+      MuseBridgeHitlPauseError,
+    );
+  });
+
+  it("cancels the remote dispatch when the downstream stream is cancelled (F-4)", async () => {
+    const bridge = createFakeBridge({ statuses: ["QUEUED"], summary: "" });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, {
+      apiKey: "bridge-token",
+      baseUrl: "https://bridge.example.test:8443",
+      pollIntervalMs: 1,
+    });
+    const response = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember", true) });
+    const reader = response.body?.getReader();
+    expect(reader).toBeDefined();
+    await reader!.read();
+    await reader!.cancel();
+    await vi.waitFor(() =>
+      expect(
+        bridge.requests.some(
+          (request) => request.method === "POST" && request.path === "/dispatch/dsp-fake123/cancel",
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("resumes without prompt/model/max-token validation on the retry (F-5)", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "resumed ok" });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, {
+      apiKey: "bridge-token",
+      baseUrl: "https://bridge.example.test:8443",
+      pollIntervalMs: 1,
+      resumeDispatchId: "dsp-fake123",
+    });
+    const body = JSON.stringify({ model: "wonder", max_tokens: 32, messages: [] });
+    const response = await shim(CHAT_URL, { method: "POST", body });
+    expect(response.status).toBe(200);
+    expect(
+      ((await response.json()) as { choices: { message: { content: string } }[] }).choices[0]
+        ?.message.content,
+    ).toBe("resumed ok");
+    expect(
+      bridge.requests.some((request) => request.method === "POST" && request.path === "/dispatch"),
+    ).toBe(false);
   });
 });

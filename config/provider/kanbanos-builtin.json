@@ -9540,7 +9540,7 @@
           "config": {
             "optionSpecs": {
               "maxOutputTokens": {
-                "map": "{\"max_tokens\": maxOutputTokens}"
+                "map": "{}"
               }
             }
           }

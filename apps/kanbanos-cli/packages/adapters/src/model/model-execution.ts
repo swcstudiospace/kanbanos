@@ -229,6 +229,14 @@ const pinAwareFetch: ProviderFetch = async (input, init) =>
     ? (await loadUndici()).fetch(input as string, init)
     : globalThis.fetch(input, init);
 
+function isMuseBridgePlaceholderBaseUrl(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl.trim()).hostname.toLowerCase() === "muse-bridge.invalid";
+  } catch {
+    return false;
+  }
+}
+
 export class AiSdkModelExecution {
   private readonly env: EnvRecord;
   private readonly defaultHeaders: Record<string, string>;
@@ -1037,7 +1045,7 @@ export class AiSdkModelExecution {
                         // 占位 baseUrl 不是端点：不传给 shim，迫使它走落盘/环境解析
                         // 并在两者皆无时大声失败；显式配置的真实 baseUrl 仍可作回落。
                         ...(providerConfig.baseURL &&
-                        providerConfig.baseURL !== "https://muse-bridge.invalid"
+                        !isMuseBridgePlaceholderBaseUrl(providerConfig.baseURL)
                           ? { baseUrl: providerConfig.baseURL }
                           : {}),
                         resolveEndpoint: () => this.resolveMuseBridgeEndpoint(),

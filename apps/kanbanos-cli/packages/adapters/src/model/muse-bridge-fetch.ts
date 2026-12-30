@@ -142,6 +142,11 @@ function bridgeRoot(rawEndpoint: string): string {
   if (url.username !== "" || url.password !== "") {
     throw new Error("Muse bridge endpoint must not embed credentials in its URL; refusing to dispatch");
   }
+  if (url.hostname.toLowerCase() === "muse-bridge.invalid") {
+    throw new Error(
+      "Muse bridge endpoint is not configured: 'muse-bridge.invalid' is the template placeholder, not a bridge endpoint; set the persisted muse-bridge:endpoint credential or KANBANOS_MUSE_BRIDGE_URL, refusing to dispatch",
+    );
+  }
   const path = url.pathname.replace(/\/+$/, "").replace(/\/(provider|chat\/completions)$/, "");
   return `${url.origin}${path}`;
 }
@@ -368,7 +373,24 @@ export function createMuseBridgeFetch(
         "Muse bridge token is missing: connect the Muse AI bridge first (museBridge/connect persists the token the Muse provider materialises from); refusing to send an unauthenticated dispatch",
       );
     }
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined) ?? undefined;
+    const callerSignal =
+      init?.signal ?? (input instanceof Request ? input.signal : undefined) ?? undefined;
+    // Effective signal for every bridge wait: forwards a caller abort and
+    // is also aborted by a downstream stream cancel (below), so cancelling
+    // the ReadableStream stops polling and cancels the remote dispatch.
+    const streamCancelController = new AbortController();
+    if (callerSignal !== undefined) {
+      if (callerSignal.aborted) {
+        streamCancelController.abort();
+      } else {
+        callerSignal.addEventListener("abort", () => streamCancelController.abort(), {
+          once: true,
+        });
+      }
+    }
+    const signal: AbortSignal = streamCancelController.signal;
+    const resumeDispatchId = options.resumeDispatchId?.trim() ?? "";
+    const isResuming = resumeDispatchId !== "";
 
     let requestText: string;
     try {
@@ -387,27 +409,36 @@ export function createMuseBridgeFetch(
     try {
       requestBody = asRecord(JSON.parse(requestText) as unknown) ?? {};
     } catch {
-      throw new Error("Muse bridge request body is not valid JSON; refusing to fabricate a prompt");
+      if (!isResuming) {
+        throw new Error("Muse bridge request body is not valid JSON; refusing to fabricate a prompt");
+      }
+      requestBody = {};
     }
-    const model = typeof requestBody["model"] === "string" ? requestBody["model"].trim() : "";
-    if (model === "") {
-      throw new Error("Muse bridge request carries no model id; refusing to dispatch");
-    }
-    if (model === "wonder") {
-      throw new Error(
-        "Muse bridge tier 'wonder' is escalation-only and requires a dispatch reason; it is not a selectable model and the muse-bridge shim will not dispatch it",
-      );
-    }
-    for (const field of MAX_TOKEN_FIELDS) {
-      if (requestBody[field] !== undefined) {
+    const rawModel = typeof requestBody["model"] === "string" ? requestBody["model"].trim() : "";
+    // On resume nothing from the request body is sent (only the dispatch
+    // id is polled), so prompt/model/max-token validation is skipped and
+    // the response model falls back to the default tier.
+    const model = isResuming ? (rawModel !== "" && rawModel !== "wonder" ? rawModel : "ember") : rawModel;
+    if (!isResuming) {
+      if (model === "") {
+        throw new Error("Muse bridge request carries no model id; refusing to dispatch");
+      }
+      if (model === "wonder") {
         throw new Error(
-          `Muse bridge does not support a max output token limit (${field} is unsupported by the dispatch protocol); refusing to silently drop it — remove the configured limit or use a provider that enforces it`,
+          "Muse bridge tier 'wonder' is escalation-only and requires a dispatch reason; it is not a selectable model and the muse-bridge shim will not dispatch it",
         );
+      }
+      for (const field of MAX_TOKEN_FIELDS) {
+        if (requestBody[field] !== undefined) {
+          throw new Error(
+            `Muse bridge does not support a max output token limit (${field} is unsupported by the dispatch protocol); refusing to silently drop it — remove the configured limit or use a provider that enforces it`,
+          );
+        }
       }
     }
     const messages = Array.isArray(requestBody["messages"]) ? requestBody["messages"] : [];
     const prompt = renderMuseBridgePrompt(messages);
-    if (prompt.trim() === "") {
+    if (!isResuming && prompt.trim() === "") {
       throw new Error("Muse bridge request carries an empty conversation; refusing to dispatch");
     }
     const streaming = requestBody["stream"] === true;
@@ -441,7 +472,6 @@ export function createMuseBridgeFetch(
       return { response, body: await readBridgeJson(response) };
     };
 
-    const resumeDispatchId = options.resumeDispatchId?.trim() ?? "";
     let dispatchId = resumeDispatchId;
     if (dispatchId === "") {
       // Model listing: the roster is the bridge's own truth for tier ids.
@@ -519,15 +549,29 @@ export function createMuseBridgeFetch(
             ? (eventsPage.body["events"] as BridgeEvent[])
             : [];
           let advancedTo = after;
+          let hasUsableSeq = false;
           for (const event of events) {
             const seq = parseSeq(event.seq);
-            if (seq !== undefined && seq > advancedTo) advancedTo = seq;
+            if (seq !== undefined) {
+              hasUsableSeq = true;
+              if (seq > advancedTo) advancedTo = seq;
+            }
           }
           const lastSeq = parseSeq(eventsPage.body["last_seq"]);
-          if (lastSeq !== undefined && lastSeq > advancedTo) advancedTo = lastSeq;
-          // Unsequenced pages (no usable seq/last_seq) must still move the
-          // cursor, or the same page is refetched every poll forever.
-          after = advancedTo > after ? advancedTo : events.length > 0 ? after + events.length : after;
+          if (lastSeq !== undefined) {
+            hasUsableSeq = true;
+            if (lastSeq > advancedTo) advancedTo = lastSeq;
+          }
+          // Advance by count only for pages with no usable seq/last_seq;
+          // a sequenced page at/below the cursor must not jump past unseen
+          // seqs (e.g. a later hitl.question). Unsequenced pages must still
+          // move the cursor, or the same page is refetched every poll.
+          after =
+            advancedTo > after
+              ? advancedTo
+              : !hasUsableSeq && events.length > 0
+                ? after + events.length
+                : after;
           for (const event of events) {
             if (event.class === "hitl.question") {
               const hitlId = asRecord(event.payload)?.["hitl_id"];
@@ -602,11 +646,13 @@ export function createMuseBridgeFetch(
     }
 
     const encoder = new TextEncoder();
+    let streamCancelled = false;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
           controller.enqueue(encoder.encode(sseChunk(model, { role: "assistant", content: "" }, null)));
           const summary = await waitForCompletion();
+          if (streamCancelled) return;
           if (summary !== "") {
             controller.enqueue(encoder.encode(sseChunk(model, { content: summary }, null)));
           }
@@ -614,8 +660,18 @@ export function createMuseBridgeFetch(
           controller.enqueue(encoder.encode("data: [DONE]\n\n"));
           controller.close();
         } catch (error) {
-          controller.error(error);
+          if (!streamCancelled) {
+            try {
+              controller.error(error);
+            } catch {
+              // Stream already closed/cancelled; nothing left to signal.
+            }
+          }
         }
+      },
+      cancel() {
+        streamCancelled = true;
+        streamCancelController.abort();
       },
     });
     return new Response(stream, {
