@@ -131,6 +131,11 @@ describe("login chain machine — authorization-code and follower flows", () => 
     expect(loginChainMachine.transition(pending, "flow_failed", {}).to).toBe("failed");
   });
 
+  it("authorization_code_pending and following_authorization can be cancelled", () => {
+    expect(drive(idle, "begin_authorization_flow", "cancel").state).toBe("cancelled");
+    expect(drive(idle, "begin_following", "cancel").state).toBe("cancelled");
+  });
+
   it("a surfaced snapshot moves the chain to following_authorization", () => {
     const end = drive(idle, "begin_authorization_flow", "snapshot_surfaced");
     expect(end.state).toBe("following_authorization");

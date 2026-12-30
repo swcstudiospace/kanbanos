@@ -28,17 +28,18 @@ import type { Machine } from "#continuum/kernel";
  * - `followAuthorization` (adapters/mcp/oauth-interactive.ts): the
  *   follower starts in `following_authorization`; a changed pending URL
  *   is `url_projected` (the URL is carried in the machine data); newer
- *   canonical credentials are `credentials_materialized`. The follower's
- *   deadline/abort simply stop waiting — the authorization is still
- *   pending elsewhere, so the machine stays in `following_authorization`;
- *   no terminal event is fabricated for them.
+ *   canonical credentials are `credentials_materialized` (captured, and
+ *   the wait ends on the resulting `materialized` snapshot). The
+ *   follower's deadline/abort stop waiting by firing `cancel` on this
+ *   local chain — the authorization itself is still pending elsewhere;
+ *   only this waiter's chain is cancelled.
  * - `waitForOAuthAuthorizationSnapshot` (bootstrap/kanbanos-protocol/
  *   mcp.ts): starts in `authorization_code_pending`; the connect promise
  *   settling is `flow_completed` / `flow_failed`; a pending-authorization
  *   snapshot surfacing is `snapshot_surfaced`, after which the flow is
- *   being followed (by the UI) to completion. Its 5 s deadline is a
- *   waiter's bound, not a flow event — the machine stays in
- *   `authorization_code_pending` when the waiter gives up.
+ *   being followed (by the UI) to completion. Its 5 s deadline fires
+ *   `cancel` on this local chain when the waiter gives up — the flow
+ *   continues elsewhere, but the waiter's own chain terminates.
  * - The UI polling outcome handling (`useRootOAuthEffects.ts` via
  *   `oauthLoginAttemptGuard.ts`): `shouldApplyOAuthPollingFailure` is a
  *   projection of this machine's states — a late failure applies only
@@ -212,6 +213,7 @@ export const loginChainMachine: Machine<
     },
     { from: "authorization_code_pending", event: "flow_completed", to: "materialized" },
     { from: "authorization_code_pending", event: "flow_failed", to: "failed" },
+    { from: "authorization_code_pending", event: "cancel", to: "cancelled" },
     { from: "following_authorization", event: "credentials_materialized", to: "materialized" },
     {
       from: "following_authorization",
@@ -223,6 +225,7 @@ export const loginChainMachine: Machine<
       }),
     },
     { from: "following_authorization", event: "validation_started", to: "validating" },
+    { from: "following_authorization", event: "cancel", to: "cancelled" },
     { from: "validating", event: "validation_succeeded", to: "materialized" },
     { from: "validating", event: "validation_failed", to: "failed" },
     { from: "validating", event: "cancel", to: "cancelled" },

@@ -216,9 +216,9 @@ async function waitForOAuthAuthorizationSnapshot(
 ): Promise<McpConnectionSnapshot | undefined> {
   // 这段等待即登录链 FSM(@kanbanos/continuum)的 authorization_code_pending
   // 状态:connect 落定是 flow_completed / flow_failed,pending 授权快照浮现是
-  // snapshot_surfaced。等待上限只是等待者的耐心,不是流程事件——到点时机器
-  // 仍停留在 authorization_code_pending,这里返回 undefined。
-  const chain: MachineSnapshot<LoginChainState, LoginChainData> =
+  // snapshot_surfaced。每次转换都捕获快照并按其状态行事;等待上限到点时在
+  // 本地链上 firing cancel(授权本身在别处继续,只是等待者退出)。
+  let chain: MachineSnapshot<LoginChainState, LoginChainData> =
     loginChainMachine.transition({ state: "idle", data: {} }, "begin_authorization_flow", {})
       .snapshot;
   const startedAt = Date.now();
@@ -232,24 +232,32 @@ async function waitForOAuthAuthorizationSnapshot(
     ]);
 
     if (race.kind === "completed") {
-      loginChainMachine.transition(chain, "flow_completed", {});
-      return undefined;
+      chain = loginChainMachine.transition(chain, "flow_completed", {}).snapshot;
+      if (chain.state === "materialized") {
+        return undefined;
+      }
     }
     if (race.kind === "failed") {
-      loginChainMachine.transition(chain, "flow_failed", {});
-      throw race.error;
+      chain = loginChainMachine.transition(chain, "flow_failed", {}).snapshot;
+      if (chain.state === "failed") {
+        throw race.error;
+      }
     }
 
     const statuses = await mcpPort.status();
     if (hasPendingOAuthAuthorization(statuses)) {
-      loginChainMachine.transition(chain, "snapshot_surfaced", {});
-      return {
-        statuses,
-        tools: await mcpPort.listTools(),
-      };
+      chain = loginChainMachine.transition(chain, "snapshot_surfaced", {}).snapshot;
+      if (chain.state === "following_authorization") {
+        return {
+          statuses,
+          tools: await mcpPort.listTools(),
+        };
+      }
+      return undefined;
     }
   }
 
+  chain = loginChainMachine.transition(chain, "cancel", {}).snapshot;
   return undefined;
 }
 

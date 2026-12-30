@@ -129,6 +129,7 @@ export const dispatchLifecycleMachine: Machine<
   terminal: ["completed", "cancelled"],
   transitions: [
     { from: "queued", event: "claim", to: "claimed", updateData: withStage("claimed") },
+    { from: "queued", event: "cancel", to: "cancelled", updateData: withStage("cancelled") },
     { from: "claimed", event: "start", to: "running", updateData: withStage("running") },
     { from: "claimed", event: "release", to: "queued", updateData: withStage("released") },
     { from: "claimed", event: "cancel", to: "cancelled", updateData: withStage("cancelled") },

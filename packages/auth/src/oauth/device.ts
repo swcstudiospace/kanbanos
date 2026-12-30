@@ -1,4 +1,4 @@
-import { loginChainMachine } from "@kanbanos/continuum";
+import { LOGIN_CHAIN_DEFAULT_INTERVAL_MS, loginChainMachine } from "@kanbanos/continuum";
 import type { LoginChainData, LoginChainState, MachineSnapshot } from "@kanbanos/continuum";
 import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
@@ -172,18 +172,18 @@ export async function pollDeviceToken(
   const deadline = deps.now() + authorization.expiresInSec * 1000;
   for (;;) {
     if (deps.signal?.aborted === true) {
-      loginChainMachine.transition(snapshot, "abort", {});
+      snapshot = loginChainMachine.transition(snapshot, "abort", {}).snapshot;
       throw new AuthError("aborted", "device sign-in aborted");
     }
-    await deps.sleep(snapshot.data.intervalMs ?? DEFAULT_INTERVAL_SEC * 1000, deps.signal);
+    await deps.sleep(snapshot.data.intervalMs ?? LOGIN_CHAIN_DEFAULT_INTERVAL_MS, deps.signal);
     if (deps.now() >= deadline) {
-      loginChainMachine.transition(snapshot, "deadline_reached", {});
+      snapshot = loginChainMachine.transition(snapshot, "deadline_reached", {}).snapshot;
       throw new AuthError("device_expired", "the device code expired before sign-in completed");
     }
     const outcome = await pollDeviceTokenOnce(config, authorization, deps);
     switch (outcome.status) {
       case "complete":
-        loginChainMachine.transition(snapshot, "poll_complete", {});
+        snapshot = loginChainMachine.transition(snapshot, "poll_complete", {}).snapshot;
         return outcome.credential;
       case "pending":
         snapshot = loginChainMachine.transition(snapshot, "poll_pending", {}).snapshot;
@@ -194,10 +194,10 @@ export async function pollDeviceToken(
         }).snapshot;
         continue;
       case "denied":
-        loginChainMachine.transition(snapshot, "poll_denied", {});
+        snapshot = loginChainMachine.transition(snapshot, "poll_denied", {}).snapshot;
         throw new AuthError("access_denied", "the user denied the device sign-in request");
       case "expired":
-        loginChainMachine.transition(snapshot, "poll_expired", {});
+        snapshot = loginChainMachine.transition(snapshot, "poll_expired", {}).snapshot;
         throw new AuthError("device_expired", "the device code expired before sign-in completed");
     }
   }

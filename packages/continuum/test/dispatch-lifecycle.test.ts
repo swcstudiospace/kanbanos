@@ -80,12 +80,13 @@ describe("dispatch lifecycle machine (Session Provider vocabulary)", () => {
     }
   });
 
-  it("cancel terminates from any held state; a queued dispatch cannot be cancelled or started", () => {
+  it("cancel terminates from any held state, including queued; a queued dispatch cannot be started", () => {
     expect(dispatchLifecycleMachine.transition(drive(queued, "claim"), "cancel", NO_CTX).to).toBe(
       "cancelled",
     );
-    expect(() => dispatchLifecycleMachine.transition(queued, "cancel", NO_CTX)).toThrow(
-      IllegalTransitionError,
+    expect(dispatchLifecycleMachine.transition(queued, "cancel", NO_CTX).to).toBe("cancelled");
+    expect(dispatchLifecycleMachine.transition(queued, "cancel", NO_CTX).snapshot.data.stage).toBe(
+      "cancelled",
     );
     expect(() => dispatchLifecycleMachine.transition(queued, "start", NO_CTX)).toThrow(
       IllegalTransitionError,

@@ -232,8 +232,10 @@ async function followAuthorization(
   while (Date.now() < deadline && !input.signal?.aborted) {
     const current = await loadCanonicalCredentials(input.credentialStore, input.keyPrefix);
     if (hasNewerCredentials(current, baselineGeneration)) {
-      loginChainMachine.transition(snapshot, "credentials_materialized", {});
-      return { status: "already-authorized" };
+      snapshot = loginChainMachine.transition(snapshot, "credentials_materialized", {}).snapshot;
+      if (snapshot.state === "materialized") {
+        return { status: "already-authorized" };
+      }
     }
 
     const pending = await loadPendingAuthorization(input.credentialStore, input.keyPrefix);
@@ -252,6 +254,10 @@ async function followAuthorization(
     await sleep(FOLLOWER_POLL_INTERVAL_MS, input.signal);
   }
 
+  // Deadline/abort: this waiter's local chain is cancelled (the
+  // authorization itself is still pending elsewhere); the projected URL
+  // rides through the transition in the captured snapshot's data.
+  snapshot = loginChainMachine.transition(snapshot, "cancel", {}).snapshot;
   const projectedUrl = snapshot.data.projectedUrl;
   return { status: "pending", ...(projectedUrl ? { authorizationUrl: projectedUrl } : {}) };
 }

@@ -50,7 +50,7 @@ describe("bridge link machine — token lifecycle (specs/muse-bridge.md)", () =>
       "supplied",
     );
     expect(bridgeLinkMachine.transition(rejected, "clear_token", NO_KILL_SWITCH).to).toBe("absent");
-    for (const state of ["unreachable", "timeout"] as const) {
+    for (const state of ["unreachable", "timeout", "unexpected_response"] as const) {
       expect(
         bridgeLinkMachine.transition({ state, data: {} }, "retry_validation", NO_KILL_SWITCH).to,
       ).toBe("validating");

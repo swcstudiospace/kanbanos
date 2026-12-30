@@ -156,6 +156,10 @@ export const bridgeLinkMachine: Machine<
     { from: "unreachable", event: "retry_validation", to: "validating" },
     { from: "timeout", event: "retry_validation", to: "validating" },
     { from: "unexpected_response", event: "supply_token", to: "supplied" },
+    // Transient unexpected responses (e.g. a proxy 502) retry in place
+    // with the same token, like unreachable/timeout; supply_token remains
+    // for replacing the token outright.
+    { from: "unexpected_response", event: "retry_validation", to: "validating" },
     { from: "valid", event: "reverify", to: "validating" },
     { from: "valid", event: "token_cleared", to: "absent" },
     { from: "valid", event: "listener_bind", to: "unbound" },

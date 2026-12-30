@@ -18,5 +18,8 @@ export function shouldApplyOAuthPollingFailure(
     : loginSuccessInFlight
       ? "validating"
       : "following_authorization";
-  return !loginChainMachine.terminal.includes(state) && state !== "validating";
+  // Machine-driven: only following_authorization lists
+  // credentials_materialized, so isListed is true exactly while still
+  // following — false in validating and in every terminal state.
+  return loginChainMachine.isListed(state, "credentials_materialized");
 }
