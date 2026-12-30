@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@kanbanos/continuum": "workspace:*",
     "@kanbanos/shared": "workspace:*"
   },
   "devDependencies": {

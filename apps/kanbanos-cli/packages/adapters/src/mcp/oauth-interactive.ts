@@ -8,6 +8,8 @@ import {
   type OAuthDiscoveryState,
   type OAuthTokens,
 } from "@modelcontextprotocol/client";
+import { loginChainMachine } from "@kanbanos/continuum";
+import type { LoginChainData, LoginChainState, MachineSnapshot } from "@kanbanos/continuum";
 import type { Logger, McpOAuthConfig } from "@kanbanos/contracts";
 import {
   createLocalhostOAuthCallbackServer,
@@ -215,7 +217,12 @@ async function followAuthorization(
   transactionTtlMs: number,
 ): Promise<McpInteractiveAuthorizationOutcome> {
   const deadline = Date.now() + transactionTtlMs;
-  let projectedUrl: string | undefined;
+  // follower 的等待即登录链 FSM(@kanbanos/continuum)的 following_authorization
+  // 状态:pending URL 变化是 url_projected(URL 存在机器数据里),规范凭据换代是
+  // credentials_materialized。deadline / abort 只是停止等待——授权在别处仍然
+  // pending,所以机器停留在 following_authorization,不虚构终态事件。
+  let snapshot: MachineSnapshot<LoginChainState, LoginChainData> =
+    loginChainMachine.transition({ state: "idle", data: {} }, "begin_following", {}).snapshot;
   input.logger?.info("MCP OAuth authorization is already in progress elsewhere", {
     event: "mcp.oauth.authorization.following",
     ...logContext(input),
@@ -224,13 +231,18 @@ async function followAuthorization(
 
   while (Date.now() < deadline && !input.signal?.aborted) {
     const current = await loadCanonicalCredentials(input.credentialStore, input.keyPrefix);
-    if (hasNewerCredentials(current, baselineGeneration)) return { status: "already-authorized" };
+    if (hasNewerCredentials(current, baselineGeneration)) {
+      loginChainMachine.transition(snapshot, "credentials_materialized", {});
+      return { status: "already-authorized" };
+    }
 
     const pending = await loadPendingAuthorization(input.credentialStore, input.keyPrefix);
-    if (pending && pending.authorizationUrl !== projectedUrl) {
+    if (pending && pending.authorizationUrl !== snapshot.data.projectedUrl) {
       // 设置页与 session 是独立 lease，leader 的 onAuthorizationRequired 回调对 follower
       // 不可见；follower 必须从共享 pending 键把同一个授权 URL 投影到自己的状态。
-      projectedUrl = pending.authorizationUrl;
+      snapshot = loginChainMachine.transition(snapshot, "url_projected", {
+        projectedUrl: pending.authorizationUrl,
+      }).snapshot;
       await input.onAuthorizationRequired?.({
         authorizationUrl: pending.authorizationUrl,
         redirectUrl: "",
@@ -240,6 +252,7 @@ async function followAuthorization(
     await sleep(FOLLOWER_POLL_INTERVAL_MS, input.signal);
   }
 
+  const projectedUrl = snapshot.data.projectedUrl;
   return { status: "pending", ...(projectedUrl ? { authorizationUrl: projectedUrl } : {}) };
 }
 
