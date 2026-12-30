@@ -2903,6 +2903,10 @@ exceptions:
     rule: unmanaged-new-file
     paths: [apps/kanbanos-cli/packages/adapters/src/model/bedrock-converse-fetch.ts]
     reason: Bedrock ConverseStream wire fetch 垫片（SigV4 + eventstream），与同目录 model 适配器同范围，仅由 model-execution 调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (SPE-53329)。
+  - id: muse-bridge-fetch-unmanaged-new-file
+    rule: unmanaged-new-file
+    paths: [apps/kanbanos-cli/packages/adapters/src/model/muse-bridge-fetch.ts]
+    reason: Muse bridge wire fetch 垫片（dispatch 协议翻译），与同目录 model 适配器同范围，仅由 model-execution 调用；不新增 owner、协议或模块边界，kanbanos-cli 整体仍未受管 (kanbanos-tools-wiring W4)。
   - id: vertex-kiro-fetch-unmanaged-new-file
     rule: unmanaged-new-file
     paths: [apps/kanbanos-cli/packages/adapters/src/model/vertex-kiro-fetch.ts]
