@@ -445,18 +445,17 @@ function sseChunk(
 }
 
 async function dispatchIdempotencyKey(model: string, prompt: string): Promise<string> {
-  // Per-logical-call nonce: distinct user turns with identical
-  // model+prompt must not collide on one idempotency key.
-  const nonce =
-    typeof globalThis.crypto?.randomUUID === "function"
-      ? globalThis.crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  const material = `${model}\n${nonce}\n${prompt}`;
+  // Deterministic in model+prompt (no nonce): a caller reconciling an
+  // unknown-outcome dispatch can recompute the same key to look it up.
+  // Twin turns with identical model+prompt therefore share a key by
+  // design — the deterministic lookup is what the key is for.
+  const material = `${model}\n${prompt}`;
   try {
-    const digest = await globalThis.crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(material),
-    );
+    // Inside the try so a runtime with no crypto global (or no subtle)
+    // falls through to the fallback instead of throwing on access.
+    const subtle = globalThis.crypto?.subtle;
+    if (subtle === undefined) throw new Error("crypto.subtle is unavailable");
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(material));
     return `muse-bridge-${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
   } catch {
     let hash = 0x811c9dc5;
@@ -608,9 +607,9 @@ export function createMuseBridgeFetch(
       // transient-gateway response therefore fails loudly as an unknown
       // outcome instead of re-posting (a second dispatch could start a
       // duplicate Muse session whose result would wrongly be returned).
-      // The key is still unique per logical call (nonce in
-      // dispatchIdempotencyKey) so a caller reconciling by key cannot
-      // collide with a distinct turn carrying an identical prompt.
+      // The key is deterministic in model+prompt
+      // (dispatchIdempotencyKey) so a caller reconciling an
+      // unknown-outcome dispatch can recompute and look up the same key.
       const idempotencyKey = await dispatchIdempotencyKey(model, prompt);
       const unknownOutcome = (cause: unknown): Error =>
         new Error(
@@ -631,6 +630,12 @@ export function createMuseBridgeFetch(
       } catch (error) {
         if (signal?.aborted === true || isAbortError(error)) throw error;
         throw unknownOutcome(error);
+      }
+      if (signal?.aborted === true) {
+        // Caller aborted after the response arrived but before it was
+        // inspected: surface the abort (with the caller's reason), not
+        // an unknown outcome for the transient status below.
+        throw callerSignal?.reason ?? signal.reason;
       }
       if (!created.response.ok && TRANSIENT_HTTP_STATUSES.has(created.response.status)) {
         throw unknownOutcome(
@@ -686,6 +691,15 @@ export function createMuseBridgeFetch(
       // primedAfterPage below), so an already-answered historical
       // hitl.question cannot re-pause this resume.
       let eventsPrimed = !isResuming;
+      // One-page delay: the page that first reaches last_seq only arms
+      // primingPending; eventsPrimed flips after the following page has
+      // also been passed unscanned, so a hitl.question on the reaching
+      // page (or a repeat of it) cannot be re-surfaced as live.
+      let primingPending = false;
+      // Seqs at/below this were replay history when priming armed; a
+      // primed scan ignores hitl.questions at/below it even if the
+      // bridge repeats the reaching page.
+      let replayThroughSeq: number | undefined;
       // A hitl.question captured from an events page whose record read
       // then fails transiently: retained across the retry (and the
       // cursor is not committed), so the pause is not lost when the
@@ -701,6 +715,9 @@ export function createMuseBridgeFetch(
       let stagnantEventPolls = 0;
       for (;;) {
         if (signal?.aborted === true) {
+          if (retainedHitl !== undefined) {
+            throw new MuseBridgeHitlPauseError(dispatchId, retainedHitl.hitlId);
+          }
           throw cancelledError(await cancelDispatch());
         }
         if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
@@ -763,8 +780,10 @@ export function createMuseBridgeFetch(
           // Capture, do not throw yet: the dispatch record fetched below
           // is authoritative — a COMPLETED record must win over a
           // replayed historical hitl.question event.
-          if (eventsPrimed && retainedHitl === undefined) {
+          if ((eventsPrimed || primingPending) && retainedHitl === undefined) {
             for (const event of events) {
+              const seq = parseSeq(event.seq);
+              if (seq !== undefined && replayThroughSeq !== undefined && seq <= replayThroughSeq) continue;
               if (event.class === "hitl.question") {
                 const hitlId = asRecord(event.payload)?.["hitl_id"];
                 retainedHitl = typeof hitlId === "string" ? { hitlId } : {};
@@ -803,9 +822,20 @@ export function createMuseBridgeFetch(
               `Muse bridge dispatch ${dispatchId} returned a malformed record: missing or unrecognized status ${JSON.stringify(record.status) ?? "missing"}; refusing to poll a malformed bridge response indefinitely`,
             );
           }
-          // Record read succeeded: commit cursor and priming flip.
+          // Record read succeeded: commit cursor. Priming flips only
+          // on the page after the reaching page (primingPending was
+          // armed by that page and this page was passed unscanned for
+          // replay seqs); the reaching page itself only arms it.
           after = nextAfter;
-          eventsPrimed = primedAfterPage;
+          if (!eventsPrimed) {
+            if (primingPending) {
+              eventsPrimed = true;
+              primingPending = false;
+            } else if (primedAfterPage) {
+              primingPending = true;
+              replayThroughSeq = lastSeq ?? nextAfter;
+            }
+          }
           if (status === "WAITING_HITL") {
             throw new MuseBridgeHitlPauseError(dispatchId, openHitlId(record));
           }
@@ -841,6 +871,9 @@ export function createMuseBridgeFetch(
           // must still cancel the remote dispatch — the fetch rejecting
           // with AbortError does not stop the bridge-side session.
           if (signal?.aborted === true || isAbortError(error)) {
+            if (retainedHitl !== undefined) {
+              throw new MuseBridgeHitlPauseError(dispatchId, retainedHitl.hitlId);
+            }
             throw cancelledError(await cancelDispatch());
           }
           // Transient poll failures (unreachable/gateway blip on the
@@ -859,6 +892,9 @@ export function createMuseBridgeFetch(
             try {
               await sleep(waitMs, signal);
             } catch {
+              if (retainedHitl !== undefined) {
+                throw new MuseBridgeHitlPauseError(dispatchId, retainedHitl.hitlId);
+              }
               throw cancelledError(await cancelDispatch());
             }
             continue;
