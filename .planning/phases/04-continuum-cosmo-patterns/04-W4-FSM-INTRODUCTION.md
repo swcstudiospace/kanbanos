@@ -1,6 +1,6 @@
 # 04-W4 — FSM introduction (login chain, session lifecycle, bridge link, dispatch lifecycle)
 
-Status: LANDED (PR — see W4-RESULT.md in the programme record for the merge sha and CI runs; this record is written at PR time and the merge facts are carried there and in 04-PLAN.md's progress line).
+Status: PR #148 OPEN — built and locally proven; merge BLOCKED on the estate-wide GitHub runner provisioning failure (every CI job failed in seconds with no runner assigned, the same outage holding PR #436). Merge, canonical reconcile and the remaining write-backs are owed on runner recovery, in the order recorded in the programme W4 continuation result.
 
 ## What landed
 
