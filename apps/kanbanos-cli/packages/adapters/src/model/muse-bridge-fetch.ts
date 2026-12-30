@@ -623,9 +623,10 @@ export function createMuseBridgeFetch(
       // transient-gateway response therefore fails loudly as an unknown
       // outcome instead of re-posting (a second dispatch could start a
       // duplicate Muse session whose result would wrongly be returned).
-      // The key is deterministic in model+prompt
-      // (dispatchIdempotencyKey) so a caller reconciling an
-      // unknown-outcome dispatch can recompute and look up the same key.
+      // The key mixes a per-call nonce/counter
+      // (dispatchIdempotencyKey), so it is NOT recomputable from
+      // model+prompt after the fact: the only recovery path is the
+      // key surfaced in the unknown-outcome error below.
       const idempotencyKey = await dispatchIdempotencyKey(model, prompt);
       const unknownOutcome = (cause: unknown): Error =>
         new Error(
@@ -650,8 +651,11 @@ export function createMuseBridgeFetch(
       if (signal?.aborted === true) {
         // Caller aborted after the response arrived but before it was
         // inspected: surface the abort (with the caller's reason), not
-        // an unknown outcome for the transient status below.
-        throw callerSignal?.reason ?? signal.reason;
+        // an unknown outcome for the transient status below. `signal`
+        // is always defined here (the stream-cancel controller's signal,
+        // which forwards a caller abort); prefer the caller's own
+        // reason when the caller signal itself is the aborted one.
+        throw (callerSignal?.aborted === true ? callerSignal.reason : undefined) ?? signal.reason;
       }
       if (!created.response.ok && TRANSIENT_HTTP_STATUSES.has(created.response.status)) {
         throw unknownOutcome(
@@ -721,6 +725,16 @@ export function createMuseBridgeFetch(
       // cursor is not committed), so the pause is not lost when the
       // rescanned page/record still reports RUNNING.
       let retainedHitl: { readonly hitlId?: string } | undefined;
+      // Cursor 0 has been probed by an earlier page (possibly an empty
+      // one): a later empty page may then arm priming (see below).
+      let probedCursorZero = false;
+      // Fingerprints (payload JSON) of hitl.question events seen while
+      // draining replay history. The seq filter alone cannot suppress a
+      // verbatim repeat of an unsequenced reaching page (no last_seq and
+      // no usable seqs, so replayThroughSeq cannot be derived); the
+      // fingerprint can. Cleared when priming arms via a transient
+      // record failure, so the rescanned page is captured as retained.
+      const replayHitlFingerprints = new Set<string>();
       const cancelledError = (cancelConfirmed: boolean) =>
         new Error(
           `Muse bridge dispatch ${dispatchId} cancelled by the caller (${cancelConfirmed ? "bridge cancel route called" : "bridge cancel route did not confirm cancellation; remote dispatch may still be running"})`,
@@ -752,6 +766,7 @@ export function createMuseBridgeFetch(
             `Muse bridge dispatch ${dispatchId} did not reach a terminal status within ${maxWaitMs}ms; refusing to poll indefinitely`,
           );
         }
+        let pagePrimedAfterPage = false;
         try {
           const eventsPage = await bridgeFetch(
             `/dispatch/${encodeURIComponent(dispatchId)}/events?after=${after}&limit=${EVENT_PAGE_LIMIT}`,
@@ -796,10 +811,22 @@ export function createMuseBridgeFetch(
           // Capture, do not throw yet: the dispatch record fetched below
           // is authoritative — a COMPLETED record must win over a
           // replayed historical hitl.question event.
+          if (!eventsPrimed && !primingPending) {
+            for (const event of events) {
+              if (event.class === "hitl.question") {
+                replayHitlFingerprints.add(JSON.stringify(event.payload ?? null));
+              }
+            }
+          }
           if ((eventsPrimed || primingPending) && retainedHitl === undefined) {
             for (const event of events) {
               const seq = parseSeq(event.seq);
               if (seq !== undefined && replayThroughSeq !== undefined && seq <= replayThroughSeq) continue;
+              if (
+                event.class === "hitl.question" &&
+                replayHitlFingerprints.size > 0 &&
+                replayHitlFingerprints.has(JSON.stringify(event.payload ?? null))
+              ) continue;
               if (event.class === "hitl.question") {
                 const hitlId = asRecord(event.payload)?.["hitl_id"];
                 retainedHitl = typeof hitlId === "string" ? { hitlId } : {};
@@ -809,20 +836,23 @@ export function createMuseBridgeFetch(
           }
           // Resume priming ends only once the replayed history is
           // drained: a full page means more history follows, and an
-          // empty first page at cursor 0 does not prove the log is
-          // drained (the historical page may arrive next poll). A
-          // partial page, or an empty page after the cursor advanced,
-          // means caught up. A genuinely new hitl.question after an
-          // empty-at-resume log is still surfaced via the record's
-          // WAITING_HITL status below.
+          // empty first page at cursor 0 does not by itself prove the
+          // log is drained (the historical page may arrive next poll).
+          // But once cursor 0 has been probed, a subsequent empty (or
+          // partial) page arms priming, so scanning enables on the page
+          // after that and a genuinely new hitl.question is not missed
+          // forever when the record stays RUNNING (no WAITING_HITL).
           const lastSeq = parseSeq(eventsPage.body["last_seq"]);
+          const probedBeforeThisPage = probedCursorZero;
+          if (cursorBefore === 0) probedCursorZero = true;
           const primedAfterPage = eventsPrimed
             ? true
             : events.length > 0
               ? lastSeq !== undefined
                 ? nextAfter >= lastSeq
                 : events.length < EVENT_PAGE_LIMIT
-              : cursorBefore > 0;
+              : cursorBefore > 0 || probedBeforeThisPage;
+          pagePrimedAfterPage = primedAfterPage;
           const recordPage = await bridgeFetch(`/dispatch/${encodeURIComponent(dispatchId)}`, {
             method: "GET",
             headers,
@@ -849,7 +879,11 @@ export function createMuseBridgeFetch(
               primingPending = false;
             } else if (primedAfterPage) {
               primingPending = true;
-              replayThroughSeq = lastSeq ?? nextAfter;
+              // No last_seq on an unsequenced page: nextAfter is a
+              // count-derived cursor, not a seq bound, and may sit
+              // below a repeated hitl's real seq. Leave the bound
+              // unset and rely on replayHitlFingerprints for repeats.
+              replayThroughSeq = lastSeq ?? (hasUsableSeq ? nextAfter : undefined);
             }
           }
           if (status === "WAITING_HITL") {
@@ -898,6 +932,14 @@ export function createMuseBridgeFetch(
           // would make the caller's retry POST a duplicate dispatch.
           // Malformed and refused (non-gateway) responses stay terminal.
           if (isTransientBridgeError(error)) {
+            // Record read failed on a reaching page: arm priming
+            // without a seq bound or replay fingerprints, so the
+            // rescanned page's hitl.question is captured as retained
+            // (a COMPLETED rescanned record still wins over it).
+            if (pagePrimedAfterPage && !eventsPrimed && !primingPending) {
+              primingPending = true;
+              replayHitlFingerprints.clear();
+            }
             transientFailures += 1;
             if (deadlineAt !== undefined && Date.now() >= deadlineAt) continue;
             const backoffMs = pollIntervalMs * 2 ** Math.min(transientFailures - 1, 10);
@@ -947,7 +989,9 @@ export function createMuseBridgeFetch(
     // non-streaming path. The initial dispatch returns promptly: the
     // wait runs inside the stream, the role chunk is observable at
     // once, and reader.cancel()/caller abort cancel the remote
-    // dispatch via streamCancelController.
+    // dispatch via streamCancelController. A first-dispatch HITL pause
+    // therefore surfaces as a mid-stream controller.error, not a
+    // rejected fetch; streamText callers observe it on the stream.
     const resumedSummary = isResuming ? await waitForCompletion() : undefined;
     let streamCancelled = false;
     const stream = new ReadableStream<Uint8Array>({

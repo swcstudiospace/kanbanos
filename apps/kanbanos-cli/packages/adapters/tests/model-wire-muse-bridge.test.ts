@@ -825,17 +825,52 @@ describe("muse-bridge wire mapping", () => {
     expect((error as MuseBridgeHitlPauseError).hitlId).toBe("h-f2");
   });
 
-  it("surfaces the first streaming HITL pause as a fetch rejection with ids (round-2 F-3)", async () => {
+  it("surfaces the first streaming HITL pause as a mid-stream error with ids (round-2 F-3)", async () => {
     const bridge = createFakeBridge({ statuses: ["WAITING_HITL"], openHitl: [{ hitl_id: "hitl-init", question: "Allow?" }] });
     const shim = createMuseBridgeFetch(bridge.fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
-    const responseOrError = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember", true) }).catch((e: unknown) => e);
-    const error =
-      responseOrError instanceof Response
-        ? await responseOrError.text().catch((e: unknown) => e)
-        : responseOrError;
+    // Initial streaming dispatch returns a Response promptly; the pause
+    // arrives as a mid-stream error, not a rejected fetch (resume does
+    // reject the fetch — see the F-1 test above).
+    const response = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember", true) });
+    expect(response).toBeInstanceOf(Response);
+    const error = await response.text().catch((e: unknown) => e);
     expect(error).toBeInstanceOf(MuseBridgeHitlPauseError);
     expect((error as MuseBridgeHitlPauseError).dispatchId).toBe("dsp-fake123");
     expect((error as MuseBridgeHitlPauseError).hitlId).toBe("hitl-init");
+  });
+
+  it("enables hitl scanning after an empty-at-resume log (F-26)", async () => {
+    let eventCalls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith("/events")) {
+        eventCalls += 1;
+        if (eventCalls <= 2) return Response.json({ events: [], last_seq: 0 });
+        return Response.json({ events: [{ seq: 1, class: "hitl.question", payload: { hitl_id: "live-h" } }], last_seq: 1 });
+      }
+      return Response.json({ dispatch_id: "dsp-f26", status: "RUNNING", summary: "", open_hitl: [] });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-f26" });
+    const error = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(MuseBridgeHitlPauseError);
+    expect((error as MuseBridgeHitlPauseError).hitlId).toBe("live-h");
+  });
+
+  it("does not false-pause on a repeated unsequenced reaching page without last_seq (F-27)", async () => {
+    let eventCalls = 0; let recordCalls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith("/events")) {
+        eventCalls += 1;
+        if (eventCalls <= 2) return Response.json({ events: [{ class: "hitl.question", payload: { hitl_id: "old-h" } }] });
+        return Response.json({ events: [] });
+      }
+      recordCalls += 1;
+      return Response.json({ dispatch_id: "dsp-f27", status: recordCalls > 2 ? "COMPLETED" : "RUNNING", summary: "drained ok", open_hitl: [] });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-f27" });
+    const response = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) });
+    expect(((await response.json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content).toBe("drained ok");
   });
 
   it("surfaces a caller abort during the dispatch POST as an abort, not unknown-outcome (round-2 F-4/F-9)", async () => {
