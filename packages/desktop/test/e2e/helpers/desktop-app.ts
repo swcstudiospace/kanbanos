@@ -859,6 +859,7 @@ function mapPersonalProviderKind(provider: ProviderConfig): E2EProviderKind {
     case "ollama-chat":
     case "kiro-api":
     case "bedrock-converse-stream":
+    case "muse-bridge":
     case null:
     case undefined:
       return "openai-compatible";
