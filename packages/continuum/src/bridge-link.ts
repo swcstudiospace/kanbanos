@@ -25,9 +25,10 @@ import type { Machine } from "#continuum/kernel";
  * - The listener lifecycle (substrate submodule standby.py):
  *   `unbound → greeted → live → dropped → redialling`, on the ~26 s
  *   link.ping cadence once live. `BRIDGE_KILL_SWITCH` is a global refuse
- *   state on the listener: here it is a guard, not a state — when the
- *   context reports the kill switch engaged, `hello_accepted` is refused
- *   with GuardRefusedError from both `unbound` and `redialling`, and
+ *   state on the listener: here it is a guard, not a state — unless the
+ *   context explicitly reports the kill switch off (`false`),
+ *   `hello_accepted` is refused with GuardRefusedError from both
+ *   `unbound` and `redialling` (fail closed: engaged *or* unknown), and
  *   nothing about the snapshot changes.
  *
  * The halves join at `valid`: a valid token is what lets the dialer bind
@@ -91,7 +92,9 @@ export interface BridgeLinkData {
 export interface BridgeLinkContext {
   /**
    * Whether the listener's BRIDGE_KILL_SWITCH is engaged. The switch
-   * refuses every hello, so it guards `hello_accepted` globally.
+   * refuses every hello, so it guards `hello_accepted` globally; the
+   * guard fails closed, so a hello requires an explicit `false` here
+   * (omitted/unknown is refused like engaged).
    */
   readonly killSwitchEngaged?: boolean;
   /** Epoch milliseconds of the successful verification, at `validation_valid`. */
@@ -119,9 +122,11 @@ const helloGuard = (
   _snapshot: { readonly state: BridgeLinkState; readonly data: BridgeLinkData },
   ctx: BridgeLinkContext,
 ): boolean | string =>
-  ctx.killSwitchEngaged === true
-    ? "bridge kill switch engaged (BRIDGE_KILL_SWITCH refuses all hellos)"
-    : true;
+  ctx.killSwitchEngaged === false
+    ? true
+    : ctx.killSwitchEngaged === true
+      ? "bridge kill switch engaged (BRIDGE_KILL_SWITCH refuses all hellos)"
+      : "bridge kill switch state unknown (hello requires killSwitchEngaged explicitly false)";
 
 export const bridgeLinkMachine: Machine<
   BridgeLinkState,

@@ -48,10 +48,12 @@ import type { Machine } from "#continuum/kernel";
  *
  * Not rewritten: the `ProviderLoginEngine` session lifecycle (auth/
  * provider-login.ts) — its begin/poll/cancel outcomes map onto these
- * states as data (begin → one of the `begin_*` events by flow kind, a
- * completed poll → `credentials_materialized`, cancel → `cancel`), per
- * census §3.1's pattern-donor discipline. The auth lifecycle FSM
- * (auth/state-machine.ts) sits below this chain and is untouched.
+ * states as data (begin → one of the `begin_*` events by flow kind; a
+ * completed poll → `poll_complete` from `device_code_pending`, or
+ * `credentials_materialized` from `following_authorization`; cancel →
+ * `abort` from `device_code_pending`, or `cancel` from the other wait
+ * states), per census §3.1's pattern-donor discipline. The auth lifecycle
+ * FSM (auth/state-machine.ts) sits below this chain and is untouched.
  */
 
 export const LOGIN_CHAIN_STATES = [

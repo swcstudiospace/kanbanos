@@ -219,8 +219,8 @@ async function followAuthorization(
   const deadline = Date.now() + transactionTtlMs;
   // follower 的等待即登录链 FSM(@kanbanos/continuum)的 following_authorization
   // 状态:pending URL 变化是 url_projected(URL 存在机器数据里),规范凭据换代是
-  // credentials_materialized。deadline / abort 只是停止等待——授权在别处仍然
-  // pending,所以机器停留在 following_authorization,不虚构终态事件。
+  // credentials_materialized。deadline / abort 停止等待后,在本 waiter 的
+  // 本地链上 fire cancel(-> cancelled)——授权在别处仍然 pending,只有本地链终结。
   let snapshot: MachineSnapshot<LoginChainState, LoginChainData> =
     loginChainMachine.transition({ state: "idle", data: {} }, "begin_following", {}).snapshot;
   input.logger?.info("MCP OAuth authorization is already in progress elsewhere", {

@@ -111,6 +111,19 @@ describe("bridge link machine — listener lifecycle (standby.py)", () => {
     }
   });
 
+  it("fails closed on hello when the kill switch state is omitted/unknown", () => {
+    for (const state of ["unbound", "redialling"] as const) {
+      const snap: Snap = { state, data: {} };
+      expect(() => bridgeLinkMachine.transition(snap, "hello_accepted", {})).toThrow(
+        GuardRefusedError,
+      );
+      expect(() => bridgeLinkMachine.transition(snap, "hello_accepted", {})).toThrow(
+        /kill switch/i,
+      );
+      expect(snap.state).toBe(state);
+    }
+  });
+
   it("refuses every unlisted state×event pair (full sweep, kill switch off)", () => {
     for (const state of BRIDGE_LINK_STATES) {
       for (const event of BRIDGE_LINK_EVENTS) {
