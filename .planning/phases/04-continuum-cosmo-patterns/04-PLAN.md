@@ -72,7 +72,8 @@ worktrees; workflow proof end-to-end — unit tests + green CI are the floor.
   expressed on it, evidence-gated LAND, no self-approved gates, append-only
   record with replay. 28 unit tests green, typecheck clean. Record:
   04-W2-CONTINUUM.md.
-- W3 Loops → continuums migration — census REPLACE queue converted:
+- W3 Loops → continuums migration — LANDED (PR #146, merge dc992b025).
+  Census REPLACE queue converted:
   shared clock for 23 UI tickers, task-output/session-idle event waits,
   Supervisor state-change notification + event readiness waits, fs.watch
   status/config/swarm waits, WebRemoteControl event subscriptions,
