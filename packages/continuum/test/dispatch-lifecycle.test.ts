@@ -86,8 +86,8 @@ describe("dispatch lifecycle machine (Session Provider vocabulary)", () => {
       GuardRefusedError,
     );
     expect(
-      dispatchLifecycleMachine.transition(running, "complete", { outcome: "FAILED" }).snapshot
-        .data.outcome,
+      dispatchLifecycleMachine.transition(running, "complete", { outcome: "FAILED" }).snapshot.data
+        .outcome,
     ).toBe("FAILED");
   });
 

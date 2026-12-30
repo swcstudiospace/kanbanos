@@ -655,8 +655,13 @@ export function createMuseBridgeFetch(
       const deadlineAt = Date.now() + maxWaitMs;
       let transientFailures = 0;
       let stagnantEventPolls = 0;
+      // Read through a call on purpose: an abort can land at any await
+      // inside the loop, but TypeScript keeps a direct check's narrowing
+      // for the rest of the loop body, so a direct re-check in the catch
+      // below is rejected as an impossible comparison (TS2367).
+      const callerAborted = (): boolean => signal?.aborted === true;
       for (;;) {
-        if (signal?.aborted === true) {
+        if (callerAborted()) {
           throw cancelledError(await cancelDispatch());
         }
         if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
@@ -768,7 +773,7 @@ export function createMuseBridgeFetch(
           // Abort during an events/record bridgeFetch (or the poll sleep)
           // must still cancel the remote dispatch — the fetch rejecting
           // with AbortError does not stop the bridge-side session.
-          if (signal?.aborted === true || isAbortError(error)) {
+          if (callerAborted() || isAbortError(error)) {
             throw cancelledError(await cancelDispatch());
           }
           // Transient poll failures (unreachable/gateway blip on the

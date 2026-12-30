@@ -162,6 +162,7 @@ function maxOutputTokensMap(apiFormat: ProviderApiType): string {
     case "gitlab-duo-agent":
       return '{"max_tokens":maxOutputTokens}';
     case "openai-chat-completions":
+    case "muse-bridge":
       return '{"max_completion_tokens":maxOutputTokens}';
     case "openai-responses":
     case "openai-codex-responses":

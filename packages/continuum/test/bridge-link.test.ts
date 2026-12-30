@@ -118,15 +118,15 @@ describe("bridge link machine — listener lifecycle (standby.py)", () => {
       expect(bridgeLinkMachine.transition(snap, "hello_accepted", {}).to).toBe("greeted");
       expect(bridgeKillSwitchContextFromEnv({}).killSwitchEngaged).toBe(false);
       expect(bridgeKillSwitchContextFromEnv(undefined).killSwitchEngaged).toBe(false);
-      expect(
-        bridgeKillSwitchContextFromEnv({ BRIDGE_KILL_SWITCH: "1" }).killSwitchEngaged,
-      ).toBe(true);
-      expect(
-        bridgeKillSwitchContextFromEnv({ BRIDGE_KILL_SWITCH: "true" }).killSwitchEngaged,
-      ).toBe(true);
-      expect(
-        bridgeKillSwitchContextFromEnv({ BRIDGE_KILL_SWITCH: "0" }).killSwitchEngaged,
-      ).toBe(false);
+      expect(bridgeKillSwitchContextFromEnv({ BRIDGE_KILL_SWITCH: "1" }).killSwitchEngaged).toBe(
+        true,
+      );
+      expect(bridgeKillSwitchContextFromEnv({ BRIDGE_KILL_SWITCH: "true" }).killSwitchEngaged).toBe(
+        true,
+      );
+      expect(bridgeKillSwitchContextFromEnv({ BRIDGE_KILL_SWITCH: "0" }).killSwitchEngaged).toBe(
+        false,
+      );
     }
   });
 
