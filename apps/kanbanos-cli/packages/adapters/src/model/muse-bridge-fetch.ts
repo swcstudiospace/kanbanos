@@ -80,6 +80,69 @@ export class MuseBridgeHitlPauseError extends Error {
   }
 }
 
+/** Typed unknown-outcome POST failure (F-78): callers extract the
+ * idempotency key / HTTP status programmatically instead of parsing
+ * the message. A retry must reuse `idempotencyKey` (same key), never
+ * mint a fresh dispatch blindly. */
+export class MuseBridgeUnknownOutcomeError extends Error {
+  readonly isMuseBridgeUnknownOutcome = true;
+  readonly isUnknownOutcome = true;
+  readonly idempotencyKey: string;
+  readonly httpStatus?: number;
+  readonly dispatchId?: string;
+  constructor(idempotencyKey: string, cause: unknown, opts?: { httpStatus?: number; dispatchId?: string }) {
+    super(
+      `Muse bridge dispatch outcome is unknown (idempotency-key ${idempotencyKey}): ${cause instanceof Error ? cause.message : String(cause)}; the bridge may have accepted the dispatch — do not retry blindly, which would start a duplicate Muse session for the same work`,
+      { cause },
+    );
+    this.name = "MuseBridgeUnknownOutcomeError";
+    this.idempotencyKey = idempotencyKey;
+    if (opts?.httpStatus !== undefined) this.httpStatus = opts.httpStatus;
+    if (opts?.dispatchId) this.dispatchId = opts.dispatchId;
+  }
+}
+
+export function isMuseBridgeUnknownOutcome(error: unknown): error is MuseBridgeUnknownOutcomeError {
+  return (
+    error instanceof MuseBridgeUnknownOutcomeError ||
+    (typeof error === "object" && error !== null &&
+      (error as { isUnknownOutcome?: unknown }).isUnknownOutcome === true)
+  );
+}
+
+interface RetainedHitlCandidate {
+  readonly hitlId?: string;
+  readonly seq?: number;
+  readonly question?: string;
+  readonly payloadFingerprint?: string;
+}
+
+function hitlCandidateMatchesOpen(candidate: RetainedHitlCandidate, entry: unknown): boolean {
+  const r = (typeof entry === "object" && entry !== null && !Array.isArray(entry))
+    ? (entry as Record<string, unknown>) : undefined;
+  if (r === undefined) return false;
+  const entryId = typeof r["hitl_id"] === "string" && r["hitl_id"] !== "" ? r["hitl_id"] : undefined;
+  if (candidate.hitlId !== undefined) return entryId === candidate.hitlId;
+  // Anonymous candidate (F-70): only an anonymous open entry can match,
+  // and only by seq/question/payload — never merely because some named
+  // hitl is open.
+  if (entryId !== undefined) return false;
+  if (candidate.seq !== undefined && r["seq"] !== undefined) {
+    const s = typeof r["seq"] === "number" ? r["seq"] : Number(r["seq"]);
+    if (Number.isFinite(s)) return s === candidate.seq;
+  }
+  if (candidate.question !== undefined && typeof r["question"] === "string") {
+    return r["question"] === candidate.question;
+  }
+  if (candidate.payloadFingerprint !== undefined) {
+    return JSON.stringify(r) === candidate.payloadFingerprint ||
+      candidate.payloadFingerprint === "{}" || candidate.payloadFingerprint === "null";
+  }
+  return true;
+}
+
+const MAX_DISPATCH_POST_ATTEMPTS = 3;
+
 export interface MuseBridgeFetchOptions {
   /** The bridge token (materialised provider apiKey). Missing -> loud error, no request sent. */
   readonly apiKey?: string;
@@ -348,14 +411,22 @@ function renderMessageBody(message: Record<string, unknown>): string {
       // otherwise content-free nameless call as fabricated
       // "unknown tool" content.
       const hasCallId = callId !== undefined && callId.trim() !== "";
+      const trimmedId = hasCallId ? (callId as string).trim() : undefined;
+      // F-79: trim name and id consistently (no padded JSON strings).
+      const name = rawName !== undefined && rawName.trim() !== "" ? rawName.trim() : "unknown tool";
       if (
         (rawName === undefined || rawName.trim() === "") &&
         !hasCallId &&
         args === ""
-      )
+      ) {
+        // F-80: dropped only when it would be the sole content; alongside
+        // real text preserve a placeholder so history is not silently altered.
+        if (text.trim() !== "") {
+          text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)} with arguments ${JSON.stringify(args)}]`;
+        }
         continue;
-      const name = rawName !== undefined && rawName.trim() !== "" ? rawName : "unknown tool";
-      text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${hasCallId ? ` (id=${JSON.stringify(callId)})` : ""} with arguments ${JSON.stringify(args)}]`;
+      }
+      text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${trimmedId !== undefined ? ` (id=${JSON.stringify(trimmedId)})` : ""} with arguments ${JSON.stringify(args)}]`;
     }
   }
   return text;
@@ -668,58 +739,86 @@ export function createMuseBridgeFetch(
       // model+prompt after the fact: the only recovery path is the
       // key surfaced in the unknown-outcome error below.
       const idempotencyKey = await dispatchIdempotencyKey(model, prompt);
-      const unknownOutcome = (cause: unknown): Error =>
-        new Error(
-          `Muse bridge dispatch outcome is unknown (idempotency-key ${idempotencyKey}): ${cause instanceof Error ? cause.message : String(cause)}; the bridge may have accepted the dispatch — do not retry blindly, which would start a duplicate Muse session for the same work`,
-          { cause },
-        );
-      let created: Awaited<ReturnType<typeof bridgeFetch>>;
-      try {
-        created = await bridgeFetch("/dispatch", {
-          method: "POST",
-          headers: { ...headers, "idempotency-key": idempotencyKey },
-          body: JSON.stringify({
-            contract_version: MUSE_BRIDGE_CONTRACT_VERSION,
-            tool: "session.dispatch",
-            arguments: { prompt, tier: model, tool_surface: MUSE_BRIDGE_TOOL_SURFACE },
-          }),
-          ...(signal === undefined ? {} : { signal }),
-        });
-      } catch (error) {
-        if (signal?.aborted === true || isAbortError(error)) throw error;
-        // F-53/F-54: even ECONNREFUSED/ENOTFOUND may come from a proxy or
-        // a reset after acceptance, so no POST failure is exempted as
-        // pre-send; unknownOutcome attaches the unreachable error (and
-        // its own cause chain) instead of inviting a blind retry.
-        throw unknownOutcome(error);
+      const unknownOutcome = (cause: unknown, opts?: { httpStatus?: number; dispatchId?: string }): MuseBridgeUnknownOutcomeError =>
+        new MuseBridgeUnknownOutcomeError(idempotencyKey, cause, opts);
+      // F-66/F-77: send and body-read are separate phases so the HTTP
+      // status survives a body-read failure (attached to the typed
+      // unknown-outcome cause). Transient failures (unreachable /
+      // gateway status / unreadable ok body) retry bounded times
+      // REUSING the same idempotency key — a bridge deduplicating on
+      // the key returns the original dispatch instead of a duplicate;
+      // exhausting attempts surfaces MuseBridgeUnknownOutcomeError.
+      let created: { response: Response; body: Record<string, unknown> } | undefined;
+      for (let attempt = 1; attempt <= MAX_DISPATCH_POST_ATTEMPTS; attempt += 1) {
+        let response: Response;
+        try {
+          response = await underlying(`${root}/dispatch`, {
+            method: "POST",
+            headers: { ...headers, "idempotency-key": idempotencyKey },
+            body: JSON.stringify({
+              contract_version: MUSE_BRIDGE_CONTRACT_VERSION,
+              tool: "session.dispatch",
+              arguments: { prompt, tier: model, tool_surface: MUSE_BRIDGE_TOOL_SURFACE },
+            }),
+            redirect: "error",
+            ...(signal === undefined ? {} : { signal }),
+          });
+        } catch (error) {
+          if (signal?.aborted === true || isAbortError(error)) throw error;
+          const unreachable = markTransient(new Error(
+            `Muse bridge is unreachable at ${root} (/dispatch): ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          ));
+          if (attempt < MAX_DISPATCH_POST_ATTEMPTS) {
+            await sleep(pollIntervalMs * attempt, signal).catch(() => undefined);
+            if (signal?.aborted === true) throw unreachable;
+            continue;
+          }
+          throw unknownOutcome(unreachable);
+        }
+        let body: Record<string, unknown>;
+        try {
+          body = await readBridgeJson(response);
+        } catch (error) {
+          if (signal?.aborted === true || isAbortError(error)) throw error;
+          if (attempt < MAX_DISPATCH_POST_ATTEMPTS) {
+            await sleep(pollIntervalMs * attempt, signal).catch(() => undefined);
+            if (signal?.aborted === true) throw error;
+            continue;
+          }
+          throw unknownOutcome(error, { httpStatus: response.status });
+        }
+        created = { response, body };
+        // F-67: extract dispatch_id from ANY status before abort checks.
+        dispatchId = typeof body["dispatch_id"] === "string" ? body["dispatch_id"] : "";
+        if (signal?.aborted === true) {
+          if (dispatchId !== "") break; // fall through: waitForCompletion cancels it
+          if (!response.ok) {
+            // F-68: preserve the refusal reason instead of discarding it for the abort.
+            const refusal = bridgeRefusalError("dispatch", response.status, body);
+            throw TRANSIENT_HTTP_STATUSES.has(response.status)
+              ? unknownOutcome(refusal, { httpStatus: response.status })
+              : refusal;
+          }
+          const abortReason = (callerSignal?.aborted === true ? callerSignal.reason : undefined) ?? signal.reason;
+          throw abortReason instanceof Error
+            ? abortReason
+            : new Error("Muse bridge dispatch aborted by the caller", { cause: abortReason });
+        }
+        if (!response.ok && TRANSIENT_HTTP_STATUSES.has(response.status)) {
+          if (attempt < MAX_DISPATCH_POST_ATTEMPTS) {
+            await sleep(pollIntervalMs * attempt, signal).catch(() => undefined);
+            if (signal?.aborted === true && dispatchId !== "") break;
+            continue;
+          }
+          throw unknownOutcome(bridgeRefusalError("dispatch", response.status, body), {
+            httpStatus: response.status,
+            ...(dispatchId !== "" ? { dispatchId } : {}),
+          });
+        }
+        break;
       }
-      // Extract before the abort check: an abort landing after a
-      // successful POST must not orphan the created session — with the
-      // id known, execution falls through to waitForCompletion, whose
-      // abort path cancels this dispatch and surfaces its id.
-      if (created.response.ok) {
-        dispatchId = typeof created.body["dispatch_id"] === "string" ? created.body["dispatch_id"] : "";
-      }
-      if (signal?.aborted === true && !(created.response.ok && dispatchId !== "")) {
-        // Caller aborted after the response arrived but before it was
-        // inspected: surface the abort (with the caller's reason), not
-        // an unknown outcome for the transient status below. `signal`
-        // is always defined here (the stream-cancel controller's signal,
-        // which forwards a caller abort); prefer the caller's own
-        // reason when the caller signal itself is the aborted one.
-        // F-56: signal.reason may be a non-Error (caller abort reason is
-        // arbitrary) — normalize so this path throws an Error like every
-        // other failure path here, keeping the reason as cause.
-        const abortReason = (callerSignal?.aborted === true ? callerSignal.reason : undefined) ?? signal.reason;
-        throw abortReason instanceof Error
-          ? abortReason
-          : new Error("Muse bridge dispatch aborted by the caller", { cause: abortReason });
-      }
-      if (!created.response.ok && TRANSIENT_HTTP_STATUSES.has(created.response.status)) {
-        throw unknownOutcome(
-          bridgeRefusalError("dispatch", created.response.status, created.body),
-        );
-      }
+      if (created === undefined) throw unknownOutcome(new Error("Muse bridge dispatch outcome is unknown"));
       if (!created.response.ok) {
         throw bridgeRefusalError("dispatch", created.response.status, created.body);
       }
@@ -794,6 +893,7 @@ export function createMuseBridgeFetch(
       // Cursor 0 has been probed by an earlier page (possibly an empty
       // one): a later empty page may then arm priming (see below).
       let probedCursorZero = false;
+      let lastUnsequencedPageSignature: string | undefined;
       // Fingerprints (payload JSON) of hitl.question events seen while
       // draining replay history. The seq filter alone cannot suppress a
       // verbatim repeat of an unsequenced reaching page (no last_seq and
@@ -893,50 +993,74 @@ export function createMuseBridgeFetch(
           const lastSeq = parseSeq(eventsPage.body["last_seq"]);
           const probedBeforeThisPage = probedCursorZero;
           if (cursorBefore === 0) probedCursorZero = true;
-          const primedAfterPage = eventsPrimed
+          let primedAfterPage = eventsPrimed
             ? true
             : events.length > 0
               ? lastSeq !== undefined
                 ? nextAfter >= lastSeq
                 : events.length < EVENT_PAGE_LIMIT
               : cursorBefore > 0 || probedBeforeThisPage;
+          // F-71: a repeated unsequenced full page (bridge ignoring the
+          // cursor / always returning full pages without last_seq) arms
+          // priming instead of never reaching it.
+          let pageSignature: string | undefined;
+          if (!eventsPrimed && lastSeq === undefined && events.length > 0 && !hasUsableSeq) {
+            pageSignature = events.map((e) => `${String(e.class)}:${JSON.stringify(e.payload ?? null)}`).join("\n");
+            if (pageSignature === lastUnsequencedPageSignature) primedAfterPage = true;
+            lastUnsequencedPageSignature = pageSignature;
+          }
           pagePrimedAfterPage = primedAfterPage;
-          if (!eventsPrimed && !primingPending && primedAfterPage) {
+          // F-72: fingerprint every drained page (bounded), not only the
+          // reaching page, so a historical hitl repeated across polls
+          // during primingPending is still suppressed.
+          if (!eventsPrimed && !primingPending) {
             for (const event of events) {
               if (
                 event.class === "hitl.question" &&
-                replayHitlFingerprints.size < EVENT_PAGE_LIMIT
+                replayHitlFingerprints.size < 2000
               ) {
                 replayHitlFingerprints.add(JSON.stringify(event.payload ?? null));
               }
             }
           }
-          if ((eventsPrimed || primingPending) && retainedHitl === undefined) {
+          const suppressedHitlCandidates: RetainedHitlCandidate[] = [];
+          if (eventsPrimed || primingPending) {
             // F-59: candidates are only meaningful for the page being
             // captured now (a retained pause from an earlier page either
             // throws on its record read or is revalidated below); reset
             // per page and dedupe so the list cannot grow unboundedly
             // over a long poll.
-            retainedHitlCandidates = [];
+            if (retainedHitl === undefined) retainedHitlCandidates = [];
             for (const event of events) {
               const seq = parseSeq(event.seq);
               if (seq !== undefined && replayThroughSeq !== undefined && seq <= replayThroughSeq) continue;
-              // A usable seq past replayThroughSeq proves the event
-              // arrived after the reaching page, so it cannot be a
-              // verbatim repeat: the fingerprint suppression applies
-              // only to unsequenced repeats.
-              if (
-                event.class === "hitl.question" &&
-                !(seq !== undefined && replayThroughSeq !== undefined && seq > replayThroughSeq) &&
-                replayHitlFingerprints.size > 0 &&
-                replayHitlFingerprints.has(JSON.stringify(event.payload ?? null))
-              ) continue;
               if (event.class === "hitl.question") {
-                const hitlId = asRecord(event.payload)?.["hitl_id"];
-                const candidate = typeof hitlId === "string" ? { hitlId } : {};
-                if (!retainedHitlCandidates.some((c) => c.hitlId === candidate.hitlId)) {
-                  retainedHitlCandidates.push(candidate);
+                const payloadRecord = asRecord(event.payload);
+                const rawId = payloadRecord?.["hitl_id"];
+                const candidate: RetainedHitlCandidate = {
+                  ...(typeof rawId === "string" && rawId !== "" ? { hitlId: rawId } : {}),
+                  ...(seq !== undefined ? { seq } : {}),
+                  ...(typeof payloadRecord?.["question"] === "string" ? { question: payloadRecord["question"] as string } : {}),
+                  payloadFingerprint: JSON.stringify(event.payload ?? null),
+                };
+                // F-74: fingerprint suppression applies only to unsequenced
+                // repeats; record suppressed candidates so a genuinely open
+                // one (per open_hitl, checked after the record read) still pauses.
+                if (
+                  !(seq !== undefined && replayThroughSeq !== undefined && seq > replayThroughSeq) &&
+                  replayHitlFingerprints.size > 0 &&
+                  replayHitlFingerprints.has(candidate.payloadFingerprint as string)
+                ) {
+                  suppressedHitlCandidates.push(candidate);
+                  continue;
                 }
+                // F-69: dedupe named by id / sequenced anonymous by seq;
+                // distinct anonymous occurrences are all retained.
+                const duplicate = retainedHitlCandidates.some((c) =>
+                  candidate.hitlId !== undefined
+                    ? c.hitlId === candidate.hitlId
+                    : candidate.seq !== undefined && c.hitlId === undefined && c.seq === candidate.seq);
+                if (!duplicate) retainedHitlCandidates.push(candidate);
                 retainedHitl ??= candidate;
                 pageCapturedHitl = true;
               }
@@ -1010,16 +1134,29 @@ export function createMuseBridgeFetch(
           // On a rescan after a transient failure the bridge may have
           // answered/cancelled the question meanwhile: revalidate a
           // carried-over retained pause against open_hitl before using it.
+          // F-82: malformed open_hitl is a terminal malformed record, not a pause.
+          if (record.open_hitl !== undefined && !Array.isArray(record.open_hitl)) {
+            throw new Error(
+              `Muse bridge dispatch ${dispatchId} returned a malformed record: open_hitl is not an array; refusing to surface a HITL pause from a malformed record`,
+            );
+          }
+          // F-74: a fingerprint-suppressed candidate that is actually in open_hitl pauses.
+          if (Array.isArray(record.open_hitl)) {
+            const suppressedOpen = suppressedHitlCandidates.find((c) =>
+              (record.open_hitl as unknown[]).some((e) => hitlCandidateMatchesOpen(c, e)));
+            if (suppressedOpen !== undefined) {
+              throw new MuseBridgeHitlPauseError(dispatchId, suppressedOpen.hitlId);
+            }
+          }
           if (
             isRescanAfterTransient &&
             retainedHitl !== undefined &&
             (record.open_hitl === undefined || Array.isArray(record.open_hitl))
           ) {
             const open = Array.isArray(record.open_hitl) ? record.open_hitl : [];
-            const isStillOpen = (candidate: { readonly hitlId?: string }): boolean =>
-              candidate.hitlId !== undefined
-                ? open.some((e) => asRecord(e)?.["hitl_id"] === candidate.hitlId)
-                : open.length > 0;
+            // F-70: anonymous candidates match only anonymous open entries by seq/question/payload.
+            const isStillOpen = (candidate: RetainedHitlCandidate): boolean =>
+              open.some((e) => hitlCandidateMatchesOpen(candidate, e));
             // Walk every candidate captured from this page: the cursor
             // commits past the whole page below, so a later still-open
             // hitl.question must take the cleared pause's place now or
