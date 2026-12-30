@@ -30,13 +30,18 @@
 // Endpoint resolution (never hard-coded): the caller injects
 // `resolveEndpoint` (model-execution wires the persisted
 // `muse-bridge:endpoint` credential, then KANBANOS_MUSE_BRIDGE_URL);
-// the fallback is the provider config's baseUrl passed as `baseUrl`, then
-// the origin of the SDK request URL. A persisted endpoint usually names
-// the probe URL ({origin}/provider); the bridge root strips a trailing
-// /provider (or /chat/completions) segment.
+// the fallback is an explicitly configured provider baseUrl passed as
+// `baseUrl`. The SDK request URL is NEVER treated as the bridge root —
+// it is derived from provider baseURL, so trusting it would send the
+// bridge Bearer token to whatever host that generic path named. When
+// neither source is present the shim fails loudly before sending
+// anything. A persisted endpoint usually names the probe URL
+// ({origin}/provider); the bridge root strips a trailing /provider
+// (or /chat/completions) segment.
 // The bridge token is the materialised provider's apiKey; when it is
 // absent the shim fails loudly before sending anything — no dummy token
-// is ever substituted.
+// is ever substituted. The token is only sent over https (plain http is
+// allowed solely for loopback endpoints, where no other host can read it).
 
 export const MUSE_BRIDGE_CONTRACT_VERSION = "1.0.0";
 export const MUSE_BRIDGE_TOOL_SURFACE = "kanbanos";
@@ -88,6 +93,13 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
+  const ipv4 = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  return ipv4 !== null && ipv4.slice(1).every((octet) => Number(octet) <= 255);
+}
+
 function bridgeRoot(rawEndpoint: string): string {
   let url: URL;
   try {
@@ -95,17 +107,35 @@ function bridgeRoot(rawEndpoint: string): string {
   } catch {
     throw new Error(`Muse bridge endpoint is not a valid URL: ${rawEndpoint}`);
   }
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
+  const isHttps = url.protocol === "https:";
+  const isLoopbackHttp = url.protocol === "http:" && isLoopbackHostname(url.hostname);
+  if (!isHttps && !isLoopbackHttp) {
     throw new Error(
-      `Muse bridge endpoint must be http(s), got ${url.protocol} — the muse-bridge shim speaks the bridge's REST dispatch protocol`,
+      `Muse bridge endpoint must use https (http is allowed only for loopback), got ${url.protocol}//${url.hostname} — refusing to send the bridge Bearer token in cleartext or to a non-https host`,
     );
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new Error("Muse bridge endpoint must not embed credentials in its URL; refusing to dispatch");
   }
   const path = url.pathname.replace(/\/+$/, "").replace(/\/(provider|chat\/completions)$/, "");
   return `${url.origin}${path}`;
 }
 
-function requestUrlOf(input: RequestInfo | URL): string {
-  return input instanceof Request ? input.url : input.toString();
+function parseSeq(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { name?: unknown }).name === "AbortError"
+  );
 }
 
 async function readBridgeJson(response: Response): Promise<Record<string, unknown>> {
@@ -160,13 +190,19 @@ export async function listMuseBridgeModels(
   const body = await readBridgeJson(response);
   if (!response.ok) throw new Error(bridgeRefusalMessage("roster lookup", response.status, body));
   const roster = body["roster"];
-  if (!Array.isArray(roster)) {
-    throw new Error("Muse bridge /provider response carries no roster; refusing to guess model ids");
+  if (!Array.isArray(roster) || roster.length === 0) {
+    throw new Error(
+      "Muse bridge /provider response is malformed: roster is missing or empty; refusing to guess model ids",
+    );
   }
   const tiers: string[] = [];
-  for (const entry of roster) {
+  for (const [index, entry] of roster.entries()) {
     const tier = asRecord(entry)?.["tier"];
-    if (typeof tier !== "string" || tier === "") continue;
+    if (typeof tier !== "string" || tier.trim() === "") {
+      throw new Error(
+        `Muse bridge /provider response is malformed: roster entry ${index} has no non-empty string tier; refusing to guess model ids`,
+      );
+    }
     // wonder is escalation-only and the bridge refuses unreasoned wonder
     // dispatches; it is never a selectable model (see the muse template).
     if (tier === "wonder") continue;
@@ -199,22 +235,45 @@ export function renderMuseBridgePrompt(messages: readonly unknown[]): string {
     const message = asRecord(raw);
     if (message === undefined) continue;
     const role = typeof message["role"] === "string" ? message["role"] : "user";
-    const label =
-      role === "system"
-        ? "system"
-        : role === "assistant"
-          ? "assistant"
-          : role === "tool" || role === "function"
-            ? "tool result"
-            : "user";
+    let label: string;
+    if (role === "system") label = "system";
+    else if (role === "assistant") label = "assistant";
+    else if (role === "tool" || role === "function") {
+      // Preserve which call this result answers: JSON-quoted values cannot
+      // break out of the label with embedded newlines or brackets.
+      const identity: string[] = [];
+      const toolCallId =
+        typeof message["tool_call_id"] === "string"
+          ? message["tool_call_id"]
+          : typeof message["toolCallId"] === "string"
+            ? message["toolCallId"]
+            : undefined;
+      if (toolCallId !== undefined && toolCallId !== "") {
+        identity.push(`tool_call_id=${JSON.stringify(toolCallId)}`);
+      }
+      if (typeof message["name"] === "string" && message["name"] !== "") {
+        identity.push(`name=${JSON.stringify(message["name"])}`);
+      }
+      label = identity.length > 0 ? `tool result (${identity.join(", ")})` : "tool result";
+    } else label = "user";
     let text = contentToText(message["content"]);
     const toolCalls = message["tool_calls"];
     if (Array.isArray(toolCalls)) {
       for (const call of toolCalls) {
-        const fn = asRecord(asRecord(call)?.["function"]);
+        const callRecord = asRecord(call);
+        const fn = asRecord(callRecord?.["function"]);
         const name = typeof fn?.["name"] === "string" ? fn["name"] : "unknown tool";
-        const args = typeof fn?.["arguments"] === "string" ? fn["arguments"] : "";
-        text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${name} with arguments ${args}]`;
+        const callId = typeof callRecord?.["id"] === "string" ? callRecord["id"] : undefined;
+        const rawArgs = fn?.["arguments"];
+        const args =
+          typeof rawArgs === "string"
+            ? rawArgs
+            : rawArgs === undefined
+              ? ""
+              : (JSON.stringify(rawArgs) ?? "");
+        // JSON.stringify escapes newlines/brackets in args, name and id, so
+        // a crafted argument cannot forge a new prompt block or message.
+        text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${callId !== undefined && callId !== "" ? ` (id=${JSON.stringify(callId)})` : ""} with arguments ${JSON.stringify(args)}]`;
       }
     }
     blocks.push(`[${label}]\n${text}`);
@@ -251,13 +310,21 @@ function openHitlId(record: DispatchRecord): string | undefined {
   return typeof hitlId === "string" && hitlId !== "" ? hitlId : undefined;
 }
 
-function sseChunk(model: string, delta: Record<string, unknown>, finishReason: string | null): string {
+const ZERO_USAGE = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } as const;
+
+function sseChunk(
+  model: string,
+  delta: Record<string, unknown>,
+  finishReason: string | null,
+  usage?: typeof ZERO_USAGE,
+): string {
   return `data: ${JSON.stringify({
     id: "chatcmpl-muse-bridge",
     object: "chat.completion.chunk",
     created: Math.floor(Date.now() / 1000),
     model,
     choices: [{ index: 0, delta, finish_reason: finishReason }],
+    ...(usage === undefined ? {} : { usage: { ...usage } }),
   })}\n\n`;
 }
 
@@ -314,9 +381,12 @@ export function createMuseBridgeFetch(
     const streaming = requestBody["stream"] === true;
 
     const resolvedEndpoint =
-      (await options.resolveEndpoint?.())?.trim() ||
-      options.baseUrl?.trim() ||
-      requestUrlOf(input);
+      (await options.resolveEndpoint?.())?.trim() || options.baseUrl?.trim() || "";
+    if (resolvedEndpoint === "") {
+      throw new Error(
+        "Muse bridge endpoint is not configured: set the persisted muse-bridge:endpoint credential or KANBANOS_MUSE_BRIDGE_URL; the SDK request URL and provider baseURL origin are never treated as the bridge root, refusing to dispatch",
+      );
+    }
     const root = bridgeRoot(resolvedEndpoint);
     const headers = {
       accept: "application/json",
@@ -385,60 +455,83 @@ export function createMuseBridgeFetch(
 
     const waitForCompletion = async (): Promise<string> => {
       let after = 0;
+      const cancelledError = () =>
+        new Error(
+          `Muse bridge dispatch ${dispatchId} cancelled by the caller (bridge cancel route called)`,
+        );
       for (;;) {
         if (signal?.aborted === true) {
           await cancelDispatch();
-          throw new Error(
-            `Muse bridge dispatch ${dispatchId} cancelled by the caller (bridge cancel route called)`,
-          );
+          throw cancelledError();
         }
-        const eventsPage = await bridgeFetch(
-          `/dispatch/${dispatchId}/events?after=${after}&limit=${EVENT_PAGE_LIMIT}`,
-          { method: "GET", headers, ...(signal === undefined ? {} : { signal }) },
-        );
-        if (!eventsPage.response.ok) {
-          throw new Error(
-            bridgeRefusalMessage("event read", eventsPage.response.status, eventsPage.body),
+        try {
+          const eventsPage = await bridgeFetch(
+            `/dispatch/${dispatchId}/events?after=${after}&limit=${EVENT_PAGE_LIMIT}`,
+            { method: "GET", headers, ...(signal === undefined ? {} : { signal }) },
           );
-        }
-        const events = Array.isArray(eventsPage.body["events"])
-          ? (eventsPage.body["events"] as BridgeEvent[])
-          : [];
-        for (const event of events) {
-          if (typeof event.seq === "number" && event.seq > after) after = event.seq;
-          if (event.class === "hitl.question") {
-            const hitlId = asRecord(event.payload)?.["hitl_id"];
-            throw new MuseBridgeHitlPauseError(
-              dispatchId,
-              typeof hitlId === "string" ? hitlId : undefined,
+          if (!eventsPage.response.ok) {
+            throw new Error(
+              bridgeRefusalMessage("event read", eventsPage.response.status, eventsPage.body),
             );
           }
+          const events = Array.isArray(eventsPage.body["events"])
+            ? (eventsPage.body["events"] as BridgeEvent[])
+            : [];
+          let advancedTo = after;
+          for (const event of events) {
+            const seq = parseSeq(event.seq);
+            if (seq !== undefined && seq > advancedTo) advancedTo = seq;
+          }
+          const lastSeq = parseSeq(eventsPage.body["last_seq"]);
+          if (lastSeq !== undefined && lastSeq > advancedTo) advancedTo = lastSeq;
+          // Unsequenced pages (no usable seq/last_seq) must still move the
+          // cursor, or the same page is refetched every poll forever.
+          after = advancedTo > after ? advancedTo : events.length > 0 ? after + events.length : after;
+          for (const event of events) {
+            if (event.class === "hitl.question") {
+              const hitlId = asRecord(event.payload)?.["hitl_id"];
+              throw new MuseBridgeHitlPauseError(
+                dispatchId,
+                typeof hitlId === "string" ? hitlId : undefined,
+              );
+            }
+          }
+          const recordPage = await bridgeFetch(`/dispatch/${dispatchId}`, {
+            method: "GET",
+            headers,
+            ...(signal === undefined ? {} : { signal }),
+          });
+          if (!recordPage.response.ok) {
+            throw new Error(
+              bridgeRefusalMessage("dispatch read", recordPage.response.status, recordPage.body),
+            );
+          }
+          const record: DispatchRecord = recordPage.body;
+          const status = typeof record.status === "string" ? record.status : "";
+          if (status === "WAITING_HITL") {
+            throw new MuseBridgeHitlPauseError(dispatchId, openHitlId(record));
+          }
+          if (status === "COMPLETED") {
+            return typeof record.summary === "string" ? record.summary : "";
+          }
+          if (status === "FAILED" || status === "CANCELLED") {
+            const summary = typeof record.summary === "string" ? record.summary : "";
+            throw new Error(
+              `Muse bridge dispatch ${dispatchId} ${status}${summary !== "" ? `: ${summary}` : ""}`,
+            );
+          }
+          await sleep(pollIntervalMs, signal);
+        } catch (error) {
+          if (error instanceof MuseBridgeHitlPauseError) throw error;
+          // Abort during an events/record bridgeFetch (or the poll sleep)
+          // must still cancel the remote dispatch — the fetch rejecting
+          // with AbortError does not stop the bridge-side session.
+          if (signal?.aborted === true || isAbortError(error)) {
+            await cancelDispatch();
+            throw cancelledError();
+          }
+          throw error;
         }
-        const recordPage = await bridgeFetch(`/dispatch/${dispatchId}`, {
-          method: "GET",
-          headers,
-          ...(signal === undefined ? {} : { signal }),
-        });
-        if (!recordPage.response.ok) {
-          throw new Error(
-            bridgeRefusalMessage("dispatch read", recordPage.response.status, recordPage.body),
-          );
-        }
-        const record: DispatchRecord = recordPage.body;
-        const status = typeof record.status === "string" ? record.status : "";
-        if (status === "WAITING_HITL") {
-          throw new MuseBridgeHitlPauseError(dispatchId, openHitlId(record));
-        }
-        if (status === "COMPLETED") {
-          return typeof record.summary === "string" ? record.summary : "";
-        }
-        if (status === "FAILED" || status === "CANCELLED") {
-          const summary = typeof record.summary === "string" ? record.summary : "";
-          throw new Error(
-            `Muse bridge dispatch ${dispatchId} ${status}${summary !== "" ? `: ${summary}` : ""}`,
-          );
-        }
-        await sleep(pollIntervalMs, signal);
       }
     };
 
@@ -456,6 +549,9 @@ export function createMuseBridgeFetch(
             finish_reason: "stop",
           },
         ],
+        // The bridge publishes no token accounting; emit explicit zeros so
+        // OpenAI-compatible consumers reading usage never see undefined/NaN.
+        usage: { ...ZERO_USAGE },
       });
     }
 
@@ -468,7 +564,7 @@ export function createMuseBridgeFetch(
           if (summary !== "") {
             controller.enqueue(encoder.encode(sseChunk(model, { content: summary }, null)));
           }
-          controller.enqueue(encoder.encode(sseChunk(model, {}, "stop")));
+          controller.enqueue(encoder.encode(sseChunk(model, {}, "stop", ZERO_USAGE)));
           controller.enqueue(encoder.encode("data: [DONE]\n\n"));
           controller.close();
         } catch (error) {

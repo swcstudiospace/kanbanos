@@ -1177,7 +1177,7 @@
             },
             "api": {
               "type": "muse-bridge",
-              "baseUrl": "https://baremetal-jxyc.hedgehog-mooneye.ts.net:8443"
+              "baseUrl": "https://muse-bridge.invalid"
             },
             "builtinModelIds": ["ember", "haiku", "spark"]
           }

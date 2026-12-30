@@ -1034,7 +1034,12 @@ export class AiSdkModelExecution {
                     withOptionMaps(
                       createMuseBridgeFetch(requestTransport, {
                         apiKey,
-                        baseUrl: providerConfig.baseURL,
+                        // 占位 baseUrl 不是端点：不传给 shim，迫使它走落盘/环境解析
+                        // 并在两者皆无时大声失败；显式配置的真实 baseUrl 仍可作回落。
+                        ...(providerConfig.baseURL &&
+                        providerConfig.baseURL !== "https://muse-bridge.invalid"
+                          ? { baseUrl: providerConfig.baseURL }
+                          : {}),
                         resolveEndpoint: () => this.resolveMuseBridgeEndpoint(),
                       }),
                     )
@@ -1097,8 +1102,9 @@ export class AiSdkModelExecution {
   /**
    * Muse bridge 端点解析（specs/muse-bridge.md 的解析顺序）：共享凭据库里
    * museBridge/connect 落盘的 muse-bridge:endpoint 优先，其次本机环境变量
-   * KANBANOS_MUSE_BRIDGE_URL；都没有时返回 undefined，shim 回落到 Provider
-   * 配置的 baseUrl。端点绝不硬编码；凭据库读取失败不阻断模型装配。
+   * KANBANOS_MUSE_BRIDGE_URL；都没有时返回 undefined，shim 再回落到显式配置的
+   * Provider baseUrl（模板占位不算），仍没有时大声失败。端点绝不硬编码；凭据库
+   * 读取失败不阻断模型装配。
    */
   private async resolveMuseBridgeEndpoint(): Promise<string | undefined> {
     try {
@@ -2178,7 +2184,14 @@ function toAiSdkProviderConfig(
     case "muse-bridge":
       // Muse 桥接无 SDK 客户端：借 openai-compatible 的 chat completions 形状进出，fetch 层翻译为
       // 桥的 dispatch 协议（POST /dispatch + 事件轮询），见 muse-bridge-fetch。
-      return { kind: "openai-compatible", name: providerId, ...common, baseURL: requiredBaseUrl() };
+      // 端点绝不内置：模板只带 .invalid 占位 baseUrl（仅供 SDK 拼请求 URL，
+      // shim 永不据此发请求），真实端点必须来自落盘凭据/环境变量，未配时 shim 大声失败。
+      return {
+        kind: "openai-compatible",
+        name: providerId,
+        ...common,
+        baseURL: common.baseURL ?? "https://muse-bridge.invalid",
+      };
     case "openai-chat-completions":
       return { kind: "openai-compatible", name: providerId, ...common, baseURL: common.baseURL ?? "https://api.openai.com/v1" };
     case GOOGLE_INTERACTIONS_API_FORMAT:
