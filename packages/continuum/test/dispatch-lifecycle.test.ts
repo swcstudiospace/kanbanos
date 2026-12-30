@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IllegalTransitionError } from "#continuum/errors";
+import { GuardRefusedError, IllegalTransitionError } from "#continuum/errors";
 import type { MachineSnapshot } from "#continuum/kernel";
 import {
   DISPATCH_CONTINUUM_ALIGNMENT,
@@ -76,8 +76,19 @@ describe("dispatch lifecycle machine (Session Provider vocabulary)", () => {
       const snap = drive(queued, ...path);
       const released = dispatchLifecycleMachine.transition(snap, "release", NO_CTX);
       expect(released.to).toBe("queued");
-      expect(released.snapshot.data.stage).toBe("released");
+      expect(released.snapshot.data.stage).toBe("queued");
     }
+  });
+
+  it("complete without an outcome is refused (terminal completed always carries outcome)", () => {
+    const running = drive(queued, "claim", "start");
+    expect(() => dispatchLifecycleMachine.transition(running, "complete", NO_CTX)).toThrow(
+      GuardRefusedError,
+    );
+    expect(
+      dispatchLifecycleMachine.transition(running, "complete", { outcome: "FAILED" }).snapshot
+        .data.outcome,
+    ).toBe("FAILED");
   });
 
   it("cancel terminates from any held state, including queued; a queued dispatch cannot be started", () => {

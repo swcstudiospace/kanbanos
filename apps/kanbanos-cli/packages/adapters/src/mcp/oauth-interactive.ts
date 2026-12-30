@@ -232,14 +232,20 @@ async function followAuthorization(
   while (Date.now() < deadline && !input.signal?.aborted) {
     const current = await loadCanonicalCredentials(input.credentialStore, input.keyPrefix);
     if (hasNewerCredentials(current, baselineGeneration)) {
-      snapshot = loginChainMachine.transition(snapshot, "credentials_materialized", {}).snapshot;
-      if (snapshot.state === "materialized") {
-        return { status: "already-authorized" };
+      // Guarded: already terminal (duplicate materialized) must return
+      // already-authorized, not throw IllegalTransitionError.
+      if (loginChainMachine.isListed(snapshot.state, "credentials_materialized")) {
+        snapshot = loginChainMachine.transition(snapshot, "credentials_materialized", {}).snapshot;
       }
+      return { status: "already-authorized" };
     }
 
     const pending = await loadPendingAuthorization(input.credentialStore, input.keyPrefix);
-    if (pending && pending.authorizationUrl !== snapshot.data.projectedUrl) {
+    if (
+      pending &&
+      pending.authorizationUrl !== snapshot.data.projectedUrl &&
+      loginChainMachine.isListed(snapshot.state, "url_projected")
+    ) {
       // 设置页与 session 是独立 lease，leader 的 onAuthorizationRequired 回调对 follower
       // 不可见；follower 必须从共享 pending 键把同一个授权 URL 投影到自己的状态。
       snapshot = loginChainMachine.transition(snapshot, "url_projected", {
@@ -257,7 +263,9 @@ async function followAuthorization(
   // Deadline/abort: this waiter's local chain is cancelled (the
   // authorization itself is still pending elsewhere); the projected URL
   // rides through the transition in the captured snapshot's data.
-  snapshot = loginChainMachine.transition(snapshot, "cancel", {}).snapshot;
+  if (loginChainMachine.isListed(snapshot.state, "cancel")) {
+    snapshot = loginChainMachine.transition(snapshot, "cancel", {}).snapshot;
+  }
   const projectedUrl = snapshot.data.projectedUrl;
   return { status: "pending", ...(projectedUrl ? { authorizationUrl: projectedUrl } : {}) };
 }

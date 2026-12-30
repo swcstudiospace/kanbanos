@@ -25,11 +25,14 @@ import type { Machine } from "#continuum/kernel";
  * - The listener lifecycle (substrate submodule standby.py):
  *   `unbound → greeted → live → dropped → redialling`, on the ~26 s
  *   link.ping cadence once live. `BRIDGE_KILL_SWITCH` is a global refuse
- *   state on the listener: here it is a guard, not a state — unless the
- *   context explicitly reports the kill switch off (`false`),
- *   `hello_accepted` is refused with GuardRefusedError from both
- *   `unbound` and `redialling` (fail closed: engaged *or* unknown), and
- *   nothing about the snapshot changes.
+ *   state on the listener: here it is a guard, not a state — only an
+ *   context that explicitly reports the kill switch engaged (`true`)
+ *   refuses `hello_accepted` with GuardRefusedError from both
+ *   `unbound` and `redialling`, and nothing about the snapshot changes.
+ *   Omitted/unknown defaults to not engaged (the listener's own default:
+ *   the switch is off unless `BRIDGE_KILL_SWITCH` is set), so a caller
+ *   passing `{}` does not brick the link; callers that do read the env
+ *   should use `bridgeKillSwitchContextFromEnv`.
  *
  * The halves join at `valid`: a valid token is what lets the dialer bind
  * a listener (`listener_bind`). The machine has no terminal state — the
@@ -92,13 +95,26 @@ export interface BridgeLinkData {
 export interface BridgeLinkContext {
   /**
    * Whether the listener's BRIDGE_KILL_SWITCH is engaged. The switch
-   * refuses every hello, so it guards `hello_accepted` globally; the
-   * guard fails closed, so a hello requires an explicit `false` here
-   * (omitted/unknown is refused like engaged).
+   * refuses every hello, so it guards `hello_accepted` globally; only
+   * an explicit `true` refuses. Omitted/unknown defaults to `false`
+   * (not engaged), matching the listener env default — see
+   * `bridgeKillSwitchContextFromEnv` for env-sourced wiring.
    */
   readonly killSwitchEngaged?: boolean;
   /** Epoch milliseconds of the successful verification, at `validation_valid`. */
   readonly verifiedAt?: number;
+}
+
+/**
+ * BridgeLinkContext sourced from a `BRIDGE_KILL_SWITCH` env value, as
+ * the listener itself reads it: engaged only when set to `1`/`true`
+ * (case-insensitive); unset/empty/`0`/`false` is not engaged.
+ */
+export function bridgeKillSwitchContextFromEnv(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): BridgeLinkContext {
+  const raw = env?.["BRIDGE_KILL_SWITCH"]?.trim().toLowerCase();
+  return { killSwitchEngaged: raw === "1" || raw === "true" };
 }
 
 export const BRIDGE_LINK_STATE_DESCRIPTIONS: Readonly<Record<BridgeLinkState, string>> = {
@@ -122,11 +138,9 @@ const helloGuard = (
   _snapshot: { readonly state: BridgeLinkState; readonly data: BridgeLinkData },
   ctx: BridgeLinkContext,
 ): boolean | string =>
-  ctx.killSwitchEngaged === false
-    ? true
-    : ctx.killSwitchEngaged === true
-      ? "bridge kill switch engaged (BRIDGE_KILL_SWITCH refuses all hellos)"
-      : "bridge kill switch state unknown (hello requires killSwitchEngaged explicitly false)";
+  ctx.killSwitchEngaged === true
+    ? "bridge kill switch engaged (BRIDGE_KILL_SWITCH refuses all hellos)"
+    : true;
 
 export const bridgeLinkMachine: Machine<
   BridgeLinkState,

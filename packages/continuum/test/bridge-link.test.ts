@@ -5,6 +5,7 @@ import {
   BRIDGE_LINK_EVENTS,
   BRIDGE_LINK_FAILURE_STATES,
   BRIDGE_LINK_STATES,
+  bridgeKillSwitchContextFromEnv,
   bridgeLinkMachine,
 } from "#continuum/bridge-link";
 import type { BridgeLinkData, BridgeLinkState } from "#continuum/bridge-link";
@@ -111,16 +112,21 @@ describe("bridge link machine — listener lifecycle (standby.py)", () => {
     }
   });
 
-  it("fails closed on hello when the kill switch state is omitted/unknown", () => {
+  it("defaults to not-engaged on hello when the kill switch is omitted/unknown/{} (env default)", () => {
     for (const state of ["unbound", "redialling"] as const) {
       const snap: Snap = { state, data: {} };
-      expect(() => bridgeLinkMachine.transition(snap, "hello_accepted", {})).toThrow(
-        GuardRefusedError,
-      );
-      expect(() => bridgeLinkMachine.transition(snap, "hello_accepted", {})).toThrow(
-        /kill switch/i,
-      );
-      expect(snap.state).toBe(state);
+      expect(bridgeLinkMachine.transition(snap, "hello_accepted", {}).to).toBe("greeted");
+      expect(bridgeKillSwitchContextFromEnv({}).killSwitchEngaged).toBe(false);
+      expect(bridgeKillSwitchContextFromEnv(undefined).killSwitchEngaged).toBe(false);
+      expect(
+        bridgeKillSwitchContextFromEnv({ BRIDGE_KILL_SWITCH: "1" }).killSwitchEngaged,
+      ).toBe(true);
+      expect(
+        bridgeKillSwitchContextFromEnv({ BRIDGE_KILL_SWITCH: "true" }).killSwitchEngaged,
+      ).toBe(true);
+      expect(
+        bridgeKillSwitchContextFromEnv({ BRIDGE_KILL_SWITCH: "0" }).killSwitchEngaged,
+      ).toBe(false);
     }
   });
 

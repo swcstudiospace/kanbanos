@@ -131,7 +131,7 @@ export const dispatchLifecycleMachine: Machine<
     { from: "queued", event: "claim", to: "claimed", updateData: withStage("claimed") },
     { from: "queued", event: "cancel", to: "cancelled", updateData: withStage("cancelled") },
     { from: "claimed", event: "start", to: "running", updateData: withStage("running") },
-    { from: "claimed", event: "release", to: "queued", updateData: withStage("released") },
+    { from: "claimed", event: "release", to: "queued", updateData: withStage("queued") },
     { from: "claimed", event: "cancel", to: "cancelled", updateData: withStage("cancelled") },
     {
       from: "running",
@@ -149,19 +149,23 @@ export const dispatchLifecycleMachine: Machine<
       from: "running",
       event: "complete",
       to: "completed",
+      guard: (_snapshot, ctx) =>
+        typeof ctx.outcome === "string" && ctx.outcome !== ""
+          ? true
+          : "complete requires a non-empty outcome",
       updateData: (snapshot, ctx) => ({
         ...snapshot.data,
         stage: "done",
-        ...(ctx.outcome === undefined ? {} : { outcome: ctx.outcome }),
+        outcome: ctx.outcome as string,
       }),
     },
-    { from: "running", event: "release", to: "queued", updateData: withStage("released") },
+    { from: "running", event: "release", to: "queued", updateData: withStage("queued") },
     { from: "running", event: "cancel", to: "cancelled", updateData: withStage("cancelled") },
     {
       from: "waiting_hitl",
       event: "release",
       to: "queued",
-      updateData: withStage("released"),
+      updateData: withStage("queued"),
     },
     {
       from: "waiting_hitl",

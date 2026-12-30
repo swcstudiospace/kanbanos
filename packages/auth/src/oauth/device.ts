@@ -1,4 +1,8 @@
-import { LOGIN_CHAIN_DEFAULT_INTERVAL_MS, loginChainMachine } from "@kanbanos/continuum";
+import {
+  IllegalTransitionError,
+  LOGIN_CHAIN_DEFAULT_INTERVAL_MS,
+  loginChainMachine,
+} from "@kanbanos/continuum";
 import type { LoginChainData, LoginChainState, MachineSnapshot } from "@kanbanos/continuum";
 import type { OAuthCredential } from "#auth/credential";
 import { AuthError } from "#auth/errors";
@@ -162,42 +166,61 @@ export async function pollDeviceToken(
   authorization: DeviceAuthorization,
   deps: DevicePollDeps,
 ): Promise<OAuthCredential> {
-  let snapshot: MachineSnapshot<LoginChainState, LoginChainData> = loginChainMachine.transition(
+  // Server-advertised interval is authoritative; 0/undefined/non-finite
+  // (only possible from direct callers — requestDeviceAuthorization
+  // already defaults) falls back to the RFC default, never silently 0.
+  const serverIntervalMs =
+    typeof authorization.intervalSec === "number" &&
+    Number.isFinite(authorization.intervalSec) &&
+    authorization.intervalSec > 0
+      ? authorization.intervalSec * 1000
+      : LOGIN_CHAIN_DEFAULT_INTERVAL_MS;
+  // FSM bookkeeping must never replace the AuthError callers switch on:
+  // an illegal transition (e.g. terminal state) leaves snapshot unchanged.
+  const fire = (
+    snapshot: MachineSnapshot<LoginChainState, LoginChainData>,
+    event: Parameters<typeof loginChainMachine.transition>[1],
+    ctx: Parameters<typeof loginChainMachine.transition>[2],
+  ): MachineSnapshot<LoginChainState, LoginChainData> => {
+    try {
+      return loginChainMachine.transition(snapshot, event, ctx).snapshot;
+    } catch (error) {
+      if (error instanceof IllegalTransitionError) return snapshot;
+      throw error;
+    }
+  };
+  let snapshot: MachineSnapshot<LoginChainState, LoginChainData> = fire(
     { state: "idle", data: {} },
     "begin_device_flow",
-    {
-      initialIntervalMs: authorization.intervalSec * 1000,
-    },
-  ).snapshot;
+    { initialIntervalMs: serverIntervalMs },
+  );
   const deadline = deps.now() + authorization.expiresInSec * 1000;
   for (;;) {
     if (deps.signal?.aborted === true) {
-      snapshot = loginChainMachine.transition(snapshot, "abort", {}).snapshot;
+      snapshot = fire(snapshot, "abort", {});
       throw new AuthError("aborted", "device sign-in aborted");
     }
-    await deps.sleep(snapshot.data.intervalMs ?? LOGIN_CHAIN_DEFAULT_INTERVAL_MS, deps.signal);
+    await deps.sleep(snapshot.data.intervalMs ?? serverIntervalMs, deps.signal);
     if (deps.now() >= deadline) {
-      snapshot = loginChainMachine.transition(snapshot, "deadline_reached", {}).snapshot;
+      snapshot = fire(snapshot, "deadline_reached", {});
       throw new AuthError("device_expired", "the device code expired before sign-in completed");
     }
     const outcome = await pollDeviceTokenOnce(config, authorization, deps);
     switch (outcome.status) {
       case "complete":
-        snapshot = loginChainMachine.transition(snapshot, "poll_complete", {}).snapshot;
+        snapshot = fire(snapshot, "poll_complete", {});
         return outcome.credential;
       case "pending":
-        snapshot = loginChainMachine.transition(snapshot, "poll_pending", {}).snapshot;
+        snapshot = fire(snapshot, "poll_pending", {});
         continue;
       case "slow_down":
-        snapshot = loginChainMachine.transition(snapshot, "poll_slow_down", {
-          slowDownStepMs: SLOW_DOWN_STEP_MS,
-        }).snapshot;
+        snapshot = fire(snapshot, "poll_slow_down", { slowDownStepMs: SLOW_DOWN_STEP_MS });
         continue;
       case "denied":
-        snapshot = loginChainMachine.transition(snapshot, "poll_denied", {}).snapshot;
+        snapshot = fire(snapshot, "poll_denied", {});
         throw new AuthError("access_denied", "the user denied the device sign-in request");
       case "expired":
-        snapshot = loginChainMachine.transition(snapshot, "poll_expired", {}).snapshot;
+        snapshot = fire(snapshot, "poll_expired", {});
         throw new AuthError("device_expired", "the device code expired before sign-in completed");
     }
   }

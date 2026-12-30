@@ -231,33 +231,40 @@ async function waitForOAuthAuthorizationSnapshot(
       delay(MCP_OAUTH_AUTHORIZATION_STATUS_POLL_MS).then(() => ({ kind: "poll" as const })),
     ]);
 
+    // Settled connect outcomes are authoritative regardless of local
+    // chain state: record the FSM event only when listed, then return/
+    // throw immediately — never fall through and re-race a settled promise.
     if (race.kind === "completed") {
-      chain = loginChainMachine.transition(chain, "flow_completed", {}).snapshot;
-      if (chain.state === "materialized") {
-        return undefined;
+      if (loginChainMachine.isListed(chain.state, "flow_completed")) {
+        chain = loginChainMachine.transition(chain, "flow_completed", {}).snapshot;
       }
+      return undefined;
     }
     if (race.kind === "failed") {
-      chain = loginChainMachine.transition(chain, "flow_failed", {}).snapshot;
-      if (chain.state === "failed") {
-        throw race.error;
+      if (loginChainMachine.isListed(chain.state, "flow_failed")) {
+        chain = loginChainMachine.transition(chain, "flow_failed", {}).snapshot;
       }
+      throw race.error;
     }
 
     const statuses = await mcpPort.status();
     if (hasPendingOAuthAuthorization(statuses)) {
-      chain = loginChainMachine.transition(chain, "snapshot_surfaced", {}).snapshot;
-      if (chain.state === "following_authorization") {
-        return {
-          statuses,
-          tools: await mcpPort.listTools(),
-        };
+      // Surface a valid pending snapshot even when snapshot_surfaced is
+      // illegal locally (e.g. chain already cancelled/following): the
+      // pending authorization is real and must not be discarded.
+      if (loginChainMachine.isListed(chain.state, "snapshot_surfaced")) {
+        chain = loginChainMachine.transition(chain, "snapshot_surfaced", {}).snapshot;
       }
-      return undefined;
+      return {
+        statuses,
+        tools: await mcpPort.listTools(),
+      };
     }
   }
 
-  chain = loginChainMachine.transition(chain, "cancel", {}).snapshot;
+  if (loginChainMachine.isListed(chain.state, "cancel")) {
+    chain = loginChainMachine.transition(chain, "cancel", {}).snapshot;
+  }
   return undefined;
 }
 

@@ -83,6 +83,21 @@ describe("pollDeviceToken", () => {
     expect(credential.scopes).toEqual(["read"]);
   });
 
+  it("honours the server-advertised interval over the default cadence", async () => {
+    const clock = fakeClock();
+    const { fn } = fakeFetch((_call, index) =>
+      index === 0
+        ? jsonResponse(400, { error: "authorization_pending" })
+        : jsonResponse(200, { access_token: "at", expires_in: 3600, token_type: "bearer" }),
+    );
+    await pollDeviceToken(config, authorization({ intervalSec: 2 }), {
+      fetch: fn,
+      now: clock.now,
+      sleep: clock.sleep,
+    });
+    expect(clock.sleeps).toEqual([2000, 2000]);
+  });
+
   it("maps access_denied", async () => {
     const clock = fakeClock();
     const { fn } = fakeFetch(() => jsonResponse(400, { error: "access_denied" }));

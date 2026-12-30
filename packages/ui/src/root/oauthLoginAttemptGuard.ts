@@ -1,13 +1,20 @@
-import { loginChainMachine } from "@kanbanos/continuum";
 import type { LoginChainState } from "@kanbanos/continuum";
+
+/** Waiting login-chain states in which a late polling failure still applies. */
+export const OAUTH_WAITING_LOGIN_STATES: readonly LoginChainState[] = [
+  "device_code_pending",
+  "authorization_code_pending",
+  "following_authorization",
+];
 
 /**
  * 同一轮登录已经成功或正在完成成功回调时，忽略另一条路径的迟到失败。
  *
- * 这条判定是登录链 FSM(@kanbanos/continuum 的 login-chain machine)的状态
- * 投影:迟到的失败只在链条仍处于 following_authorization(还在跟随授权)时
- * 才生效;一旦进入 validating(成功回调正在处理)或机器终态 materialized
- * (已经成功),另一条路径的迟到失败必须被忽略。
+ * 这条判定是登录链 FSM 的状态投影，但直接按等待状态成员判定，不借某个
+ * 事件是否被列出来推断:迟到的失败只在链条仍处于等待授权状态
+ * (device_code_pending / authorization_code_pending /
+ * following_authorization)时生效;一旦进入 validating(成功回调正在处理)
+ * 或终态 materialized(已经成功),另一条路径的迟到失败必须被忽略。
  */
 export function shouldApplyOAuthPollingFailure(
   loginSucceeded: boolean,
@@ -18,8 +25,5 @@ export function shouldApplyOAuthPollingFailure(
     : loginSuccessInFlight
       ? "validating"
       : "following_authorization";
-  // Machine-driven: only following_authorization lists
-  // credentials_materialized, so isListed is true exactly while still
-  // following — false in validating and in every terminal state.
-  return loginChainMachine.isListed(state, "credentials_materialized");
+  return OAUTH_WAITING_LOGIN_STATES.includes(state);
 }
