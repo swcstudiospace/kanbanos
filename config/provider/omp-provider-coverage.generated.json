@@ -114,9 +114,8 @@
     {
       "id": "charm-hyper",
       "name": "Charm Hyper",
-      "disposition": "excluded",
-      "authKind": "api-key",
-      "reason": "no-models"
+      "disposition": "generated",
+      "authKind": "api-key"
     },
     {
       "id": "chutes",
@@ -589,9 +588,8 @@
     {
       "id": "siliconflow",
       "name": "SiliconFlow (Global)",
-      "disposition": "excluded",
-      "authKind": "api-key",
-      "reason": "no-models"
+      "disposition": "generated",
+      "authKind": "api-key"
     },
     {
       "id": "siliconflow-cn",
@@ -602,16 +600,14 @@
     {
       "id": "singularityapi-dev",
       "name": "SingularityAPI",
-      "disposition": "excluded",
-      "authKind": "api-key",
-      "reason": "no-models"
+      "disposition": "generated",
+      "authKind": "api-key"
     },
     {
       "id": "singularityapi-tech",
       "name": "SingularityAPI Reserved Lanes",
-      "disposition": "excluded",
-      "authKind": "api-key",
-      "reason": "no-models"
+      "disposition": "generated",
+      "authKind": "api-key"
     },
     {
       "id": "snowflake",
