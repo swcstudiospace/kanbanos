@@ -444,12 +444,28 @@ function sseChunk(
   })}\n\n`;
 }
 
+let dispatchIdempotencyCounter = 0;
+
 async function dispatchIdempotencyKey(model: string, prompt: string): Promise<string> {
-  // Deterministic in model+prompt (no nonce): a caller reconciling an
-  // unknown-outcome dispatch can recompute the same key to look it up.
-  // Twin turns with identical model+prompt therefore share a key by
-  // design — the deterministic lookup is what the key is for.
-  const material = `${model}\n${prompt}`;
+  // Per-logical-call nonce (monotonic counter plus random UUID when
+  // available): two independent calls with identical model+prompt must
+  // NOT share a key, or a bridge deduplicating on the key could return
+  // the first dispatch instead of executing the second. The key is
+  // computed once and surfaced in the unknown-outcome error; nothing
+  // recomputes it for lookup.
+  dispatchIdempotencyCounter += 1;
+  const cryptoGlobal = globalThis.crypto;
+  let nonce: string;
+  if (typeof cryptoGlobal?.randomUUID === "function") {
+    nonce = cryptoGlobal.randomUUID();
+  } else if (typeof cryptoGlobal?.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    cryptoGlobal.getRandomValues(bytes);
+    nonce = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  } else {
+    nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+  const material = `${model}\n${dispatchIdempotencyCounter}:${nonce}\n${prompt}`;
   try {
     // Inside the try so a runtime with no crypto global (or no subtle)
     // falls through to the fallback instead of throwing on access.
