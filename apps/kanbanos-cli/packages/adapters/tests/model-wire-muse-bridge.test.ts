@@ -1111,4 +1111,67 @@ describe("muse-bridge wire mapping", () => {
     expect(keys[0]).toBeTruthy();
     expect(keys[1]).not.toBe(keys[0]);
   });
+
+  it("falls back to the idempotency hash when randomUUID throws (F-42)", async () => {
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "ok" });
+    const keys: (string | null)[] = [];
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith("/dispatch") && init?.method === "POST") keys.push(new Headers(init.headers).get("idempotency-key"));
+      return bridge.fetchFn(input, init);
+    };
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
+    vi.stubGlobal("crypto", { randomUUID: () => { throw new Error("non-secure context"); } });
+    try {
+      await shim(CHAT_URL, { method: "POST", ...chatRequest("ember") });
+      await shim(CHAT_URL, { method: "POST", ...chatRequest("ember") });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it("cancels the remote dispatch when the reader cancels before reading (F-43)", async () => {
+    const bridge = createFakeBridge({ statuses: ["QUEUED"] });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
+    const response = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember", true) });
+    const reader = response.body!.getReader();
+    await reader.cancel();
+    await vi.waitFor(() =>
+      expect(bridge.requests.some((r) => r.method === "POST" && r.path === "/dispatch/dsp-fake123/cancel")).toBe(true),
+    );
+  });
+
+  it("drops a retained pause on a rescan record omitting open_hitl (F-44)", async () => {
+    let recordCalls = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith("/events")) {
+        const after = Number(url.searchParams.get("after") ?? "0");
+        return Response.json({ events: [{ seq: 1, class: "hitl.question", payload: { hitl_id: "h-f44" } }].filter((e) => e.seq > after), last_seq: 1 });
+      }
+      recordCalls += 1;
+      if (recordCalls === 1) return Response.json({ detail: "bad gateway" }, { status: 503 });
+      if (recordCalls === 2) return Response.json({ dispatch_id: "dsp-f44", status: "RUNNING", summary: "" });
+      return Response.json({ dispatch_id: "dsp-f44", status: "COMPLETED", summary: "answered elsewhere", open_hitl: [] });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-f44" });
+    const response = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) });
+    expect(((await response.json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content).toBe("answered elsewhere");
+  });
+
+  it("preserves arguments of a nameless tool call instead of dropping them (F-45)", async () => {
+    const prompt = renderMuseBridgePrompt([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "", tool_calls: [{ function: { name: " ", arguments: '{"x":1}' } }] },
+    ]);
+    expect(prompt).toContain("unknown tool");
+    expect(prompt).toContain('"{\\"x\\":1}"');
+    const bridge = createFakeBridge({ statuses: ["COMPLETED"], summary: "ok" });
+    const shim = createMuseBridgeFetch(bridge.fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
+    const onlyMalformed = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "assistant", content: "", tool_calls: [{ function: { name: "", arguments: '{"y":2}' } }] }] }) });
+    expect(onlyMalformed.status).toBe(200);
+  });
 });

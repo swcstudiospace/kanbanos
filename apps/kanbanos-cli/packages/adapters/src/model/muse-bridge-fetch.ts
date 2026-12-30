@@ -351,8 +351,6 @@ function renderMessageBody(message: Record<string, unknown>): string {
       const callRecord = asRecord(call);
       const fn = asRecord(callRecord?.["function"]);
       const rawName = typeof fn?.["name"] === "string" ? fn["name"] : undefined;
-      if (rawName === undefined || rawName.trim() === "") continue;
-      const name = rawName;
       const callId = typeof callRecord?.["id"] === "string" ? callRecord["id"] : undefined;
       const rawArgs = fn?.["arguments"];
       const args =
@@ -361,6 +359,12 @@ function renderMessageBody(message: Record<string, unknown>): string {
           : rawArgs === undefined
             ? ""
             : (JSON.stringify(rawArgs) ?? "");
+      // A nameless call carrying an id or arguments still carries
+      // information: preserve it under a placeholder name instead of
+      // silently dropping the arguments (an empty nameless call with
+      // neither is genuinely content-free and stays dropped).
+      if ((rawName === undefined || rawName.trim() === "") && callId === undefined && args === "") continue;
+      const name = rawName !== undefined && rawName.trim() !== "" ? rawName : "unknown tool";
       text += `${text.length > 0 ? "\n" : ""}[assistant called tool ${JSON.stringify(name)}${callId !== undefined && callId !== "" ? ` (id=${JSON.stringify(callId)})` : ""} with arguments ${JSON.stringify(args)}]`;
     }
   }
@@ -478,19 +482,24 @@ async function dispatchIdempotencyKey(model: string, prompt: string): Promise<st
   // computed once and surfaced in the unknown-outcome error; nothing
   // recomputes it for lookup.
   dispatchIdempotencyCounter += 1;
-  const cryptoGlobal = globalThis.crypto;
-  let nonce: string;
-  if (typeof cryptoGlobal?.randomUUID === "function") {
-    nonce = cryptoGlobal.randomUUID();
-  } else if (typeof cryptoGlobal?.getRandomValues === "function") {
-    const bytes = new Uint8Array(16);
-    cryptoGlobal.getRandomValues(bytes);
-    nonce = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  } else {
-    nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  }
-  const material = `${model}\n${dispatchIdempotencyCounter}:${nonce}\n${prompt}`;
+  // Nonce generation is inside the try below: a throwing randomUUID /
+  // getRandomValues (e.g. a non-secure context) must fall through to the
+  // fallback hash, not reject the whole dispatch. The counter-only
+  // initial values keep the fallback distinct per call in-process.
+  let nonce = `${dispatchIdempotencyCounter}`;
+  let material = `${model}\n${dispatchIdempotencyCounter}:${nonce}\n${prompt}`;
   try {
+    const cryptoGlobal = globalThis.crypto;
+    if (typeof cryptoGlobal?.randomUUID === "function") {
+      nonce = cryptoGlobal.randomUUID();
+    } else if (typeof cryptoGlobal?.getRandomValues === "function") {
+      const bytes = new Uint8Array(16);
+      cryptoGlobal.getRandomValues(bytes);
+      nonce = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    } else {
+      nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    }
+    material = `${model}\n${dispatchIdempotencyCounter}:${nonce}\n${prompt}`;
     // Inside the try so a runtime with no crypto global (or no subtle)
     // falls through to the fallback instead of throwing on access.
     const subtle = globalThis.crypto?.subtle;
@@ -948,9 +957,13 @@ export function createMuseBridgeFetch(
           // On a rescan after a transient failure the bridge may have
           // answered/cancelled the question meanwhile: revalidate a
           // carried-over retained pause against open_hitl before using it.
-          if (isRescanAfterTransient && retainedHitl !== undefined && Array.isArray(record.open_hitl)) {
+          if (
+            isRescanAfterTransient &&
+            retainedHitl !== undefined &&
+            (record.open_hitl === undefined || Array.isArray(record.open_hitl))
+          ) {
             const retained = retainedHitl;
-            const open = record.open_hitl;
+            const open = Array.isArray(record.open_hitl) ? record.open_hitl : [];
             const stillOpen =
               retained.hitlId !== undefined
                 ? open.some((e) => asRecord(e)?.["hitl_id"] === retained.hitlId)
@@ -1056,7 +1069,10 @@ export function createMuseBridgeFetch(
       async start(controller) {
         try {
           controller.enqueue(encoder.encode(sseChunk(model, { role: "assistant", content: "" }, null)));
-          if (streamCancelled) return;
+          // No early return on streamCancelled here: the cancel callback
+          // only aborts the signal, and waitForCompletion is what performs
+          // the abort path (cancelDispatch); returning would orphan the
+          // remote dispatch.
           const summary = resumedSummary ?? (await waitForCompletion());
           if (streamCancelled) return;
           if (summary !== "") {
