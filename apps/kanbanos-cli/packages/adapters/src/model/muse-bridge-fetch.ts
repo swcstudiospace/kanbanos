@@ -692,7 +692,14 @@ export function createMuseBridgeFetch(
         if (isPreSendBridgeError(error)) throw error;
         throw unknownOutcome(error);
       }
-      if (signal?.aborted === true) {
+      // Extract before the abort check: an abort landing after a
+      // successful POST must not orphan the created session — with the
+      // id known, execution falls through to waitForCompletion, whose
+      // abort path cancels this dispatch and surfaces its id.
+      if (created.response.ok) {
+        dispatchId = typeof created.body["dispatch_id"] === "string" ? created.body["dispatch_id"] : "";
+      }
+      if (signal?.aborted === true && !(created.response.ok && dispatchId !== "")) {
         // Caller aborted after the response arrived but before it was
         // inspected: surface the abort (with the caller's reason), not
         // an unknown outcome for the transient status below. `signal`
@@ -709,7 +716,6 @@ export function createMuseBridgeFetch(
       if (!created.response.ok) {
         throw bridgeRefusalError("dispatch", created.response.status, created.body);
       }
-      dispatchId = typeof created.body["dispatch_id"] === "string" ? created.body["dispatch_id"] : "";
       if (dispatchId === "") {
         throw new Error("Muse bridge dispatch response carries no dispatch_id");
       }
@@ -769,6 +775,11 @@ export function createMuseBridgeFetch(
       // cursor is not committed), so the pause is not lost when the
       // rescanned page/record still reports RUNNING.
       let retainedHitl: { readonly hitlId?: string } | undefined;
+      // Every hitl.question captured from the retained page, in order:
+      // if revalidation against open_hitl clears the first (already
+      // answered), the next still-open candidate from the same page
+      // must surface instead of being skipped with the committed cursor.
+      let retainedHitlCandidates: { readonly hitlId?: string }[] = [];
       // Set when a transient failure followed a fetched events page, so
       // the next poll rescans that page: a retained/captured pause from
       // the rescan must be revalidated against open_hitl (below).
@@ -872,15 +883,21 @@ export function createMuseBridgeFetch(
             for (const event of events) {
               const seq = parseSeq(event.seq);
               if (seq !== undefined && replayThroughSeq !== undefined && seq <= replayThroughSeq) continue;
+              // A usable seq past replayThroughSeq proves the event
+              // arrived after the reaching page, so it cannot be a
+              // verbatim repeat: the fingerprint suppression applies
+              // only to unsequenced repeats.
               if (
                 event.class === "hitl.question" &&
+                !(seq !== undefined && replayThroughSeq !== undefined && seq > replayThroughSeq) &&
                 replayHitlFingerprints.size > 0 &&
                 replayHitlFingerprints.has(JSON.stringify(event.payload ?? null))
               ) continue;
               if (event.class === "hitl.question") {
                 const hitlId = asRecord(event.payload)?.["hitl_id"];
-                retainedHitl = typeof hitlId === "string" ? { hitlId } : {};
-                break;
+                const candidate = typeof hitlId === "string" ? { hitlId } : {};
+                retainedHitlCandidates.push(candidate);
+                retainedHitl ??= candidate;
               }
             }
           }
@@ -962,13 +979,20 @@ export function createMuseBridgeFetch(
             retainedHitl !== undefined &&
             (record.open_hitl === undefined || Array.isArray(record.open_hitl))
           ) {
-            const retained = retainedHitl;
             const open = Array.isArray(record.open_hitl) ? record.open_hitl : [];
-            const stillOpen =
-              retained.hitlId !== undefined
-                ? open.some((e) => asRecord(e)?.["hitl_id"] === retained.hitlId)
+            const isStillOpen = (candidate: { readonly hitlId?: string }): boolean =>
+              candidate.hitlId !== undefined
+                ? open.some((e) => asRecord(e)?.["hitl_id"] === candidate.hitlId)
                 : open.length > 0;
-            if (!stillOpen) retainedHitl = undefined;
+            // Walk every candidate captured from this page: the cursor
+            // commits past the whole page below, so a later still-open
+            // hitl.question must take the cleared pause's place now or
+            // it is never rescanned.
+            const candidates =
+              retainedHitlCandidates.length > 0 ? retainedHitlCandidates : [retainedHitl];
+            const stillOpen = candidates.find(isStillOpen);
+            retainedHitl = stillOpen;
+            retainedHitlCandidates = stillOpen === undefined ? [] : [stillOpen];
           }
           if (retainedHitl !== undefined) {
             throw new MuseBridgeHitlPauseError(dispatchId, retainedHitl.hitlId);

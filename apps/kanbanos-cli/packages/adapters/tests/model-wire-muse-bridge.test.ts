@@ -1162,6 +1162,69 @@ describe("muse-bridge wire mapping", () => {
     expect(((await response.json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content).toBe("answered elsewhere");
   });
 
+  it("cancels the created dispatch when the caller aborts after a successful POST (F-47)", async () => {
+    const controller = new AbortController();
+    const paths: string[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      paths.push(url.pathname);
+      if (url.pathname === "/provider") return Response.json({ roster: [{ tier: "ember" }] });
+      if (url.pathname === "/dispatch" && init?.method === "POST") {
+        controller.abort();
+        return Response.json({ dispatch_id: "dsp-f47" });
+      }
+      if (url.pathname === "/dispatch/dsp-f47/cancel") return Response.json({ outcome: "ok" });
+      return Response.json({ detail: "unexpected" }, { status: 404 });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1 });
+    const error = await shim(CHAT_URL, { method: "POST", ...chatRequest("ember"), signal: controller.signal }).catch((e: unknown) => e);
+    expect(paths).toContain("/dispatch/dsp-f47/cancel");
+    expect((error as Error).message).toContain("dsp-f47");
+    expect((error as Error).message).toContain("cancelled by the caller");
+  });
+
+  it("surfaces a later still-open hitl from a rescanned page after the first was answered (F-48)", async () => {
+    let recordCalls = 0;
+    const log = [
+      { seq: 1, class: "hitl.question", payload: { hitl_id: "h-old" } },
+      { seq: 2, class: "hitl.question", payload: { hitl_id: "h-live" } },
+    ];
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith("/events")) {
+        const after = Number(url.searchParams.get("after") ?? "0");
+        return Response.json({ events: log.filter((e) => e.seq > after), last_seq: 2 });
+      }
+      recordCalls += 1;
+      if (recordCalls === 1) return Response.json({ detail: "bad gateway" }, { status: 503 });
+      if (recordCalls === 2) return Response.json({ dispatch_id: "dsp-f48", status: "RUNNING", summary: "", open_hitl: [{ hitl_id: "h-live" }] });
+      return Response.json({ dispatch_id: "dsp-f48", status: "COMPLETED", summary: "drained ok", open_hitl: [] });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-f48" });
+    const error = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(MuseBridgeHitlPauseError);
+    expect((error as MuseBridgeHitlPauseError).hitlId).toBe("h-live");
+  });
+
+  it("does not fingerprint-skip a sequenced hitl past replayThroughSeq with an identical payload (F-49)", async () => {
+    let eventCalls = 0;
+    const payload = { question: "same?" };
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith("/events")) {
+        eventCalls += 1;
+        if (eventCalls === 1) return Response.json({ events: [{ seq: 1, class: "hitl.question", payload }], last_seq: 1 });
+        if (eventCalls === 2) return Response.json({ events: [{ seq: 2, class: "hitl.question", payload }], last_seq: 2 });
+        return Response.json({ events: [], last_seq: 2 });
+      }
+      return Response.json({ dispatch_id: "dsp-f49", status: "RUNNING", summary: "", open_hitl: [] });
+    });
+    const shim = createMuseBridgeFetch(fetchFn, { apiKey: "bridge-token", baseUrl: "https://bridge.example.test:8443", pollIntervalMs: 1, maxWaitMs: 5_000, resumeDispatchId: "dsp-f49" });
+    const error = await shim(CHAT_URL, { method: "POST", body: JSON.stringify({ model: "ember", messages: [{ role: "user", content: "hi" }] }) }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(MuseBridgeHitlPauseError);
+    expect((error as MuseBridgeHitlPauseError).dispatchId).toBe("dsp-f49");
+  });
+
   it("preserves arguments of a nameless tool call instead of dropping them (F-45)", async () => {
     const prompt = renderMuseBridgePrompt([
       { role: "user", content: "hi" },
