@@ -910,6 +910,75 @@ function discoveryDefaultSeedModels(providerId, providerRule) {
   return [{ id, api: entry.api, kind: "chat", baseUrl: entry.baseUrl, input: ["text"] }];
 }
 
+/**
+ * Local engines (Wave 4 slice W4-2): api-key providers in the pinned catalog
+ * whose models exist upstream only via live discovery against a self-hosted
+ * endpoint (no bundled rows in the pinned models.json), so the catalog import
+ * used to skip them as no-models. Their endpoints are the user's own local
+ * servers, so — following the `local` template precedent — the template
+ * carries the engine's pinned-source default local base URL with an EMPTY
+ * builtin roster: the models a local engine serves are whatever the user has
+ * loaded, the pinned defaultModel names a hosted alias for the gateway
+ * engines rather than a model the endpoint bundles, and live-discovery parity
+ * is future work. Each row cites the pinned-source evidence for its endpoint.
+ */
+const LOCAL_ENGINE_PROVIDERS = new Map([
+  // Pinned provider-models: normalizeOllamaBaseUrl defaults the base URL to
+  // http://127.0.0.1:11434 and the OpenAI surface appends /v1 — the same
+  // placeholder the `local` template already uses (LOCAL_PLACEHOLDER_BASE_URL).
+  ["ollama", { baseUrl: "http://127.0.0.1:11434/v1" }],
+  // Pinned provider-models/openai-compat.ts: LM_STUDIO_BASE_URL default is
+  // "http://127.0.0.1:1234/v1".
+  ["lm-studio", { baseUrl: "http://127.0.0.1:1234/v1" }],
+  // Pinned auth login instructions: "(default base URL: http://127.0.0.1:8000/v1)".
+  ["vllm", { baseUrl: "http://127.0.0.1:8000/v1" }],
+  // Pinned auth login instructions: "default base URLs: http://127.0.0.1:8080,
+  // then http://127.0.0.1:9931" — the template takes the first, spelled with
+  // the OpenAI-compatible /v1 root the other local engine templates use.
+  ["llama.cpp", { baseUrl: "http://127.0.0.1:8080/v1" }],
+  // Pinned auth login instructions: "Run LiteLLM proxy (default
+  // http://localhost:4000/v1; set LITELLM_BASE_URL to customize it)".
+  ["litellm", { baseUrl: "http://localhost:4000/v1" }],
+  // Pinned auth login instructions: "Run a Bifrost gateway (default
+  // http://localhost:8080/v1; set BIFROST_BASE_URL to customize it)".
+  ["bifrost", { baseUrl: "http://localhost:8080/v1" }],
+]);
+
+function localEngineProvider(providerId, name, auth, providerRule) {
+  const apiType = "openai-chat-completions";
+  const baseUrl = LOCAL_ENGINE_PROVIDERS.get(providerId).baseUrl;
+  const templateId = sanitizeTemplateId(`${TEMPLATE_PREFIX}${providerId}`);
+  const manageUrl =
+    isRecord(auth?.login) && auth.login.kind === "api-key"
+      ? normalizeManageUrl(auth.login.authUrl)
+      : undefined;
+  return {
+    summary: {
+      providerId,
+      name,
+      status: "generated",
+      envVars: envVarsOf(auth, providerRule),
+      templates: [{ templateId, name, apiType, baseUrl, modelCount: 0 }],
+      rowSkips: "",
+    },
+    templateRules: [
+      {
+        templateId,
+        templateNameMap: { "zh-CN": name, "en-US": name },
+        config: {
+          access: {
+            type: "api-key",
+            ...(manageUrl === undefined ? {} : { apiKeyManagementUrl: manageUrl }),
+          },
+          api: { type: apiType, baseUrl },
+          builtinModelIds: [],
+        },
+      },
+    ],
+    templateModelRules: [],
+  };
+}
+
 function analyzeProvider({
   providerId,
   auth,
@@ -939,6 +1008,16 @@ function analyzeProvider({
   }
   if (DECIDED_OUT.has(providerId)) return skipped("decided-out", DECIDED_OUT.get(providerId));
   if (providerId === LOCAL_TEMPLATE_ID) return localProvider(name);
+  if (models.length === 0 && LOCAL_ENGINE_PROVIDERS.has(providerId)) {
+    // A hand-written or earlier template already carrying this id wins; the
+    // provider then falls through to the ordinary no-models skip rather than
+    // emitting a duplicate template id.
+    const engineTemplateId = sanitizeTemplateId(`${TEMPLATE_PREFIX}${providerId}`);
+    if (!usedTemplateIds.has(engineTemplateId) && !existingTemplateIds.has(engineTemplateId)) {
+      usedTemplateIds.add(engineTemplateId);
+      return localEngineProvider(providerId, name, auth, providerRule);
+    }
+  }
   const roster =
     models.length === 0
       ? providerId === "kiro"
@@ -1350,12 +1429,13 @@ function generate(source, baseRelease, previousOrder = null) {
     }
   }
   const loginRules = buildLoginRules(source, coverage, authById, templateIdsByProviderId);
+  coverage.endpointTypes = buildEndpointTypeLedger(source, templateIdsByProviderId);
   return {
     fragment,
     results,
     coverage,
     loginRules,
-    report: renderReport(source, results, fragment, loginRules),
+    report: renderReport(source, results, fragment, loginRules, coverage.endpointTypes),
     notice: renderNotice(source),
   };
 }
@@ -1384,6 +1464,53 @@ const EXCLUDED_REASONS = new Set([
   "no-auth-policy",
   "decided-out",
 ]);
+
+/**
+ * The endpoint-type layer (Wave 4 slice W4-2): the pinned rules classify
+ * self-hosted endpoint types (rules.endpointTypes) and carry detection rules
+ * for recognising them (rules.endpointTypeDetection), but only some are also
+ * catalog providers. This ledger examines every endpoint type so none is
+ * invisible: a type that is a generated/covered provider is served by that
+ * provider's template(s); a detection-only type has no standalone provider
+ * entry upstream — no auth rule, no model rows, no bundled endpoint — so
+ * endpoints of that type are served by the generic `local` template, the
+ * KanbanOS surface for user-supplied local endpoints. Aliases from
+ * rules.endpointTypeAliases are recorded on their target type.
+ */
+function buildEndpointTypeLedger(source, templateIdsByProviderId) {
+  const types = isRecord(source.rules.endpointTypes) ? source.rules.endpointTypes : {};
+  const detection = isRecord(source.rules.endpointTypeDetection)
+    ? source.rules.endpointTypeDetection
+    : {};
+  const aliases = isRecord(source.rules.endpointTypeAliases)
+    ? source.rules.endpointTypeAliases
+    : {};
+  const aliasesByTarget = new Map();
+  for (const [alias, target] of Object.entries(aliases)) {
+    if (typeof target !== "string") continue;
+    const list = aliasesByTarget.get(target) ?? [];
+    list.push(alias);
+    aliasesByTarget.set(target, list);
+  }
+  return Object.keys(types)
+    .sort(compareStrings)
+    .map((id) => {
+      const servedBy = templateIdsByProviderId.get(id);
+      const isProviderServed = servedBy !== undefined && servedBy.length > 0;
+      return {
+        id,
+        classification: typeof types[id] === "string" ? types[id] : "unknown",
+        ...(aliasesByTarget.has(id)
+          ? { aliases: aliasesByTarget.get(id).sort(compareStrings) }
+          : {}),
+        detectionRules: Array.isArray(detection[id]) ? detection[id].length : 0,
+        servedBy: isProviderServed ? [...servedBy] : [LOCAL_TEMPLATE_ID],
+        detail: isProviderServed
+          ? "endpoint type of a catalog provider; served by its generated template(s)"
+          : "no standalone provider entry in the pinned catalog (endpoint-type classification and detection rules only); endpoints of this type are served by the generic `local` template",
+      };
+    });
+}
 
 /** Auth kind the onboarding sub-form needs. Mirrors the order in classifyAuthBlocker. */
 function authKindOf(auth) {
@@ -1436,7 +1563,7 @@ function buildCoverage(source, results, authById) {
     .sort((a, b) => compareStrings(a.id, b.id));
   return toPlainJson({
     $comment:
-      "Generated by scripts/gen-provider-catalog.mjs from oh-my-pi (MIT). Do not edit by hand. Import ledger: every examined provider with its auth kind and whether it is present, excluded (with a reason) or still login-required.",
+      "Generated by scripts/gen-provider-catalog.mjs from oh-my-pi (MIT). Do not edit by hand. Import ledger: every examined provider with its auth kind and whether it is present, excluded (with a reason) or still login-required; plus the endpoint-type ledger (endpointTypes): every endpoint type in the pinned rules and the template surface that serves it.",
     source: {
       name: UPSTREAM.name,
       commit: UPSTREAM.commit,
@@ -1556,7 +1683,7 @@ function coverageProblems(coverage, requireComplete) {
   return problems;
 }
 
-function renderReport(source, results, fragment, loginRules) {
+function renderReport(source, results, fragment, loginRules, endpointTypes = []) {
   const generated = results.filter((result) => result.status === "generated");
   const covered = results.filter((result) => result.status === "covered");
   const skipped = results.filter((result) => result.status === "skipped");
@@ -1620,6 +1747,24 @@ function renderReport(source, results, fragment, loginRules) {
               ? `hook: ${entry.envHook}`
               : "none";
       lines.push(`- \`${entry.id}\` (${entry.name}): ${entry.authKind} — ${loginKind}`);
+    }
+    lines.push("");
+  }
+  lines.push("## Endpoint types", "");
+  if (endpointTypes.length === 0) lines.push("None.", "");
+  else {
+    lines.push(
+      "Endpoint types classified in the pinned rules (`endpointTypes` + `endpointTypeDetection`). A type that is also a catalog provider is served by that provider's template(s); a detection-only type has no standalone provider entry upstream and is served by the generic `local` template.",
+      "",
+    );
+    for (const entry of endpointTypes) {
+      const aliases =
+        Array.isArray(entry.aliases) && entry.aliases.length > 0
+          ? `; aliases: ${entry.aliases.map((alias) => `\`${alias}\``).join(", ")}`
+          : "";
+      lines.push(
+        `- \`${entry.id}\` (${entry.classification}, ${entry.detectionRules} detection rules${aliases}): served by ${entry.servedBy.map((id) => `\`${id}\``).join(", ")}`,
+      );
     }
     lines.push("");
   }

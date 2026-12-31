@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": 79,
+  "revision": 80,
   "config": {
     "providerConfigRules": {
       "templateRules": [
@@ -6825,6 +6825,112 @@
               "baseUrl": "https://api.singularityapi.tech/v1"
             },
             "builtinModelIds": ["deepseek-ai/DeepSeek-V4.1-Flash"]
+          }
+        },
+        {
+          "templateId": "omp-bifrost",
+          "templateNameMap": {
+            "zh-CN": "Bifrost",
+            "en-US": "Bifrost"
+          },
+          "config": {
+            "access": {
+              "type": "api-key",
+              "apiKeyManagementUrl": "https://docs.getbifrost.ai/features/governance/virtual-keys"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "http://localhost:8080/v1"
+            },
+            "builtinModelIds": []
+          }
+        },
+        {
+          "templateId": "omp-litellm",
+          "templateNameMap": {
+            "zh-CN": "LiteLLM",
+            "en-US": "LiteLLM"
+          },
+          "config": {
+            "access": {
+              "type": "api-key",
+              "apiKeyManagementUrl": "https://docs.litellm.ai/docs/proxy/deploy"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "http://localhost:4000/v1"
+            },
+            "builtinModelIds": []
+          }
+        },
+        {
+          "templateId": "omp-llama.cpp",
+          "templateNameMap": {
+            "zh-CN": "llama.cpp (Local OpenAI-compatible)",
+            "en-US": "llama.cpp (Local OpenAI-compatible)"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "http://127.0.0.1:8080/v1"
+            },
+            "builtinModelIds": []
+          }
+        },
+        {
+          "templateId": "omp-lm-studio",
+          "templateNameMap": {
+            "zh-CN": "LM Studio (Local OpenAI-compatible)",
+            "en-US": "LM Studio (Local OpenAI-compatible)"
+          },
+          "config": {
+            "access": {
+              "type": "api-key"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "http://127.0.0.1:1234/v1"
+            },
+            "builtinModelIds": []
+          }
+        },
+        {
+          "templateId": "omp-ollama",
+          "templateNameMap": {
+            "zh-CN": "Ollama (Local OpenAI-compatible)",
+            "en-US": "Ollama (Local OpenAI-compatible)"
+          },
+          "config": {
+            "access": {
+              "type": "api-key",
+              "apiKeyManagementUrl": "https://github.com/ollama/ollama/blob/main/docs/api.md"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "http://127.0.0.1:11434/v1"
+            },
+            "builtinModelIds": []
+          }
+        },
+        {
+          "templateId": "omp-vllm",
+          "templateNameMap": {
+            "zh-CN": "vLLM (Local OpenAI-compatible)",
+            "en-US": "vLLM (Local OpenAI-compatible)"
+          },
+          "config": {
+            "access": {
+              "type": "api-key",
+              "apiKeyManagementUrl": "https://docs.vllm.ai/en/latest/serving/openai_compatible_server.html"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "http://127.0.0.1:8000/v1"
+            },
+            "builtinModelIds": []
           }
         }
       ],
