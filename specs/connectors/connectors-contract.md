@@ -3,7 +3,7 @@
 Owner module: `packages/connectors` (`@kanbanos/connectors`). Design discovery: `.planning/phases/00-discovery/connectors.md`.
 
 ## Product rules
-1. Five connectors are built in: Core (`connectors/core`, gsd-pstack), Swarm, Substrate, Ultrathink, Realm. They are vendored as git submodules pinned by SHA in `connectors/connectors.lock.json`.
+1. Six connectors are built in: Core (`connectors/core`, gsd-pstack), Swarm, Substrate, Ultrathink, Realm, Cosmo. They are vendored as git submodules pinned by SHA in `connectors/connectors.lock.json`.
 2. A connector is always registered and cannot be disabled from UI, config, env or CLI flags. Attempts are ignored and reported (`disable_attempt_ignored`).
 3. Health gates capabilities, not boot. A failed, missing or incompatible connector never prevents the app from starting; it is shown with state, reasons and remediation.
 4. Slash commands from all connectors are exposed. Collisions resolve deterministically (ownership, then precedence) and nothing is silently shadowed; a connector never shadows a KanbanOS built-in.
@@ -20,7 +20,7 @@ Owner module: `packages/connectors` (`@kanbanos/connectors`). Design discovery: 
 ## Acceptance scenarios (covered by `packages/connectors/test`)
 | # | Scenario | Test |
 |---|---|---|
-| 1 | Lock file lists exactly five connectors, valid SHAs, relative paths | `manifest.test.ts` |
+| 1 | Lock file lists exactly six connectors, valid SHAs, relative paths | `manifest.test.ts` |
 | 2 | Missing submodule checkout => `unavailable` + remediation | `adapter.test.ts` |
 | 3 | Checkout differs from pin => `version_mismatch` | `adapter.test.ts` |
 | 4 | Some runtimes missing => `degraded`; all missing => `unavailable` | `adapter.test.ts` |

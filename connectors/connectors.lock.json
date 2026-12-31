@@ -153,6 +153,28 @@
         "node": "22.13"
       },
       "requiredPaths": []
+    },
+    {
+      "id": "cosmo",
+      "displayName": "Cosmo",
+      "submodulePath": "connectors/cosmo",
+      "url": "https://github.com/swcstudiospace/Cosmo.git",
+      "pinnedSha": "f02176aafada91b92ca15537a38ea7f7ab1220c7",
+      "license": "AGPL-3.0-only",
+      "runtimes": [
+        "node"
+      ],
+      "runtimeMinimums": {
+        "node": "24.0"
+      },
+      "builtin": true,
+      "removable": false,
+      "defaultEnabled": true,
+      "userToggleable": true,
+      "checkoutMarker": "cosmo_host/lib/cosmo_host/tool_catalogue.ex",
+      "requiredPaths": [],
+      "codeCommands": [],
+      "commandDirs": []
     }
   ]
 }

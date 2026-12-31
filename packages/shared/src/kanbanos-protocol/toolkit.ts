@@ -1,4 +1,4 @@
-// 工具包（Core / Ultrathink / Substrate / Swarm / Realm）启动、开关与 Control Centre 的线格式。
+// 工具包（Core / Ultrathink / Substrate / Swarm / Realm / Cosmo）启动、开关与 Control Centre 的线格式。
 // 规格：specs/five-tools-boot-runtime.md、specs/provider-onboarding.md、specs/agentic-kanban-board.md。
 // 与 trace.ts 同级的独立文件：App（services/ui）与 CLI（bootstrap）共用这里的严格 schema，index.ts 统一导出。
 // 凭据字段只出现在请求里，任何 result / 事件 / 日志都不得回显。
@@ -9,13 +9,14 @@ export * from "./muse-bridge.js";
 
 const nonEmptyString = z.string().trim().min(1);
 
-// ── 五个工具与状态机 ──
+// ── 六个工具与状态机 ──
 export const KANBANOS_TOOLKIT_TOOL_IDS = [
   "core",
   "ultrathink",
   "substrate",
   "swarm",
   "realm",
+  "cosmo",
 ] as const;
 export const kanbanosToolkitToolIdSchema = z.enum(KANBANOS_TOOLKIT_TOOL_IDS);
 export type KanbanOSToolkitToolId = z.infer<typeof kanbanosToolkitToolIdSchema>;
@@ -61,7 +62,7 @@ export const kanbanosToolkitToolEntrySchema = z
     status: kanbanosToolkitToolStateSchema,
     version: nonEmptyString.optional(),
     checkedAt: nonEmptyString,
-    /** 用户是否可用 slash 命令关闭（五个工具均为 true）。 */
+    /** 用户是否可用 slash 命令关闭（六个工具均为 true）。 */
     toggleable: z.boolean(),
   })
   .strict();
@@ -74,6 +75,7 @@ const toolkitToolsRecordSchema = z
     substrate: kanbanosToolkitToolEntrySchema,
     swarm: kanbanosToolkitToolEntrySchema,
     realm: kanbanosToolkitToolEntrySchema,
+    cosmo: kanbanosToolkitToolEntrySchema,
   })
   .strict();
 

@@ -27,10 +27,10 @@ function entry(id: string, overrides: Record<string, unknown> = {}): Record<stri
   };
 }
 
-const allFive = (): Record<string, unknown>[] => CONNECTOR_IDS.map((id) => entry(id));
+const allConnectors = (): Record<string, unknown>[] => CONNECTOR_IDS.map((id) => entry(id));
 
 describe("connectors.lock.json", () => {
-  it("the committed lock parses and covers exactly the five connectors, builtin and non-removable", async () => {
+  it("the committed lock parses and covers exactly the six connectors, builtin and non-removable", async () => {
     const manifests = parseConnectorLock(await readFile(LOCK, "utf8"));
     expect(manifests.map((m) => m.id).sort()).toEqual([...CONNECTOR_IDS].sort());
     for (const m of manifests) {
@@ -41,14 +41,14 @@ describe("connectors.lock.json", () => {
   });
 
   it("rejects a missing connector, an unknown id, a duplicate and a malformed SHA", () => {
-    expect(() => parseConnectorLock(lock(allFive().slice(1)))).toThrow(/missing connectors: core/);
-    expect(() => parseConnectorLock(lock([...allFive(), entry("bogus")]))).toThrow(/unknown connector id "bogus"/);
-    expect(() => parseConnectorLock(lock([...allFive(), entry("core")]))).toThrow(/duplicate connector id "core"/);
-    expect(() => parseConnectorLock(lock([entry("core", { pinnedSha: "abc" }), ...allFive().slice(1)]))).toThrow(/40-char/);
+    expect(() => parseConnectorLock(lock(allConnectors().slice(1)))).toThrow(/missing connectors: core/);
+    expect(() => parseConnectorLock(lock([...allConnectors(), entry("bogus")]))).toThrow(/unknown connector id "bogus"/);
+    expect(() => parseConnectorLock(lock([...allConnectors(), entry("core")]))).toThrow(/duplicate connector id "core"/);
+    expect(() => parseConnectorLock(lock([entry("core", { pinnedSha: "abc" }), ...allConnectors().slice(1)]))).toThrow(/40-char/);
   });
 
   it("requires at least one runtime and validates per-runtime minimums", () => {
-    const rest = allFive().slice(1);
+    const rest = allConnectors().slice(1);
     expect(() => parseConnectorLock(lock([entry("core", { runtimes: [] }), ...rest]))).toThrow(/at least one runtime/);
     expect(() => parseConnectorLock(lock([entry("core", { runtimeMinimums: { bun: "1.0" } }), ...rest]))).toThrow(/not one of the connector's runtimes/);
     expect(() => parseConnectorLock(lock([entry("core", { runtimeMinimums: { node: "latest" } }), ...rest]))).toThrow(/must be a version/);
@@ -58,8 +58,8 @@ describe("connectors.lock.json", () => {
 
   it("rejects paths that escape the submodule and unknown runtimes", () => {
     for (const bad of ["../x", "/abs", "C:\\x", "a\\..\\b", "a//b", "a/../b"]) {
-      expect(() => parseConnectorLock(lock([entry("core", { checkoutMarker: bad }), ...allFive().slice(1)]))).toThrow(/relative POSIX path/);
+      expect(() => parseConnectorLock(lock([entry("core", { checkoutMarker: bad }), ...allConnectors().slice(1)]))).toThrow(/relative POSIX path/);
     }
-    expect(() => parseConnectorLock(lock([entry("core", { runtimes: ["ruby"] }), ...allFive().slice(1)]))).toThrow(/unknown runtime "ruby"/);
+    expect(() => parseConnectorLock(lock([entry("core", { runtimes: ["ruby"] }), ...allConnectors().slice(1)]))).toThrow(/unknown runtime "ruby"/);
   });
 });

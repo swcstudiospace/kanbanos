@@ -3,7 +3,7 @@
  * The result is structurally the `KanbanOSToolkitToolEntry` wire type in `@kanbanos/shared`; this package stays
  * dependency-free, so the host validates the shape with the shared schema before it goes on the wire.
  *
- * The five toolkit tools are exactly the five built-in connectors (`core`, `swarm`, `substrate`, `ultrathink`,
+ * The six toolkit tools are exactly the six built-in connectors (`core`, `swarm`, `substrate`, `ultrathink`,
  * `realm`), so the connector id is the tool id.
  */
 import { CONNECTOR_IDS, type ConnectorId, type ConnectorSnapshot, type ConnectorSnapshotEntry, type ConnectorStatus } from "./contract.js";
@@ -78,7 +78,7 @@ export function toolkitEntryFromConnector(entry: ConnectorSnapshotEntry): Toolki
 }
 
 /**
- * All five entries keyed by tool id. With no snapshot (the connectors root could not be resolved, e.g. a packaged
+ * All six entries keyed by tool id. With no snapshot (the connectors root could not be resolved, e.g. a packaged
  * build without the `connectors/` tree) every tool is `unavailable: not-bundled`, never an error.
  */
 export function toolkitEntriesFromSnapshot(

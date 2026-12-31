@@ -23,3 +23,6 @@ export * from "./substrate-steering.js";
 export * from "./substrate-steering-store.js";
 export * from "./toolkit-state.js";
 export * from "./probe-schedule.js";
+export * from "./cosmo-roster.js";
+export * from "./cosmo-client.js";
+export * from "./cosmo-adapter.js";

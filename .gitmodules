@@ -18,3 +18,7 @@
 	path = connectors/realm
 	url = https://github.com/swcstudiospace/realm.git
 	branch = main
+[submodule "connectors/cosmo"]
+	path = connectors/cosmo
+	url = https://github.com/swcstudiospace/Cosmo.git
+	branch = main

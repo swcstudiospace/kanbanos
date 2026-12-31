@@ -1,5 +1,5 @@
 /**
- * cli-connectors-boot 对外契约：CLI 宿主在协议 Agent 启动时装配五个内置
+ * cli-connectors-boot 对外契约：CLI 宿主在协议 Agent 启动时装配六个内置
  * connector 的唯一入口。实现见 index.ts；产品规则见 CONTRACT.md 与
  * specs/connectors/boot-wiring.md。
  *

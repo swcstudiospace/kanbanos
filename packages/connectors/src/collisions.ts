@@ -2,7 +2,7 @@ import { CONNECTOR_IDS } from "./contract.js";
 import type { ConnectorId, ConnectorSnapshot } from "./contract.js";
 
 /** Default precedence when two connectors register the same bare command name. */
-export const DEFAULT_PRECEDENCE: readonly ConnectorId[] = ["core", "ultrathink", "swarm", "substrate", "realm"];
+export const DEFAULT_PRECEDENCE: readonly ConnectorId[] = ["core", "ultrathink", "swarm", "substrate", "realm", "cosmo"];
 
 /**
  * Command names with a designated owner regardless of precedence. Realm itself registers only `realm-*`

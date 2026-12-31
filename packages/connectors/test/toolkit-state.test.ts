@@ -47,7 +47,7 @@ describe("toolkitStateFromConnectorStatus", () => {
 describe("toolkitEntriesFromSnapshot", () => {
   const now = new Date("2026-12-19T01:00:00.000Z");
 
-  it("returns all five tools as not-bundled when no snapshot exists", () => {
+  it("returns all six tools as not-bundled when no snapshot exists", () => {
     const entries = toolkitEntriesFromSnapshot(undefined, now);
     expect(Object.keys(entries).sort()).toEqual([...CONNECTOR_IDS].sort());
     expect(entries.realm).toEqual({ id: "realm", status: { state: "unavailable", reason: "not-bundled" }, checkedAt: now.toISOString(), toggleable: true });

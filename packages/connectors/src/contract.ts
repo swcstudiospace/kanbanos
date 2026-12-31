@@ -1,14 +1,14 @@
 /**
  * Built-in connector contract.
  *
- * KanbanOS ships five connectors as git submodules under `connectors/`. They are registered at boot and
+ * KanbanOS ships six connectors as git submodules under `connectors/`. They are registered at boot and
  * enabled by default, but each can be toggled by the user (slash command, env var, CLI flag or config):
  * a disabled connector stays registered, is never probed, and reports the `disabled` state with the source
  * of the toggle. Connectors are still not removable (they ship with the app). Health gates a connector's
  * capabilities, never application start.
  */
 
-export const CONNECTOR_IDS = ["core", "swarm", "substrate", "ultrathink", "realm"] as const;
+export const CONNECTOR_IDS = ["core", "swarm", "substrate", "ultrathink", "realm", "cosmo"] as const;
 export type ConnectorId = (typeof CONNECTOR_IDS)[number];
 
 /** Why a connector is not fully usable. `unavailable` and `degraded` always carry reasons. */
@@ -41,7 +41,7 @@ export interface ConnectorManifest {
   readonly removable: false;
   /** Whether the connector starts enabled before any user override is applied. */
   readonly defaultEnabled: boolean;
-  /** Whether the user may toggle the connector off. All five built-in connectors are toggleable. */
+  /** Whether the user may toggle the connector off. All six built-in connectors are toggleable. */
   readonly userToggleable: boolean;
   /** Path (relative to the submodule) whose presence proves the checkout is populated. */
   readonly checkoutMarker: string;

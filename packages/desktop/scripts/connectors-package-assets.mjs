@@ -101,6 +101,14 @@ export const CONNECTOR_BUNDLE_FILES = {
     "plugins/",
   ],
   realm: ["LICENSE", "NOTICE", "licenses/", "package.json", "adapters/", "src/omp/plugin.ts"],
+  // The Cosmo connector is a client of the remote host; the bundle carries the licence and the
+  // served-tool contract sources the checkout marker points at, not the host itself.
+  cosmo: [
+    "LICENSE",
+    "README.md",
+    "cosmo_host/lib/cosmo_host/tool_catalogue.ex",
+    "cosmo_host/lib/cosmo_host/kept_tools.ex",
+  ],
 };
 
 const EXCLUDED = [

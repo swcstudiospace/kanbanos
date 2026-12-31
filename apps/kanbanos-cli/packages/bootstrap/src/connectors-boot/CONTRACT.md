@@ -7,9 +7,11 @@ the implementation is `index.ts`.
 
 ## What this module guarantees
 
-- At protocol-agent startup the five connectors from
+- At protocol-agent startup the six connectors from
   `connectors/connectors.lock.json` are registered via
-  `@kanbanos/connectors` (`createConnectorAdapter` + `ConnectorRegistry`).
+  `@kanbanos/connectors` (`createConnectorAdapter` + `ConnectorRegistry`;
+  the Cosmo manifest is built through `createCosmoConnectorAdapter`, whose
+  surface comes from the dispositioned served-tool roster).
 - Registration is synchronous and cheap; the first refresh runs in the
   background and never blocks agent startup itself; the first session
   creation awaits the first round via `rootsReady` (bounded by the

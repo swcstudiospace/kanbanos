@@ -11,6 +11,7 @@ import {
   CONNECTORS_ROOT_ENV,
   ConnectorRegistry,
   createConnectorAdapter,
+  createCosmoConnectorAdapter,
   DEFAULT_PRECEDENCE,
   DEFAULT_PROBE_RETRY_INITIAL_MS,
   defaultAdapterDeps,
@@ -41,7 +42,7 @@ export {
 export { REALM_DISABLE_ENV_KEYS } from "@kanbanos/realm-client";
 
 /**
- * Boot wiring for the five built-in connectors (specs/connectors/boot-wiring.md).
+ * Boot wiring for the six built-in connectors (specs/connectors/boot-wiring.md).
  *
  * The protocol entrypoint calls `startConnectorBoot` once per process. Registration is
  * synchronous; the first registry refresh runs in the background so a slow or broken
@@ -76,6 +77,8 @@ export const CONNECTOR_SKILL_DIRS: Readonly<Record<ConnectorId, readonly string[
   swarm: ["skills", "omp/skills"],
   substrate: ["packages/miner/skills"],
   realm: ["adapters/prime-agent/skills"],
+  // Cosmo's skills are served by the host (skill_read), not vendored as markdown skill roots.
+  cosmo: [],
 };
 
 const UNAVAILABLE_REMEDIATION =
@@ -463,7 +466,11 @@ export function startConnectorBoot(options: ConnectorBootOptions): ConnectorBoot
       );
       manifests = parseConnectorLock(lockText);
       registry = new ConnectorRegistry({
-        adapters: manifests.map((manifest) => createConnectorAdapter(manifest, deps.adapterDeps)),
+        adapters: manifests.map((manifest) =>
+          manifest.id === "cosmo"
+            ? createCosmoConnectorAdapter(manifest, deps.adapterDeps)
+            : createConnectorAdapter(manifest, deps.adapterDeps),
+        ),
         repoRoot,
         ...(options.probeTimeoutMs === undefined ? {} : { probeTimeoutMs: options.probeTimeoutMs }),
         onWarning,

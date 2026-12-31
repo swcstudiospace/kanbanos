@@ -29,7 +29,7 @@ function isConnectorId(value: string): value is ConnectorId {
 }
 
 /**
- * Registry of the five built-in connectors.
+ * Registry of the six built-in connectors.
  *
  * Invariants enforced here (not in UI): every connector is registered at construction, none can be removed
  * or replaced, a user toggle only flips enablement (a disabled connector is never probed), and a failing
