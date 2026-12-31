@@ -30,7 +30,7 @@ export interface CosmoTransportResult {
   readonly error?: string;
 }
 
-/** One call across the transport boundary. Implementations speak the host's MCP tools/call. */
+/** One call across the transport boundary. Implementations speak the host's connector tool-run surface. */
 export interface CosmoTransport {
   call(tool: string, args: Readonly<Record<string, unknown>>): Promise<CosmoTransportResult>;
 }
@@ -180,51 +180,42 @@ export interface HttpCosmoTransportDeps {
 }
 
 /**
- * MCP-over-HTTP transport for the Cosmo host (`POST /mcp`, JSON-RPC `tools/call`). The host binds
- * the estate server's loopback only, so reaching it is the caller's concern (e.g. an SSH tunnel);
- * this transport just speaks the protocol and forwards the caller-supplied token per request.
+ * HTTP transport for the Cosmo host's connector surface: `POST /connector/tools/run` with
+ * `{tool, args}` and the caller-supplied bearer token. The host binds the estate server's
+ * loopback only, so reaching it is the caller's concern (e.g. an SSH tunnel); this transport
+ * just speaks the protocol and forwards the caller-supplied token per request.
+ *
+ * Protocol measured live against the flipped host in Wave 7 (the earlier MCP-over-HTTP shape
+ * was never served by the host: `POST /mcp` answers 404): success is HTTP 200
+ * `{ok: true, result}`; a refusal (approval gate, not-configured backend, unknown tool) is
+ * HTTP 422 `{ok: false, error}` where `error` is the host's own reason, surfaced verbatim so
+ * the client renders it as the degraded reason.
  */
 export function createHttpCosmoTransport(deps: HttpCosmoTransportDeps): CosmoTransport {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const baseUrl = deps.baseUrl.replace(/\/$/, "");
-  let nextId = 1;
   return {
     async call(tool, args) {
-      const response = await fetchImpl(`${baseUrl}/mcp`, {
+      const response = await fetchImpl(`${baseUrl}/connector/tools/run`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          accept: "application/json, text/event-stream",
+          accept: "application/json",
           authorization: `Bearer ${deps.token}`,
         },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: nextId++,
-          method: "tools/call",
-          params: { name: tool, arguments: args },
-        }),
+        body: JSON.stringify({ tool, args }),
       });
-      if (!response.ok) {
-        return { ok: false, error: `cosmo host HTTP ${response.status}` };
-      }
-      const payload = (await response.json()) as {
-        result?: { content?: { type: string; text?: string }[]; isError?: boolean };
-        error?: { message?: string };
-      };
-      if (payload.error !== undefined) {
-        return { ok: false, error: payload.error.message ?? "cosmo host returned an error" };
-      }
-      const result = payload.result ?? {};
-      const text = (result.content ?? [])
-        .filter((part) => part.type === "text" && typeof part.text === "string")
-        .map((part) => part.text as string)
-        .join("\n");
-      if (result.isError === true) return { ok: false, error: text || "cosmo host refused the call" };
+      let payload: { ok?: boolean; result?: unknown; error?: string } | undefined;
       try {
-        return { ok: true, value: JSON.parse(text) as unknown };
+        payload = (await response.json()) as typeof payload;
       } catch {
-        return { ok: true, value: text };
+        payload = undefined;
       }
+      if (payload?.ok === true) return { ok: true, value: payload.result };
+      if (payload?.ok === false) {
+        return { ok: false, error: payload.error ?? "cosmo host refused the call" };
+      }
+      return { ok: false, error: `cosmo host HTTP ${response.status}` };
     },
   };
 }

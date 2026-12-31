@@ -90,15 +90,15 @@ describe("cosmo client policy", () => {
 });
 
 describe("cosmo HTTP transport", () => {
-  it("speaks MCP tools/call with the caller-supplied bearer and parses the text content", async () => {
+  it("speaks the host's connector tool-run surface with the caller-supplied bearer and returns the result", async () => {
     const fetchImpl = vi.fn(async (_url: string, _init?: unknown) => ({
       ok: true,
       status: 200,
-      json: async () => ({ result: { content: [{ type: "text", text: "{\"tools\":134}" }] } }),
+      json: async () => ({ ok: true, tool: "lead_roster_status", result: { tools: 134 } }),
     }));
     const transport = createHttpCosmoTransport({
       baseUrl: "http://127.0.0.1:4000/",
-      token: "test-token",
+      token: "<MASKED_SECRET_001>",
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
     await expect(transport.call("lead_roster_status", {})).resolves.toEqual({
@@ -106,25 +106,48 @@ describe("cosmo HTTP transport", () => {
       value: { tools: 134 },
     });
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, { headers: Record<string, string>; body: string }];
-    expect(url).toBe("http://127.0.0.1:4000/mcp");
-    expect(init.headers.authorization).toBe("Bearer test-token");
-    expect(JSON.parse(init.body)).toMatchObject({ method: "tools/call", params: { name: "lead_roster_status" } });
+    expect(url).toBe("http://127.0.0.1:4000/connector/tools/run");
+    expect(init.headers.authorization).toBe("Bearer <MASKED_SECRET_001>");
+    expect(JSON.parse(init.body)).toEqual({ tool: "lead_roster_status", args: {} });
   });
 
-  it("maps an MCP isError result to a refusal with the host's text", async () => {
+  it("maps a host refusal (HTTP 422, ok:false) to a refusal carrying the host's reason", async () => {
     const fetchImpl = vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({ result: { isError: true, content: [{ type: "text", text: "paper mode" }] } }),
+      ok: false,
+      status: 422,
+      json: async () => ({
+        ok: false,
+        tool: "checkpoint",
+        error: "approval_required: checkpoint requires approval; nothing was done",
+      }),
     }));
     const transport = createHttpCosmoTransport({
       baseUrl: "http://127.0.0.1:4000",
-      token: "t",
+      token: "<MASKED_SECRET_001>",
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
-    await expect(transport.call("book_fulfil_submit", { approved: true })).resolves.toEqual({
+    await expect(transport.call("checkpoint", { action: "list" })).resolves.toEqual({
       ok: false,
-      error: "paper mode",
+      error: "approval_required: checkpoint requires approval; nothing was done",
+    });
+  });
+
+  it("falls back to the HTTP status when the host answers without a refusal body", async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: false,
+      status: 500,
+      json: async () => {
+        throw new Error("not json");
+      },
+    }));
+    const transport = createHttpCosmoTransport({
+      baseUrl: "http://127.0.0.1:4000",
+      token: "<MASKED_SECRET_001>",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    await expect(transport.call("lead_roster_status", {})).resolves.toEqual({
+      ok: false,
+      error: "cosmo host HTTP 500",
     });
   });
 });
