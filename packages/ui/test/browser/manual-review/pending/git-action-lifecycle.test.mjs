@@ -23,7 +23,7 @@ import { GitBranchActionsHost, HostedGitBranchSwitcher } from "@/GitBranchSwitch
 import { TooltipProvider } from "@/components/ui/tooltip.js";
 import "@/styles.css";
 const query = new URLSearchParams(location.search);
-document.documentElement.className="theme-zai-"+query.get("theme")+" "+query.get("theme");
+document.documentElement.className=query.get("theme");
 const summary={isGitAvailable:true,isRepository:true,branchName:"main",headRefType:"branch"};
 let committed=false, releaseFailure;
 const graphRequests=[];

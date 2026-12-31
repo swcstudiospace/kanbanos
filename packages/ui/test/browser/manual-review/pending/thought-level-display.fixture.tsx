@@ -13,8 +13,7 @@ import { useToolbarShortcutBindings } from "@/v4/composer/toolbarShortcuts.js";
 import "@/styles.css";
 
 const params = new URLSearchParams(location.search);
-document.documentElement.className =
-  params.get("theme") === "light" ? "light theme-zai-light" : "dark theme-zai-dark";
+document.documentElement.className = params.get("theme") === "light" ? "light" : "dark";
 const services = { settingService: { get: async () => ({}) } } as unknown as IServiceAccessor;
 const platform = {} as IPlatformService;
 const values = [

@@ -176,9 +176,11 @@
   "packages/desktop/test/windowsInstallerPreserveFiles.test.ts",
   "packages/kanbanos-server-cli/test/packaging.test.ts",
   "packages/kanbanos-server-cli/test/stageRemoteAssetsCli.test.ts",
+  "packages/kanbanos-server-cli/test/supervisor-event-waits.test.ts",
   "packages/kanbanos-server-cli/test/tsupConfig.test.ts",
   "packages/kanbanos-server-cli/test/verifyRemoteSshTarget.test.ts",
   "packages/plugin-api/test/version.test.ts",
+  "packages/provider-node/test/personal-provider-config-repository-watch.test.ts",
   "packages/server/test/remoteOfficialPluginAssets.test.ts",
   "packages/server/test/tsupConfig.test.ts",
   "packages/shared/test/boardKeyboardMove.test.ts",
@@ -187,6 +189,7 @@
   "packages/shared/test/providerLoginRules.test.ts",
   "packages/shared/test/taskIssueLinks.test.ts",
   "packages/shared/test/toolkitProtocol.test.ts",
+  "packages/ui/test/continuum-phase.test.ts",
   "packages/ui/test/linearMoveControl.test.tsx",
   "packages/ui/test/linearMoveTrust.test.ts",
   "packages/ui/test/shared-clock.test.ts",
@@ -195,7 +198,5 @@
   "scripts/check-document-python.test.ts",
   "scripts/check-no-token-logging.test.mjs",
   "scripts/preinstalled-tools/catalog.test.ts",
-  "scripts/test/audit-conversation-session-json-out.test.mjs",
-  "packages/kanbanos-server-cli/test/supervisor-event-waits.test.ts",
-  "packages/provider-node/test/personal-provider-config-repository-watch.test.ts"
+  "scripts/test/audit-conversation-session-json-out.test.mjs"
 ]

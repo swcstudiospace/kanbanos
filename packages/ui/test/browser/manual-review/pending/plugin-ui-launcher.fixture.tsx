@@ -5,7 +5,7 @@ import { KanbanOSIntlProvider, useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import "@/styles.css";
 
 const params = new URLSearchParams(location.search);
-document.documentElement.className = `${params.get("theme")} theme-zai-${params.get("theme")}`;
+document.documentElement.className = `${params.get("theme")}`;
 function Fixture() {
   const [opened, setOpened] = useState(false);
   const { intl } = useKanbanOSIntl();

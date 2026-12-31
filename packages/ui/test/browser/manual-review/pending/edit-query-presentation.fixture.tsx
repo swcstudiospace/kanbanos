@@ -41,7 +41,7 @@ const services = {
 const platform = { platform: "darwin" } as unknown as IPlatformService;
 const settings = createKanbanOSStore(broadcast);
 settings.getState().setTheme(theme);
-document.documentElement.className = `${theme} theme-zai-${theme}`;
+document.documentElement.className = `${theme}`;
 const rows: ConversationRow[] = Array.from({ length: count }, (_, index) => {
   const base = {
     turnId: `turn-${index}`,

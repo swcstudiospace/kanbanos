@@ -60,7 +60,7 @@ test("PCD: newly created projects select only the active draft", { timeout: 120_
     });
     for (const theme of ["light", "dark"]) {
       await page.locator("html").evaluate((element, value) => {
-        element.className = `${value} theme-zai-${value}`;
+        element.className = `${value}`;
       }, theme);
       for (const entry of ["sidebar", "composer"]) {
         const name = `E2E_PCD_${theme}_${entry}_${Date.now()}`;

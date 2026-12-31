@@ -6,14 +6,15 @@ import type { StepRunStatus } from "@/components/workflow-graph/types.js";
  * `rounded-full`；这里只给形状差异（脉冲 / 实点 / 晕圈 / 空环）与颜色。时间线的站灯、侧栏
  * 清单、run 目录、任务列表共用——一个特性只有一套「运行中」的画法。
  *
- * running 用 warning（活动色）而不是 primary：primary 跨主题反色（亮色下近黑），读作「强调」
- * 而非「在动」；活动色让给真正在动的东西（灯、行进虚线、转圈）。
+ * W6 起颜色走 continuum 阶段 token（components/continuum/phase.ts 的映射：
+ * pending=proposed、running=active、failed=held、done=landed）：阶段色在两套主题里
+ * 都是同一个语义，不随主题反色；「在动」的是 active（琥珀），不是装饰性的强调色。
  */
 export const STATUS_DOT: Record<StepRunStatus, string> = {
-  done: "bg-success",
-  failed: "bg-destructive ring-2 ring-destructive/30",
-  pending: "border-[1.5px] border-foreground-subtlest bg-transparent",
-  running: "animate-pulse bg-warning motion-reduce:animate-none",
+  done: "bg-phase-landed",
+  failed: "bg-phase-held ring-2 ring-phase-held/30",
+  pending: "border-[1.5px] border-phase-proposed bg-transparent",
+  running: "animate-pulse bg-phase-active motion-reduce:animate-none",
 };
 
 /**
@@ -43,9 +44,9 @@ export const RUN_STATUS_DOT: Record<WorkflowRunState["status"], string> = {
 /** 状态词的语义色。与状态点同一套判断，只是换成文字通道（状态永远有词，不只靠颜色）。 */
 export const RUN_STATUS_TEXT: Record<WorkflowRunState["status"], string> = {
   pending: "text-foreground-subtle",
-  running: "text-warning",
-  completed: "text-success",
-  errored: "text-destructive",
+  running: "text-phase-active",
+  completed: "text-phase-landed",
+  errored: "text-phase-held",
   stopped: "text-foreground-subtle",
 };
 

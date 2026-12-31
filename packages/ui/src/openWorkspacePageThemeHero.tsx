@@ -18,17 +18,6 @@ function getThemeHeroPalette(theme: Theme): ThemeHeroPalette {
   switch (theme) {
     case "light":
       return {
-        meshBase: "#eff6ff",
-        meshLight: "#7dd3fc",
-        panel:
-          "bg-[linear-gradient(180deg,#eff6ff_0%,#dbeafe_34%,#bfdbfe_100%)] before:absolute before:inset-0 before:content-[''] before:bg-[radial-gradient(circle_at_18%_18%,rgba(255,255,255,0.9),transparent_24%),radial-gradient(circle_at_82%_16%,rgba(125,211,252,0.42),transparent_26%),radial-gradient(circle_at_68%_80%,rgba(96,165,250,0.24),transparent_28%)]",
-        glowPrimary: "bg-sky-200/70 mix-blend-screen",
-        glowSecondary: "bg-blue-200/70 mix-blend-multiply",
-        heading: "text-slate-900",
-        description: "text-slate-700/80",
-      };
-    case "zai-light":
-      return {
         meshBase: "#f8f8f8",
         meshLight: "#80beff",
         panel:
@@ -38,7 +27,7 @@ function getThemeHeroPalette(theme: Theme): ThemeHeroPalette {
         heading: "text-[#0D0D0D]",
         description: "text-[#5C5C5C]",
       };
-    case "zai-dark":
+    case "dark":
       return {
         meshBase: "#001d3d",
         meshLight: "#80beff",
@@ -49,7 +38,6 @@ function getThemeHeroPalette(theme: Theme): ThemeHeroPalette {
         heading: "text-[#F8F8F8]",
         description: "text-[#ADADAD]",
       };
-    case "dark":
     case "system":
     default:
       return {
@@ -67,14 +55,9 @@ function getThemeHeroPalette(theme: Theme): ThemeHeroPalette {
 
 export function useResolvedThemeHeroPalette(): ThemeHeroPalette {
   const theme = useKanbanOSStore((state) => state.theme);
-  // 主题存储可能是旧值 light/dark，但实际应用的是 Zai Light/Zai Dark；
-  // 背景调色板必须跟实际主题一致，否则登录页会出现蓝色渐变与页面主题不匹配。
-  const appliedTheme =
-    theme === "system"
-      ? resolveTheme(theme) === "dark"
-        ? "zai-dark"
-        : "zai-light"
-      : normalizeThemePreference(theme);
+  // 调色板必须跟实际应用的主题一致（system 先解析），
+  // 否则登录页会出现蓝色渐变与页面主题不匹配。
+  const appliedTheme = theme === "system" ? resolveTheme(theme) : normalizeThemePreference(theme);
 
   return getThemeHeroPalette(appliedTheme);
 }

@@ -12,7 +12,7 @@ import type { PluginSandboxHandle } from "@kanbanos/shared/mcp-apps";
 import "@/styles.css";
 
 const params = new URLSearchParams(location.search);
-document.documentElement.className = `theme-zai-${params.get("theme") ?? "light"}`;
+document.documentElement.className = params.get("theme") === "dark" ? "dark" : "";
 const groups = [
   {
     key: "a",

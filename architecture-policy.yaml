@@ -2213,6 +2213,16 @@ exceptions:
     rule: unmanaged-new-file
     paths: [packages/shared/src/official-glm-model-id.ts]
     reason: 已有官方型号清单仅追加 GLM-5.4，供权益响应大小写归一与既有统计白名单复用（docs/builtin-provider-maintenance/glm-5-4.md）；不改归一函数、请求 ID 或模块边界，不为枚举维护接管整个 shared 包。
+  - id: w6-continuum-phase-language
+    rule: unmanaged-new-file
+    paths:
+      - packages/ui/src/components/continuum/phase.ts
+      - packages/ui/src/components/continuum/ContinuumPhaseMark.tsx
+    reason: W6 连续统相位语言模块（04-CENSUS §3.7 / 04-PLAN Wave 6）：状态→相位的唯一翻译表与相位标记组件，供看板列头、工作流脊柱与 agent pill 共用；不新增 owner 或模块边界，本次不接管整个 ui 未受管模块。
+  - id: w6-desktop-resource-manager-theme-fold
+    rule: unmanaged-new-file
+    paths: [packages/desktop/src/renderer/src/resource-manager.tsx]
+    reason: W6 主题折叠仅收窄 Theme 类型并在 resolveTheme 内迁移历史 zai 主题值；只动主题解析，不改模块边界，本次不接管整个 desktop 未受管模块。
   - id: onboarding-providers-reconcile-and-resume
     rule: unmanaged-new-file
     paths:

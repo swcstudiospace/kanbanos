@@ -8,6 +8,7 @@ import { useId, useMemo, type CSSProperties } from "react";
 import { Repeat2Icon } from "lucide-react";
 import { cn } from "@/components/lib/utils.js";
 import { STATUS_DOT } from "@/components/workflow-graph/run-status-presentation.js";
+import { STEP_STATUS_PHASE } from "@/components/continuum/phase.js";
 import type { StepRunStatus } from "@/components/workflow-graph/types.js";
 import type {
   TimelineInk,
@@ -238,6 +239,7 @@ export function SpineLamp({
         status === "running" && "wf-lamp-running motion-reduce:animate-none",
       )}
       data-lamp={status}
+      data-continuum-phase={STEP_STATUS_PHASE[status]}
       data-testid="workflow-run-phase-lamp"
       style={track === 0 ? undefined : { left: 16 + pitch * track }}
     />

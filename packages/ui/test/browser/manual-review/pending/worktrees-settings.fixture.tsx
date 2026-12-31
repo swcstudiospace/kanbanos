@@ -18,8 +18,7 @@ import "@/styles.css";
 const params = new URLSearchParams(location.search);
 const locale = params.get("locale") ?? "zh-CN";
 localStorage.setItem("kanbanos-locale-preference", locale);
-document.documentElement.className =
-  params.get("theme") === "dark" ? "theme-zai-dark dark" : "theme-zai-light";
+document.documentElement.className = params.get("theme") === "dark" ? "dark" : "";
 
 const now = Date.now();
 const HOUR = 3_600_000;

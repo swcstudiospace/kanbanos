@@ -11,6 +11,7 @@ import { cn } from "@/components/lib/utils.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import type { LaneClass, StepRunStatus } from "@/components/workflow-graph/types.js";
 import { WorkflowAgentFace, agentColor } from "@/components/workflow-timeline/WorkflowAgentFace.js";
+import { STEP_STATUS_PHASE } from "@/components/continuum/phase.js";
 
 export { agentColor, avatarColor } from "@/components/workflow-timeline/WorkflowAgentFace.js";
 
@@ -211,6 +212,7 @@ export function WorkflowAgentPill({
       )}
       data-agent-open={open === undefined ? undefined : "true"}
       data-agent-status={status ?? "pending"}
+      data-continuum-phase={status === undefined ? undefined : STEP_STATUS_PHASE[status]}
       data-pill-size={size}
       data-testid="workflow-agent-pill"
       onClick={open?.onOpen}

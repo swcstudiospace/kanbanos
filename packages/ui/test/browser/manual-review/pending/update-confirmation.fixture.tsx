@@ -7,7 +7,7 @@ import "@/styles.css";
 
 const params = new URLSearchParams(location.search);
 const theme = params.get("theme") === "dark" ? "dark" : "light";
-document.documentElement.className = `${theme} theme-zai-${theme} platform-windows-desktop`;
+document.documentElement.className = `${theme} platform-windows-desktop`;
 
 function Fixture() {
   const { intl } = useKanbanOSIntl();

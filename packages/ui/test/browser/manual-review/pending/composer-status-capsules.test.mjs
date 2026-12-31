@@ -37,7 +37,7 @@ import { TabStoreProvider } from "@/store/TabStoreProvider.js";
 import "@/styles.css";
 const query = new URLSearchParams(location.search);
 const theme = query.get("theme");
-document.documentElement.className = theme + " theme-zai-" + theme;
+document.documentElement.className = theme;
 ${workflowQueryFixture}
 ${agentTurnReviewFixture}
 const changeItems = (query.has("manyFiles") ? Array.from({length:40},(_,i)=>"file-"+i+".txt") : (query.has("singleFile") ? ["shared.txt"] : ["shared.txt", "image.png"])).map(path=>({path, additions:1, deletions:0, patches:[{oldStart:0,oldLines:0,newStart:1,newLines:1,lines:["+saved agent content"]}]}));

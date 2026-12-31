@@ -18,7 +18,7 @@ import { InteractionRequestOriginBadge } from "@/InteractionRequestOriginBadge.j
 import "@/styles.css";
 const query = new URLSearchParams(location.search);
 const theme = query.get("theme");
-document.documentElement.className = theme + " theme-zai-" + theme;
+document.documentElement.className = theme;
 const locale = query.get("locale");
 const descriptions = locale === "zh-CN"
  ? ["颜色规范检查员 (actor-color@1)", "负责检查全部页面与深浅主题颜色规范的检查员 (actor-color@12)", "检查员"]

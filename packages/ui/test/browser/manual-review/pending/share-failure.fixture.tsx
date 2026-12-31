@@ -33,8 +33,7 @@ const status =
             ? 503
             : 422;
 const kind = scenario === "network" ? scenario : classifyConversationShareError(status, code);
-document.documentElement.className =
-  params.get("theme") === "light" ? "light theme-zai-light" : "dark theme-zai-dark";
+document.documentElement.className = params.get("theme") === "light" ? "light" : "dark";
 function Fixture() {
   const [attempts, setAttempts] = useState(0);
   if (params.get("surface") === "preflight")
