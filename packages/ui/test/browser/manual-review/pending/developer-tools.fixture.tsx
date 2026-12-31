@@ -6,7 +6,7 @@ import { KanbanOSIntlProvider } from "@/i18n/IntlProvider.js";
 import type { IServiceAccessor } from "@kanbanos/services";
 import "@/styles.css";
 const params = new URLSearchParams(location.search);
-document.documentElement.classList.add(params.get("theme") === "light" ? "" : "theme-zai-dark");
+if (params.get("theme") !== "light") document.documentElement.classList.add("dark");
 const services = {
   kanbanosAgentService: {
     readSessionDebug: async (target: unknown) => {

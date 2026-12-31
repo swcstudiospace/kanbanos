@@ -37,7 +37,7 @@ const tooltips = params.get("tooltips") === "1";
 const sessionSwitch = params.get("sessionSwitch") === "1";
 const reveal = params.get("reveal") === "1";
 const revealGrouped = params.get("revealGrouped") === "1";
-document.documentElement.className = `${theme} theme-zai-${theme}`;
+document.documentElement.className = `${theme}`;
 const noop = () => {};
 const activate = () => true;
 const dispose = () => ({ dispose: noop });

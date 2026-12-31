@@ -29,7 +29,7 @@ import {getWorktreeId} from '@/managed-worktrees/index.js';
 import {ProjectFolderIcon} from '@/project-sidebar/ProjectFolderIcon.js';
 import '@/styles.css';
 const query=new URLSearchParams(location.search);
-document.documentElement.className='theme-zai-'+query.get('theme')+' '+query.get('theme');
+document.documentElement.className=query.get('theme');
 window.calls=[];window.bindingResolvers={};window.summaryResolvers={};
 window.readWorktreeId=getWorktreeId;
 window.readDirectoryWorktreeId=getDirectoryWorktreeId;

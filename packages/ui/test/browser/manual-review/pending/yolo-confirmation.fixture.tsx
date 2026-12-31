@@ -15,7 +15,7 @@ import { TooltipProvider } from "@/components/ui/tooltip.js";
 import "@/styles.css";
 const params = new URLSearchParams(location.search);
 const theme = params.get("theme") ?? "light";
-document.documentElement.className = `${theme} theme-zai-${theme}`;
+document.documentElement.className = `${theme}`;
 const modelView = {
   revision: 1,
   providers: [],

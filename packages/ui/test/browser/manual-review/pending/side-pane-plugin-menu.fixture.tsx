@@ -19,7 +19,7 @@ import type { PanelImperativeHandle } from "react-resizable-panels";
 import "@/styles.css";
 
 const params = new URLSearchParams(location.search);
-document.documentElement.classList.add(`theme-zai-${params.get("theme") ?? "light"}`);
+if (params.get("theme") === "dark") document.documentElement.classList.add("dark");
 const workspacePath = "/workspace/example";
 const workspaceIdentity = "fixture-workspace";
 const remoteSessionId = undefined;

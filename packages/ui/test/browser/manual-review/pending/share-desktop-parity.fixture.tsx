@@ -13,7 +13,7 @@ const query = new URLSearchParams(location.search);
 const theme = query.get("theme") === "dark" ? "dark" : "light";
 const locale = query.get("locale") === "en-US" ? "en-US" : "zh-CN";
 const view = query.get("view") ?? "both";
-document.documentElement.className = `${theme} theme-zai-${theme}`;
+document.documentElement.className = `${theme}`;
 
 let rowId = 0;
 let seq = 0;

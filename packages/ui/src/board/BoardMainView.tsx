@@ -331,7 +331,12 @@ export const BoardMainView = memo(function BoardMainView({
                 className="flex items-center justify-between px-3 py-2 text-sm font-medium text-foreground"
               >
                 <span className="flex items-center gap-2">
-                  {columnPhase ? <ContinuumPhaseMark phase={columnPhase} /> : null}
+                  {columnPhase ? (
+                    <ContinuumPhaseMark
+                      phase={columnPhase}
+                      label={intl.formatMessage({ id: `continuum.phase.${columnPhase}` })}
+                    />
+                  ) : null}
                   {intl.formatMessage({ id: COLUMN_LABEL_ID[column] })}
                 </span>
                 <span className="text-xs text-muted-foreground" aria-hidden="true">

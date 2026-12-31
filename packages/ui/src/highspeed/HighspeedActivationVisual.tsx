@@ -36,14 +36,20 @@ export const HighspeedComposerBackground = memo(function HighspeedComposerBackgr
   const reducedMotion = useReducedMotion();
   const modelTransitionStartRef = useRef(onModelTransitionStart);
   modelTransitionStartRef.current = onModelTransitionStart;
+  // 入场序列只结算一次：稳定后系统动效偏好再变化，不得重播扩散或重发模型切换回调。
+  const sequenceSettledRef = useRef(!animated);
 
   const handleHandoffStart = useCallback(() => setPhase("handoff"), []);
-  const handleDiffusionComplete = useCallback(() => setPhase("stable"), []);
+  const handleDiffusionComplete = useCallback(() => {
+    sequenceSettledRef.current = true;
+    setPhase("stable");
+  }, []);
 
   useEffect(() => {
-    if (!animated) return;
+    if (!animated || sequenceSettledRef.current) return;
     if (reducedMotion) {
       // 与旧实现一致：减少动态时不播扩散，回调立即发齐、直接稳定。
+      sequenceSettledRef.current = true;
       modelTransitionStartRef.current();
       setPhase("stable");
       return;

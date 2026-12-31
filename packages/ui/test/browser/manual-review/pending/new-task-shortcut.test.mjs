@@ -48,7 +48,7 @@ test(
       );
       for (const theme of ["light", "dark"]) {
         await page.locator("html").evaluate((element, value) => {
-          element.className = `${value} theme-zai-${value}`;
+          element.className = `${value}`;
         }, theme);
         for (let index = 0; index < 2; index++) {
           const entry = index === 0 ? "click" : "shortcut";

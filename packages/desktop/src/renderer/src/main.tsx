@@ -86,7 +86,7 @@ function registerE2EStoreBridgesIfEnabled() {
       ? window.matchMedia("(prefers-color-scheme: dark)").matches
         ? "dark"
         : "light"
-      : saved === "dark"
+      : saved === "dark" || saved === "zai-dark"
         ? "dark"
         : "light";
   if (resolved === "dark") document.documentElement.classList.add("dark");

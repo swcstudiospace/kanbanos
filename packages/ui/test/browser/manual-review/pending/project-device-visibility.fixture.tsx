@@ -34,7 +34,7 @@ const broadcast: IBroadcastService = {
   tryClaim: async () => false,
 };
 const store = createKanbanOSStore(broadcast);
-document.documentElement.className = `${theme} theme-zai-${theme}`;
+document.documentElement.className = `${theme}`;
 const rows = (["online", "offline", "needs-upgrade"] as const).map((state, i) => {
   const project: VirtualProject = {
     id: state,

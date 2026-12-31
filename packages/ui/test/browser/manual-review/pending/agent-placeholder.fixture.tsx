@@ -8,7 +8,7 @@ import "@/styles.css";
 const query = new URLSearchParams(location.search);
 const locale = query.get("locale") === "en-US" ? "en-US" : "zh-CN";
 const theme = query.get("theme") === "light" ? "light" : "dark";
-document.documentElement.className = `${theme} theme-zai-${theme}`;
+document.documentElement.className = `${theme}`;
 const cases = [
   { id: "placeholder", input: {} },
   {

@@ -127,9 +127,10 @@
     opacity: 0.35;
   }
 
+  /* 结束帧不写 opacity：fill both 会让结束帧的 opacity 永久压过 handoff 的
+   * opacity: 0 规则，520ms 淡出与 transitionend 就永远不会发生。 */
   to {
     background-position: 100% 0;
-    opacity: 1;
   }
 }
 

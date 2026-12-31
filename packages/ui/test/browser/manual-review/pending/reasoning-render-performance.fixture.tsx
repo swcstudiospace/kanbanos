@@ -10,7 +10,7 @@ import "@/styles.css";
 const query = new URLSearchParams(location.search);
 const theme = query.get("theme") === "dark" ? "dark" : "light";
 const mobile = query.get("mobile") === "true";
-document.documentElement.className = `${theme} theme-zai-${theme}`;
+document.documentElement.className = `${theme}`;
 const count = Number(query.get("groups") ?? 40);
 let nextRowId = 1;
 const base = () => {
