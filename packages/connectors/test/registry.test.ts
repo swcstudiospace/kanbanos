@@ -15,7 +15,7 @@ const all = (override: Partial<Record<ConnectorId, ConnectorAdapter["probe"]>> =
   CONNECTOR_IDS.map((id) => adapter(id, override[id]));
 
 describe("ConnectorRegistry construction", () => {
-  it("requires all five connectors and rejects duplicates", () => {
+  it("requires all six connectors and rejects duplicates", () => {
     expect(() => new ConnectorRegistry({ adapters: all().slice(1), repoRoot: "/r" })).toThrow(/missing connector adapters: core/);
     expect(() => new ConnectorRegistry({ adapters: [...all(), adapter("core")], repoRoot: "/r" })).toThrow(/duplicate connector adapter: core/);
   });
@@ -27,7 +27,7 @@ describe("ConnectorRegistry construction", () => {
 
   it("starts every connector as `starting` before the first refresh", () => {
     const snap = new ConnectorRegistry({ adapters: all(), repoRoot: "/r" }).snapshot();
-    expect(CONNECTOR_IDS.map((id) => snap[id].status.state)).toEqual(Array(5).fill("starting"));
+    expect(CONNECTOR_IDS.map((id) => snap[id].status.state)).toEqual(Array(CONNECTOR_IDS.length).fill("starting"));
   });
 });
 

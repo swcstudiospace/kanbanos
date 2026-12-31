@@ -27,7 +27,7 @@ const entry = (id: string, status: unknown) => ({
 });
 
 describe("toolkit protocol validators", () => {
-  it("accepts a full five-tool snapshot", () => {
+  it("accepts a full six-tool snapshot", () => {
     const snapshot = {
       generatedAt: "2026-12-19T00:00:00Z",
       tools: {
@@ -36,6 +36,7 @@ describe("toolkit protocol validators", () => {
         substrate: entry("substrate", { state: "unavailable", reason: "credentials-missing" }),
         swarm: entry("swarm", { state: "failed", reason: "port in use", retryable: true }),
         realm: entry("realm", { state: "disabled", source: "slash:/realm-off" }),
+        cosmo: entry("cosmo", { state: "ready" }),
       },
     };
     expect(kanbanosToolkitSnapshotSchema.safeParse(snapshot).success).toBe(true);

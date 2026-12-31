@@ -19,6 +19,7 @@ const SHAS: Record<string, string> = {
   substrate: "c".repeat(40),
   ultrathink: "d".repeat(40),
   realm: "e".repeat(40),
+  cosmo: "f".repeat(40),
 };
 
 function lockText(): string {
@@ -71,6 +72,11 @@ function lockText(): string {
         runtimeMinimums: { node: "22.13" },
         codeCommands: [{ name: "realm-up", source: "src/omp/plugin.ts" }],
       }),
+      connector("cosmo", {
+        runtimes: ["node"],
+        runtimeMinimums: { node: "24.0" },
+        checkoutMarker: "cosmo_host/lib/cosmo_host/tool_catalogue.ex",
+      }),
     ],
   });
 }
@@ -81,7 +87,7 @@ function fakeFiles(): Map<string, string> {
     files.set(join(ROOT, relative), text);
   };
   // 只有自带 `.git` 的检出才按 `git rev-parse` 校验 pin（fakeExec 的 git 应答）。
-  for (const id of ["core", "swarm", "substrate", "ultrathink", "realm"]) at(`connectors/${id}/.git`);
+  for (const id of ["core", "swarm", "substrate", "ultrathink", "realm", "cosmo"]) at(`connectors/${id}/.git`);
   at("connectors/core/omp-plugin/commands/gsd-poteto.md", "---\ndescription: Run GSD poteto\n---\n");
   at("connectors/core/gsd-core/commands/gsd/add-tests.md", "---\ndescription: Add tests\n---\n");
   at("connectors/swarm/marker.txt");
@@ -90,6 +96,7 @@ function fakeFiles(): Map<string, string> {
   at("connectors/ultrathink/commands/realm.md", "---\ndescription: Ultrathink realm copy\n---\n");
   at("connectors/ultrathink/commands/ultrathink-on.md", "---\ndescription: Ultrathink on\n---\n");
   at("connectors/realm/marker.txt");
+  at("connectors/cosmo/cosmo_host/lib/cosmo_host/tool_catalogue.ex");
   return files;
 }
 
@@ -170,12 +177,12 @@ describe("startConnectorBoot", () => {
     expect(state.kind).toBe("active");
     const snapshot = handle.snapshot();
     if (snapshot === undefined) throw new Error("snapshot missing after ready");
-    expect(CONNECTOR_IDS.map((id) => snapshot[id].status.state)).toEqual(Array(5).fill("ready"));
+    expect(CONNECTOR_IDS.map((id) => snapshot[id].status.state)).toEqual(Array(CONNECTOR_IDS.length).fill("ready"));
     expect(snapshot.core.surface.slashCommands.map((command) => command.name)).toContain("gsd-poteto");
     expect(records.some((record) => record.context?.event === "kanbanos.connectors.registered")).toBe(true);
     expect(
       records.filter((record) => record.context?.event === "kanbanos.connectors.state"),
-    ).toHaveLength(5);
+    ).toHaveLength(CONNECTOR_IDS.length);
   });
 
   it("a single-executable build does not search for connectors", async () => {
@@ -211,7 +218,7 @@ describe("startConnectorBoot", () => {
     expect(handle.state().kind).toBe("starting");
     const snapshot = handle.snapshot();
     if (snapshot === undefined) throw new Error("registry should exist once the lock is loaded");
-    expect(CONNECTOR_IDS.map((id) => snapshot[id].status.state)).toEqual(Array(5).fill("starting"));
+    expect(CONNECTOR_IDS.map((id) => snapshot[id].status.state)).toEqual(Array(CONNECTOR_IDS.length).fill("starting"));
   });
 
   it("reports unavailable with remediation when the connectors root is absent", async () => {
@@ -254,7 +261,7 @@ describe("startConnectorBoot", () => {
     const snapshot = handle.snapshot();
     if (snapshot === undefined) throw new Error("snapshot missing after ready");
     expect(CONNECTOR_IDS.map((id) => snapshot[id].status.state)).toEqual(
-      CONNECTOR_IDS.map((id) => (id === "substrate" ? "ready" : "disabled")),
+      CONNECTOR_IDS.map((id) => (id === "substrate" || id === "cosmo" ? "ready" : "disabled")),
     );
     const applied = records
       .filter((record) => record.context?.event === "kanbanos.connectors.toggle_applied")

@@ -29,6 +29,7 @@ const TOOL_LABELS: Record<KanbanOSToolkitToolId, string> = {
   substrate: "Substrate",
   swarm: "Swarm",
   realm: "Realm",
+  cosmo: "Cosmo",
 };
 
 /** 启动中的工具在探测结束前会变状态；按此间隔重读，直到没有 starting。 */
@@ -107,7 +108,7 @@ function describeStatus(intl: Intl, entry: KanbanOSToolkitToolEntry | undefined)
   }
 }
 
-/** 五个内置工具的状态与开关；开关只写设置，Host 把设置重放到每个 CLI（toolkit/toggle）。 */
+/** 六个内置工具的状态与开关；开关只写设置，Host 把设置重放到每个 CLI（toolkit/toggle）。 */
 export function ToolkitSettings() {
   const { intl } = useKanbanOSIntl();
   const services = useBaseWorkspaceServices();

@@ -32,7 +32,7 @@ function contextWith(toolkit?: KanbanOSProtocolToolkitPort): KanbanOSProtocolAge
 }
 
 describe("toolkit/snapshot", () => {
-  it("reports all five tools from the boot snapshot and validates against the wire schema", async () => {
+  it("reports all six tools from the boot snapshot and validates against the wire schema", async () => {
     const snapshot = snapshotWith({
       swarm: status("unavailable", { code: "prerequisite-missing", reasons: ["elixir not found"] }),
       realm: status("disabled", { code: "disabled", toggleSource: "slash:/toolkit" }),
@@ -61,7 +61,7 @@ describe("toolkit/snapshot", () => {
   it("returns every tool as not-bundled when the connectors root could not be resolved", async () => {
     const result = await getToolkitSnapshot(contextWith({ snapshot: async () => undefined, toggle: async () => undefined }), {});
     expect(Object.values(result.tools).map((tool) => tool.status)).toEqual(
-      Array(5).fill({ state: "unavailable", reason: "not-bundled" }),
+      Array(CONNECTOR_IDS.length).fill({ state: "unavailable", reason: "not-bundled" }),
     );
   });
 
