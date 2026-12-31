@@ -12,8 +12,7 @@ const providerId =
   params.get("family") === "zai"
     ? BUILTIN_MODEL_PROVIDER_IDS.zaiIndividualCodingPlan
     : BUILTIN_MODEL_PROVIDER_IDS.bigmodelIndividualCodingPlan;
-document.documentElement.className =
-  params.get("theme") === "light" ? "light theme-zai-light" : "dark theme-zai-dark";
+document.documentElement.className = params.get("theme") === "light" ? "light" : "dark";
 
 function Fixture() {
   const [refreshing, setRefreshing] = useState(false);

@@ -4,8 +4,7 @@ import "@/styles.css";
 
 const params = new URLSearchParams(location.search);
 localStorage.setItem("kanbanos-locale-preference", params.get("locale") ?? "en-US");
-document.documentElement.className =
-  params.get("theme") === "light" ? "theme-zai-light" : "theme-zai-dark dark";
+document.documentElement.className = params.get("theme") === "light" ? "" : "dark";
 function Broken(): never {
   throw new Error("E2E_CRASH_RESTART_COMPONENT");
 }

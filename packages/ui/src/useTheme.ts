@@ -1,6 +1,20 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
-export type Theme = "light" | "dark" | "zai-light" | "zai-dark" | "system";
+/**
+ * The application's theme vocabulary (W6 single token set): `light`,
+ * `dark`, or `system`. The vendor-named `zai-light` / `zai-dark` themes the
+ * codebase shipped through 2026 were folded into these two themes — their
+ * token values ARE the light/dark token values now (styles.css @theme and
+ * .dark), so the fold changed no rendered colour; it retired the second
+ * theme stratum and its class toggles.
+ *
+ * Stored preferences written by older builds (`zai-light` / `zai-dark`)
+ * migrate to `light` / `dark` on read (see normalizeThemePreference); the
+ * legacy names survive only at external boundaries that speak them — the
+ * Rewards web app URL and the embedded coding-plan webview — which map the
+ * resolved theme at the boundary (DESIGN.md, "Theme Modes").
+ */
+export type Theme = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
 
 const STORAGE_KEY = "kanbanos-theme";
@@ -18,7 +32,7 @@ export function resolveTheme(theme: Theme): ResolvedTheme {
     return getSystemTheme();
   }
 
-  return theme === "dark" || theme === "zai-dark" ? "dark" : "light";
+  return theme === "dark" ? "dark" : "light";
 }
 
 function readAppliedTheme(): ResolvedTheme {
@@ -70,10 +84,14 @@ export function useResolvedTheme(theme: Theme): ResolvedTheme {
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
 
-export function normalizeThemePreference(theme: Theme): Theme {
-  if (theme === "dark") return "zai-dark";
-  if (theme === "light") return "zai-light";
-  return theme;
+/**
+ * 把任何历史主题值收敛到现行词汇：旧版本的 `zai-light` / `zai-dark`
+ * 分别迁移为 `light` / `dark`（两者的 token 已并入现行主题，迁移不改变渲染结果）。
+ */
+export function normalizeThemePreference(theme: Theme | string): Theme {
+  if (theme === "zai-dark" || theme === "dark") return "dark";
+  if (theme === "zai-light" || theme === "light") return "light";
+  return "system";
 }
 
 function setThemeMetaContent(name: "theme-color" | "color-scheme", content: string) {
@@ -109,40 +127,32 @@ function syncBrowserThemeSurface(resolved: ResolvedTheme) {
 
 export function applyTheme(theme: Theme) {
   const resolved = resolveTheme(theme);
-  const appliedTheme =
-    theme === "system"
-      ? resolved === "dark"
-        ? "zai-dark"
-        : "zai-light"
-      : normalizeThemePreference(theme);
   document.documentElement.classList.toggle("dark", resolved === "dark");
-  document.documentElement.classList.toggle("theme-zai-light", appliedTheme === "zai-light");
-  document.documentElement.classList.toggle("theme-zai-dark", appliedTheme === "zai-dark");
   syncBrowserThemeSurface(resolved);
 }
 
 function isTheme(value: string | null): value is Theme {
-  return (
-    value === "light" ||
-    value === "dark" ||
-    value === "zai-light" ||
-    value === "zai-dark" ||
-    value === "system"
-  );
+  return value === "light" || value === "dark" || value === "system";
+}
+
+function isLegacyTheme(value: string | null): boolean {
+  return value === "zai-light" || value === "zai-dark";
 }
 
 export function useTheme() {
   const [theme, setThemeState] = useState<Theme>(() => {
     const saved = localStorage.getItem(STORAGE_KEY);
-    // 默认主题统一收敛到 Zai dark，避免旧 hook 兜底值和 Zustand store 默认值分叉。
-    return isTheme(saved) ? normalizeThemePreference(saved) : "zai-dark";
+    // 默认主题统一收敛到 dark，避免旧 hook 兜底值和 Zustand store 默认值分叉。
+    if (isTheme(saved)) return saved;
+    // 旧版本写入的 zai-* 偏好一次性迁移到现行词汇。
+    if (isLegacyTheme(saved)) return normalizeThemePreference(saved as string);
+    return "dark";
   });
 
   const setTheme = useCallback((t: Theme) => {
-    const normalizedTheme = normalizeThemePreference(t);
-    localStorage.setItem(STORAGE_KEY, normalizedTheme);
-    setThemeState(normalizedTheme);
-    applyTheme(normalizedTheme);
+    localStorage.setItem(STORAGE_KEY, t);
+    setThemeState(t);
+    applyTheme(t);
   }, []);
 
   // 初始化 + system 模式下监听系统偏好变化

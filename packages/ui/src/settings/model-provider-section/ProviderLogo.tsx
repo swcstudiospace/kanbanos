@@ -73,7 +73,7 @@ export function ProviderLogo({
   logo?: ProviderLogoRef | null;
   className?: string;
 }) {
-  const theme = useKanbanOSStoreWithDefault((state) => state.theme, "zai-dark");
+  const theme = useKanbanOSStoreWithDefault((state) => state.theme, "dark");
   const src = resolveBuiltinProviderLogoAsset(logo, resolveTheme(theme));
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   if (!src || failedSrc === src) {

@@ -3,8 +3,8 @@
 Portable design system for AI-assisted UI work in this repository.
 
 This document is the single source of truth for design rules and token intent.
-Theme values are defined in [styles.css](packages/ui/src/styles.css), including the
-fallback themes and active Zai Light / Zai Dark overrides; do not maintain a separate
+Theme values are defined in [styles.css](packages/ui/src/styles.css) as a single
+token set (light in `@theme`, dark in `.dark`); do not maintain a separate
 copy of their numeric color values in documentation.
 
 This file is meant for coding agents. When generating or editing UI in this repo, follow this file before inventing new visual rules.
@@ -36,7 +36,7 @@ Design for:
 - desktop and web parity
 - macOS, Windows, and Linux compatibility
 - internationalization and variable text length
-- light and dark themes, plus Zai variants already supported by the codebase
+- light and dark themes
 
 Avoid:
 
@@ -61,10 +61,34 @@ minimize, and close-page versus close-window behavior.
 User-facing theme choices are:
 
 - System
-- Light Theme, backed by Zai Light
-- Dark Theme, backed by Zai Dark
+- Light Theme
+- Dark Theme
 
-Default light and dark CSS variables still exist as fallback foundations, but new UI should be validated against Zai Light and Zai Dark as the active light/dark experiences.
+There is exactly one token set: light values live in `@theme`, dark values in `.dark`, both in styles.css, and new UI is validated against Light and Dark. W6 retired the vendor-named Zai Light / Zai Dark stratum by folding its values into this set; the fold changed no rendered colour, because the Zai values were already the applied values for every user (preferences were normalised to them). Stored `zai-light` / `zai-dark` preferences migrate to `light` / `dark` on read (`normalizeThemePreference` in useTheme.ts).
+
+Two boundaries still speak the legacy names — as their own wire contracts, not as app themes:
+
+- The Rewards web app takes `zai-light` / `zai-dark` as a URL/bridge theme value (`packages/shared/src/rewardsEmbedded.ts`); the app maps its resolved theme at that boundary.
+- The embedded coding-plan website reads a `kanbanos-theme` localStorage value of `zai-light` / `zai-dark` (`CodingPlanEmbeddedTheme`); the app maps its resolved theme at that boundary.
+
+Content that must render in the light palette inside either app theme (paginated document previews, for example) uses the `.theme-scope-light` scope class: the same light token set scoped to a subtree — one token source, scoped application, not a third theme.
+
+## Continuum phase language
+
+The five Graph Phase Continuum phases — proposed, active, gated, held, landed — are first-class design objects, not per-surface status colours:
+
+- Tokens: `--color-phase-proposed`, `--color-phase-active`, `--color-phase-gated`, `--color-phase-held`, `--color-phase-landed` (styles.css `@theme` and `.dark`), consumed as `bg-phase-*` / `text-phase-*` / `border-phase-*` / `ring-phase-*` utilities.
+- One translation table: `packages/ui/src/components/continuum/phase.ts` maps every local status dialect onto the phases — board columns (per 04-CENSUS §3.7), workflow step statuses, workflow run statuses. Surfaces consume the map; they never invent their own phase colours.
+- The rendered object is `ContinuumPhaseMark`: phase dot in the phase token, the phase name as real text (visually or screen-reader-only), the phase summary from `@kanbanos/continuum` `describePhase` as its tooltip, and `data-continuum-phase` on the element. Board column headers, workflow spine stations and agent pills carry phase identity this way.
+- Colour is never the only channel: a phase always travels with its name or a status word. Proposed renders hollow (nothing filled in yet), held carries an alarm ring, active pulses (suppressed under reduced motion).
+
+## Motion
+
+- Decorative motion is CSS keyframes, defined in styles.css or in the feature stylesheet that owns the surface (for example highspeed-activation.css). `@media (prefers-reduced-motion: reduce)` disables every decorative animation; components also honour it through `motion-reduce:` variants.
+- No per-component `requestAnimationFrame` or interval loops for decoration. The ambient canvas systems (particle fields, onboarding mesh, per-pixel diffusion) were removed in W6; their replacements are static or keyframe-driven CSS layers on the same tokens.
+- Time-based text (elapsed time, countdowns) reads the shared renderer clock (`packages/ui/src/lib/shared-clock.ts`, landed W3), never a private interval.
+- Component animation that genuinely needs a runtime (enter/exit, layout) uses the `motion` package already in the tree, with `useReducedMotion` respected.
+- Named exceptions — one-shot layout coordination, not decoration: the menu layout-shift guard (`components/ui/menuLayoutShiftGuard.ts`) swallows clicks on menu items that moved within 400ms after async content shifts them; new menus must instead reserve space for async content so items do not move. The virtualized timeline's double-rAF sites (`v4/ConversationTimeline.tsx` scroll-memory restore, `v4/SessionPane.tsx` imported-share bottom request) run a correction frame and a guard-release frame, both cancelled on cleanup; they are the controlled way to settle scroll after async mounts, not a pattern to copy elsewhere.
 
 ## Color Palette
 
@@ -77,7 +101,7 @@ Default light and dark CSS variables still exist as fallback foundations, but ne
 - **Icon Purple**: `--color-icon-purple`
   Use for Highspeed duration emphasis and other UI explicitly mapped to the Figma `icon/purple` role. Do not reuse idle-task or terminal colors directly.
 - **Highspeed Composer Material**: `--color-highspeed-composer-border-idle` with `--color-highspeed-glow-*`
-  Use only for an active Highspeed composer shell. Its stable surface and particle layer are defined by the dedicated Highspeed activation stylesheet and must not leak into ordinary inputs.
+  Use only for an active Highspeed composer shell. Its stable surface and CSS material layers (gradient diffusion layer, static particle dot field) are defined by the dedicated Highspeed activation stylesheet and must not leak into ordinary inputs.
 - **Accent Surface**: `--color-accent`
   Use for weak emphasis blocks, selected highlights, and low-intensity branded surfaces.
 - **Background**: `--color-background`
@@ -176,9 +200,7 @@ feature-scoped token family:
 - **Fill frame**: a filled hole's frame is drawn in `--color-workflow-trace` (1px), and in
   `--color-warning` (1.5px) only for the two seconds after the fill joins; never a tinted
   surface (spec: `docs/dynamic-workflow/presentation.md`, "Holes on the timeline").
-- Station lamps and agent pills use the semantic status colours (`--color-success`,
-  `--color-warning` for running, `--color-destructive`); agent avatars use the fixed nine-color HEX palette defined in the workflow spec,
-  assigned by instance index (name hash fallback), and never encode status.
+- Station lamps and agent pills draw status from the continuum phase tokens (see "Continuum phase language"): pending → proposed, running → active, failed → held, done → landed; agent avatars use the fixed nine-color HEX palette defined in the workflow spec, assigned by instance index (name hash fallback), and never encode status.
 - A compile-feedback row (a script that did not compile, so nothing ran) uses a hollow lamp:
   `--color-warning` while it is the latest draft, `--color-foreground-subtlest` once a newer
   draft exists. Never `--color-destructive`, which on this feature belongs to a run that errored
@@ -258,7 +280,7 @@ currently mapped to `--color-tag`.
 - 颜色 utility 的 hover、group-hover、focus、disabled 和 data 状态应同步图标层级；子元素显式使用其他颜色时清除继承的弱化层级。已有 `opacity-*` 继续独立叠加，`opacity-0` 仍隐藏图标。
 - 本次适配范围为 Tailwind 颜色 utility；自定义 CSS / inline 的颜色与滤镜不作为层级入口，不全局改写非 Lucide SVG。标准 Lucide 的 `stroke="currentColor"` 是适配入口。
 - 支持普通百分比颜色修饰符（如 `/50`）以及 `fill-current` 的实心图标。不支持相对颜色语法的浏览器保留原始绘制方式。
-- 验收：390px / 1200px、Zai Light / Zai Dark，分别检查页面、面板和彩色背景上的直接/继承颜色、交点与非交点像素一致、文字颜色不变、交互颜色覆盖和额外透明度。
+- 验收：390px / 1200px、Light / Dark，分别检查页面、面板和彩色背景上的直接/继承颜色、交点与非交点像素一致、文字颜色不变、交互颜色覆盖和额外透明度。
 
 ## Typography
 
@@ -569,7 +591,7 @@ Extension slots are shell-owned positions where extensions supply data only (spe
 - **`composer.mention`**: one group per entry in the composer `@` panel, after the built-in groups. The group header (the entry title) is always shown, even when it is the only visible group. Candidate rows use the skills row density: a `size-3.5` whitelisted icon, the label in `text-ui-base font-medium` (truncated at half the row), the description in `text-ui-xs text-foreground-subtlest`. Loading reuses the panel's skeleton rows; a denied or failed query and "Extensions stopped" reuse the panel's error status row, one line inside the group, so other groups stay usable. A chosen candidate becomes a mention chip in the plugin colour (`text-plugin-node-foreground`) with the generic plugin icon; it serializes to the candidate's `insertText`.
 - **Extension permissions** (spec §17.7): the launcher "Extensions" section shows one "Needs permission" row per plugin whose declared session tiers are not granted yet, right after the "Extensions stopped" row: a `SidePaneLauncherRow` with `KeyRoundIcon`, the plugin name, a `bg-tag` "Needs permission" label, the requested tiers as the description, and a "Grant" capsule that opens the consent dialog. The consent dialog and the enable confirmation reuse the shared `ConfirmDialog` (title names the plugin, the spec text is the description, default confirm button, no keyboard hints); no custom dialog chrome. The plugin details page shows a "Permissions" section after "Information" when the plugin declares or holds tiers: the same `border-b` heading as "Information", a `bg-tag` status label with the tiers, a primary "Grant" or an outline "Revoke" button at `size="sm"`, a one-line `text-ui-sm text-foreground-subtle` note, a "System notifications" row when the notifications tier is granted (spec §18.1 H8: `text-ui-base` label, `text-ui-sm text-foreground-subtle` note under it, the shared default-size `Switch` at the row end, on by default), and "Recent actions" rows in the information grid (`grid-cols-[8rem_minmax(0,1fr)]`, time in `tabular-nums text-foreground-subtle`). No destructive or warning fills. Desktop only.
 - **Icons**: only Lucide names in the extension icon whitelist render (`packages/ui/src/extension-slots/components/extensionIcons.ts`); any other name falls back to `PuzzleIcon`. The whitelist: `activity`, `bell`, `bot`, `chart-bar`, `chart-pie` (alias `pie-chart`), `clock`, `cpu`, `database`, `eye`, `file-text`, `gauge`, `git-branch`, `git-merge`, `git-pull-request`, `globe`, `info`, `layers`, `list`, `log-in`, `log-out`, `message-square`, `puzzle`, `sparkles`, `terminal`, `timer`, `zap`. Add a name in both places; a whitelisted icon uses the same size and `currentColor` as the built-in icons of that slot.
-- **Scope**: desktop only. Web and phone remote control render no slot. Verify in Zai Light and Zai Dark, zh-CN and en-US, at narrow toolbar widths where the composer slot collapses first, and with long navigation titles that must truncate.
+- **Scope**: desktop only. Web and phone remote control render no slot. Verify in Light and Dark, zh-CN and en-US, at narrow toolbar widths where the composer slot collapses first, and with long navigation titles that must truncate.
 
 ## Elevation and Depth
 
@@ -634,7 +656,7 @@ adding breakpoint overrides.
 
 - Support keyboard navigation as a first-class interaction path.
 - Preserve the repo's established component focus styling. Do not add a shared `!important` outline to dialog descendants, remote controls, or settings navigation. Composite inputs use their existing outer border or ring without an additional inner outline. This also applies in forced-colors mode; test IDs are not styling contracts.
-- Ensure contrast remains safe in light, dark, and Zai modes.
+- Ensure contrast remains safe in light and dark modes.
 - Write layouts that tolerate longer translations.
 - Avoid icon-only meaning when a text label is practical.
 - Use semantic status colors together with readable text, never by color alone.
@@ -670,8 +692,8 @@ adding breakpoint overrides.
 
 ## Remote connection progress (RDUX-03)
 
-`--color-progress-surface` / `--color-progress-surface-foreground` express work in progress, including connecting, automatic recovery and updating. Use `bg-progress-surface` with `text-progress-surface-foreground`; the foreground can also color progress indicators and borders. Four themes define the pair and all parent backgrounds must retain a 4.5:1 text contrast.
+`--color-progress-surface` / `--color-progress-surface-foreground` express work in progress, including connecting, automatic recovery and updating. Use `bg-progress-surface` with `text-progress-surface-foreground`; the foreground can also color progress indicators and borders. Both themes define the pair and all parent backgrounds must retain a 4.5:1 text contrast.
 
 Remote state mapping: connected → success (neutral cloud in project rows); connecting/updating → progress; disconnected → neutral surface/subtle foreground; needs attention → warning; failed → destructive. SSH/WSL/Docker tokens are reserved for connection type labels, never connection status. Always include visible status text outside the connected state; recovery attempts are visible text. See the remote device UX specification for the authoritative mapping and glossary.
 
-远程可读辅助文字：`--color-remote-foreground-muted` / `text-remote-foreground-muted` 用于远程向导、设备卡和日志辅助文字、侧栏设备标签与设置导航；侧栏共享的任务/项目视图切换、分组操作及搜索快捷键也沿用此可读辅助文字等级，浅色 `#595959`、深色 `#b3b3b3`，在 sidebar / popover / surface / card / selected / background 上保持至少 4.5:1。Zai Light SSH 类型标签前景为 `#0867ce`，保持与 `#ebf4ff` 底色至少 4.5:1。
+远程可读辅助文字：`--color-remote-foreground-muted` / `text-remote-foreground-muted` 用于远程向导、设备卡和日志辅助文字、侧栏设备标签与设置导航；侧栏共享的任务/项目视图切换、分组操作及搜索快捷键也沿用此可读辅助文字等级，浅色 `#595959`、深色 `#b3b3b3`，在 sidebar / popover / surface / card / selected / background 上保持至少 4.5:1。Light SSH 类型标签前景为 `#0867ce`，保持与 `#ebf4ff` 底色至少 4.5:1。

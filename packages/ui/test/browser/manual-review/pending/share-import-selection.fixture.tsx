@@ -89,8 +89,7 @@ if (!sessionStorage.getItem("prepared")) {
       ...(source === "root" ? { modelSelection: selection } : {}),
     });
 }
-document.documentElement.className =
-  params.get("theme") === "light" ? "light theme-zai-light" : "dark theme-zai-dark";
+document.documentElement.className = params.get("theme") === "light" ? "light" : "dark";
 
 function Fixture() {
   const { intl } = useKanbanOSIntl();

@@ -19,8 +19,7 @@ const store = createKanbanOSStore({
   tryClaim: async () => false,
 } as IBroadcastService);
 const params = new URLSearchParams(location.search);
-document.documentElement.className =
-  params.get("theme") === "light" ? "light theme-zai-light" : "dark theme-zai-dark";
+document.documentElement.className = params.get("theme") === "light" ? "light" : "dark";
 const items: StorePluginItem[] = Array.from({ length: 12 }, (_, index) => {
   const name = `plugin-${String(index).padStart(2, "0")}`;
   return {

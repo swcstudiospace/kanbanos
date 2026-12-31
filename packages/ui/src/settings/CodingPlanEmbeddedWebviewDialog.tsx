@@ -90,7 +90,7 @@ export function CodingPlanEmbeddedWebviewDialog({
   const { oauthService } = useServices();
   const authGeneration = useRef(0);
   const platform = usePlatform();
-  const theme = useKanbanOSStoreWithDefault((state) => state.theme, "zai-dark");
+  const theme = useKanbanOSStoreWithDefault((state) => state.theme, "dark");
   const userId = useKanbanOSStoreWithDefault((state) => state.user?.id ?? null, null);
   const webviewRef = useRef<ElectronWebviewTag | null>(null);
   const onOpenChangeRef = useRef(onOpenChange);
@@ -126,9 +126,7 @@ export function CodingPlanEmbeddedWebviewDialog({
   });
   const provider = resolveCodingPlanWebsiteProvider(providerId);
   const embeddedTheme: CodingPlanEmbeddedTheme =
-    normalizeThemePreference(theme) === "zai-dark" || resolveTheme(theme) === "dark"
-      ? "zai-dark"
-      : "zai-light";
+    resolveTheme(theme) === "dark" ? "zai-dark" : "zai-light";
   const computedWebviewUrl = useMemo(() => {
     const env = readCodingPlanWebviewImportMetaEnv();
     const origin = resolveCodingPlanEmbeddedOrigin({

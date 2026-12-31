@@ -9,8 +9,7 @@ import "@/styles.css";
 
 const params = new URLSearchParams(location.search);
 const locale = params.get("locale") === "en-US" ? "en-US" : "zh-CN";
-document.documentElement.className =
-  params.get("theme") === "dark" ? "theme-zai-dark dark" : "theme-zai-light";
+document.documentElement.className = params.get("theme") === "dark" ? "dark" : "";
 const platform = { canOpenLocalFiles: false, saveFile: saveBrowserFile } as IPlatformService;
 
 createRoot(document.getElementById("root")!).render(

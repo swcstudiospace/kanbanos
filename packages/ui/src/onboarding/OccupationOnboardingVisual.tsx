@@ -1,4 +1,3 @@
-import { OnboardingMeshBackground } from "@/onboarding/OnboardingMeshBackground.js";
 import { useEffect, useState } from "react";
 import { logger } from "@/logger.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
@@ -7,7 +6,6 @@ import { KanbanOSStartupLogoBadge } from "@/root/RootStartupLoading.js";
 import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { cn } from "@/components/lib/utils.js";
 import { useResolvedThemeHeroPalette } from "@/openWorkspacePageThemeHero.js";
-import "@/onboarding/onboardingLogoSweep.css";
 
 export function OccupationOnboardingVisual({
   isMacDesktop,
@@ -44,7 +42,6 @@ export function OccupationOnboardingVisual({
       style={{ borderRadius }}
       className="relative hidden min-h-0 flex-col items-center overflow-y-auto bg-surface-hover px-[clamp(64px,4vw,72px)] py-[clamp(32px,4vw,72px)] dark:bg-background-alt lg:flex"
     >
-      <OnboardingMeshBackground />
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-10 rounded-[inherit] border border-border"
@@ -52,9 +49,6 @@ export function OccupationOnboardingVisual({
       <div className="relative my-auto flex w-full max-w-[640px] shrink-0 flex-col items-start [container-type:inline-size]">
         <div aria-hidden="true" className="relative mb-10 rounded-3xl">
           <KanbanOSStartupLogoBadge animated={false} />
-          <div className="onboarding-logo-sweep">
-            <div />
-          </div>
         </div>
         <h2
           className={cn(

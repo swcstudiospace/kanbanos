@@ -31,6 +31,7 @@ import {
   useWorkflowActorModelLabels,
 } from "@/app-shell/WorkflowRunSpineParts.js";
 import { phasePillRenderers } from "@/app-shell/WorkflowRunPhasePills.js";
+import { STEP_STATUS_PHASE } from "@/components/continuum/phase.js";
 import { spineLayout } from "@/app-shell/workflowRunSpine.js";
 import {
   FillHeadingRow,
@@ -279,6 +280,7 @@ export const WorkflowRunPhaseList = memo(function WorkflowRunPhaseList({
               data-phase-landed={landed?.phaseId === station.id ? "true" : undefined}
               data-phase-open={expanded ? "true" : "false"}
               data-phase-status={status}
+              data-continuum-phase={STEP_STATUS_PHASE[status]}
               data-phase-track={station.track}
               data-testid="workflow-run-phase"
             >

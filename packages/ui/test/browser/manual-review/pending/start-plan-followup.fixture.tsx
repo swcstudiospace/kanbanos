@@ -46,8 +46,7 @@ const items: ModelProviderNavItem[] = [
     presetId: family.individualCodingPlanProviderId,
   },
 ];
-document.documentElement.className =
-  params.get("theme") === "light" ? "light theme-zai-light" : "dark theme-zai-dark";
+document.documentElement.className = params.get("theme") === "light" ? "light" : "dark";
 function Fixture() {
   const { intl } = useKanbanOSIntl();
   const [selected, setSelected] = useState(items[0]!);

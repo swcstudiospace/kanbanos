@@ -1464,13 +1464,7 @@ export function SettingsPage({
   );
   const handleFooterThemeChange = useCallback(
     (value: string) => {
-      if (
-        value === "light" ||
-        value === "dark" ||
-        value === "zai-light" ||
-        value === "zai-dark" ||
-        value === "system"
-      ) {
+      if (value === "light" || value === "dark" || value === "system") {
         runUserAction({
           input: { featureId: "settings.appearance", action: "change_theme", trigger: "select" },
           operation: () => setTheme(value as Theme),

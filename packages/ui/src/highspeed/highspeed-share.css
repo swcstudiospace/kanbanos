@@ -1,5 +1,5 @@
 /* Highspeed 分享卡（左下角侧栏卡）与分享弹窗的样式与动效，视觉迁移自 ui/highspeed 分支。
- * 主题 token 与结构解耦：Light 在 :root，Dark 在 .dark/.theme-zai-dark 覆盖。 */
+ * 主题 token 与结构解耦：Light 在 :root，Dark 在 .dark/.dark 覆盖。 */
 :root {
   --highspeed-sidebar-model-icon: #6041ff;
   --highspeed-sidebar-model-gradient: linear-gradient(90deg, #4830c8 0%, #6041ff 50%, #8955db 100%);
@@ -41,7 +41,7 @@
 }
 
 .dark,
-.theme-zai-dark {
+.dark {
   --highspeed-sidebar-model-icon: #b09aff;
   --highspeed-sidebar-model-gradient: linear-gradient(90deg, #9b85ff 0%, #b09aff 50%, #ceacff 100%);
   --highspeed-sidebar-card-surface: transparent;

@@ -11,7 +11,8 @@ import { buildWorkspaceSessionKey } from "@/lib/remoteWorkspaceHistory.js";
 import { useRemoteWorkspaceSessionStore } from "@/store/remoteWorkspaceSessionStore.js";
 import { getTaskListRowActivity } from "@/v4/taskListRowActivity.js";
 import type { BoardColumnId } from "@kanbanos/shared";
-import { COLUMN_LABEL_ID } from "@/board/columnLabels.js";
+import { COLUMN_CONTINUUM_PHASE, COLUMN_LABEL_ID } from "@/board/columnLabels.js";
+import { ContinuumPhaseMark } from "@/components/continuum/ContinuumPhaseMark.js";
 import { CardSubagents, TaskWindow } from "@/board/TaskWindow.js";
 import { linearColumnStateScopeKey } from "@/board/linearColumnStatePreference.js";
 
@@ -297,11 +298,13 @@ export const BoardMainView = memo(function BoardMainView({
       <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-4 md:p-6">
         {view.columns.map(({ column, tasks: columnTasks }) => {
           const headingId = `board-column-${column}`;
+          const columnPhase = COLUMN_CONTINUUM_PHASE[column];
           return (
             <section
               key={column}
               aria-labelledby={headingId}
               data-testid={`board-column-${column}`}
+              data-continuum-phase={columnPhase ?? undefined}
               onDragOver={(event) => {
                 if (dragTaskId === null || onMoveTask === undefined) return;
                 event.preventDefault();
@@ -327,7 +330,10 @@ export const BoardMainView = memo(function BoardMainView({
                 id={headingId}
                 className="flex items-center justify-between px-3 py-2 text-sm font-medium text-foreground"
               >
-                <span>{intl.formatMessage({ id: COLUMN_LABEL_ID[column] })}</span>
+                <span className="flex items-center gap-2">
+                  {columnPhase ? <ContinuumPhaseMark phase={columnPhase} /> : null}
+                  {intl.formatMessage({ id: COLUMN_LABEL_ID[column] })}
+                </span>
                 <span className="text-xs text-muted-foreground" aria-hidden="true">
                   {columnTasks.length}
                 </span>

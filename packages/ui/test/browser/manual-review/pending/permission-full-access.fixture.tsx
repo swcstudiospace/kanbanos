@@ -17,9 +17,7 @@ import type { CommandAck } from "@kanbanos/shared/kanbanos-protocol-v4";
 const params = new URLSearchParams(location.search);
 const requestedLocale = params.get("locale");
 const scopeGate = Promise.withResolvers<void>();
-document.documentElement.classList.add(
-  params.get("theme") === "light" ? "theme-zai-light" : "theme-zai-dark",
-);
+document.documentElement.classList.add(params.get("theme") === "light" ? "" : "theme-zai-dark");
 const request: KanbanOSPermissionRequest = {
   type: "permission_request",
   taskId: "s",

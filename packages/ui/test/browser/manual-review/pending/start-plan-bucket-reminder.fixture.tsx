@@ -47,8 +47,7 @@ if (!concurrentProviderId) {
     onDidChange: () => ({ dispose() {} }),
   } as IProviderSettingsService).ready;
 }
-document.documentElement.className =
-  query.get("theme") === "light" ? "light theme-zai-light" : "dark theme-zai-dark";
+document.documentElement.className = query.get("theme") === "light" ? "light" : "dark";
 const end = 4_102_444_800_000;
 function snapshot(
   event: number,

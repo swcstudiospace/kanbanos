@@ -8,8 +8,7 @@ import { KanbanOSIntlProvider } from "@/i18n/IntlProvider.js";
 import { TooltipProvider } from "@/components/ui/tooltip.js";
 import "@/styles.css";
 const theme = new URLSearchParams(location.search).get("theme");
-document.documentElement.className =
-  theme === "light" ? "light theme-zai-light" : "dark theme-zai-dark";
+document.documentElement.className = theme === "light" ? "light" : "dark";
 const parts: ChannelContentPart[] = [
   { type: "text", text: "帮我 " },
   {

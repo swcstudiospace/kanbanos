@@ -11,7 +11,7 @@ import { useKanbanOSIntl } from "@/i18n/IntlProvider.js";
 import { useKanbanOSStore } from "@/store/StoreProvider.js";
 import type { Theme } from "@/useTheme.js";
 
-const MOBILE_THEME_OPTIONS: Theme[] = ["system", "zai-dark", "zai-light"];
+const MOBILE_THEME_OPTIONS: Theme[] = ["system", "dark", "light"];
 
 export function WebRemoteControlThemeMenu() {
   const { intl } = useKanbanOSIntl();

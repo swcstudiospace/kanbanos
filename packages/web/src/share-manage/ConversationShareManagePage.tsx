@@ -362,7 +362,7 @@ export function ConversationShareManageLoader({
   const [rowErrors, setRowErrors] = useState<Readonly<Record<string, string>>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
-  const [activeTheme, setActiveTheme] = useState<Theme>(theme ?? "zai-light");
+  const [activeTheme, setActiveTheme] = useState<Theme>(theme ?? "light");
 
   useEffect(() => {
     document.title = `${copy.pageTitle} · ${copy.brand}`;

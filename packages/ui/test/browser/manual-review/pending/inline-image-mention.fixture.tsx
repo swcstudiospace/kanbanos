@@ -67,7 +67,7 @@ const platform = {
   ],
   openExternalFile: async () => ({ success: true }),
 } as any;
-document.documentElement.className = params.has("dark") ? "theme-zai-dark" : "theme-zai-light";
+document.documentElement.className = params.has("dark") ? "theme-zai-dark" : "";
 function App() {
   const [owner, setOwner] = useState(params.has("remote") ? "remote-A" : "local");
   (window as any).switchOwner = setOwner;

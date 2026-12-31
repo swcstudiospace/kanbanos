@@ -16,8 +16,7 @@ import {
 import { aggregateConversationShareBlockingIssues } from "@/conversation-share-interaction/conversationSharePreflightCache.js";
 import "@/styles.css";
 const params = new URLSearchParams(location.search);
-document.documentElement.className =
-  params.get("theme") === "light" ? "light theme-zai-light" : "dark theme-zai-dark";
+document.documentElement.className = params.get("theme") === "light" ? "light" : "dark";
 const items = Array.from({ length: Number(params.get("items") ?? 9) }, (_, i) => ({
   key: String(i),
   rowId: i + 1,

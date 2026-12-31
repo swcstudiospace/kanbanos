@@ -7,8 +7,7 @@ import "@/styles.css";
 const params = new URLSearchParams(location.search);
 const locale = params.get("locale") === "en-US" ? "en-US" : "zh-CN";
 localStorage.setItem("kanbanos-locale-preference", locale);
-document.documentElement.className =
-  params.get("theme") === "light" ? "theme-zai-light" : "theme-zai-dark dark";
+document.documentElement.className = params.get("theme") === "light" ? "" : "dark";
 const src =
   "data:image/svg+xml," +
   encodeURIComponent(

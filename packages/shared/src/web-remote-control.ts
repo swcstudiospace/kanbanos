@@ -28,7 +28,7 @@ import type { WebRemoteControlActionPayload } from "#src/web-remote-relay/index.
 export const WEB_REMOTE_CONTROL_WORKSPACE_RECONNECT_TIMEOUT_MS = 120_000;
 export const WEB_REMOTE_CONTROL_OUTBOUND_PAYLOAD_BUFFER_TIMEOUT_MS = 5_000;
 
-export type WebRemoteControlThemeSeed = "light" | "dark" | "zai-light" | "zai-dark" | "system";
+export type WebRemoteControlThemeSeed = "light" | "dark" | "system";
 
 export interface WebRemoteControlContext {
   workspacePath: string;
@@ -132,13 +132,19 @@ function readNonEmptySearchParam(params: URLSearchParams, name: string): string 
 }
 
 export function isWebRemoteControlThemeSeed(value: unknown): value is WebRemoteControlThemeSeed {
-  return (
-    value === "light" ||
-    value === "dark" ||
-    value === "zai-light" ||
-    value === "zai-dark" ||
-    value === "system"
-  );
+  return value === "light" || value === "dark" || value === "system";
+}
+
+/**
+ * 把任何历史主题种子收敛到现行词汇（W6）：旧宿主发来的 `zai-light` /
+ * `zai-dark` 分别迁移为 `light` / `dark`，无法识别的值返回 undefined。
+ */
+export function normalizeWebRemoteControlThemeSeed(
+  value: unknown,
+): WebRemoteControlThemeSeed | undefined {
+  if (value === "zai-dark") return "dark";
+  if (value === "zai-light") return "light";
+  return isWebRemoteControlThemeSeed(value) ? value : undefined;
 }
 
 export function resolveWebRemoteControlRoutePathFromBaseUrl(baseUrl: string): string {
